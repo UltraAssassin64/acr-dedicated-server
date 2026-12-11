@@ -86,6 +86,8 @@ matchmake and play custom matches the same way, with no internet connection.
 - Accounts and stats live in `acr-offline\`; the built-in server logs to `acr-offline\server.log`.
 - Bots are not in yet: offline matches need the 1-player rules file for now.
 - Your firewall may ask about `ACRMP.exe` the first time; the server only listens on `127.0.0.1`.
+- Port 80 is often taken on Windows, so the built-in server answers the game's config request on
+  port 21080 and the injector moves the game's connection there.
 
 ## acr-client.ini
 
