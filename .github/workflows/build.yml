@@ -11,12 +11,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: zlib (Windows)
         if: runner.os == 'Windows'
-        run: vcpkg install zlib:x64-windows
+        run: vcpkg install zlib:x64-windows-static
       - name: Configure
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+            cmake -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           else
             cmake -B build -DCMAKE_BUILD_TYPE=Release
           fi
@@ -27,3 +28,13 @@ jobs:
       - name: Integration test
         if: runner.os == 'Linux'
         run: python3 tools/integration_test.py build/acr-dedicated
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/acr-dedicated build/Release/acr-dedicated.exe dist/ 2>/dev/null || true
+          cp config/acr-server.ini.example README.md LICENSE dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acr-dedicated-${{ runner.os }}
+          path: dist/
