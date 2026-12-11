@@ -64,6 +64,14 @@ def main():
         urls = r.strlist()
         assert urls[0] == a.public_url and len(urls) == 2 and "port=3300" in urls[1], urls
         relay_port = int(urls[1].split("port=")[1].split(";")[0])
+        at = [(r.u32(), r.u32()) for _ in range(r.u32())]
+        assert at[-2:] == [(5, 1), (6, 0)] and at[:-2] == attrs, at
+        assert r.o == len(r.b), "trailing bytes after 42.7 reply"
+        # 42.24 with an empty list: the caller's own sessions, each followed by its participants
+        r = R(a.call(42, 24, u32(1, 0)))
+        assert r.u32() == 1 and r.u32() == 1 and r.u32() == gid and r.u32() == a.pid
+        r.strlist(); [(r.u32(), r.u32()) for _ in range(r.u32())]
+        assert [r.u32() for _ in range(r.u32())] == [a.pid] and r.o == len(r.b), r.b.hex()
         b.call(42, 8, u32(1, gid, 0, 1, b.pid))
         n = a.secure.notifications()
         assert any(p == 14 and struct.unpack_from("<II", x, 4) == (3001, b.pid) for p, m, x in n), n
