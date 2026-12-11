@@ -23,6 +23,9 @@ const HookSite kGameModeUpdate = {"GameMode.Update", 0x00e53200, 6, {0x53, 0x8b,
 const HookSite kTeamWantToSelect = {"Team.WantToSelect", 0x006da510, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, -1};
 const HookSite kSkinWantToSelect = {"Skin.WantToSelect", 0x006d96a0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x64}, -1};
 
+// HUD player list: thiscall(hud, handle, const char* name, ...) posts HUD_PLAYERLIST_ADDPLAYER.
+const HookSite kHudAddPlayer = {"HUD.AddPlayer", 0x00874af0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x7c}, -1};
+
 // Plain functions and globals (preferred-base addresses).
 const uint32_t kGameModeMgrPtr = 0x026b52a8;   // gameModeMgr* (FUN_00de4fe0 returns it)
 const uint32_t kDoManagerPtr = 0x026a7f98;     // object with vfunc+0x24 publish, +0x18 activate
