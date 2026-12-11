@@ -20,24 +20,34 @@ struct Target {
   unsigned steal;            // whole instructions, no relative jumps or calls
   unsigned char orig[12];    // expected bytes (only the first `steal` are copied)
   unsigned args;             // stack arguments to log
+  int reloc;                 // offset of an absolute address inside orig[] (-1 = none)
 };
 
-// Addresses are ACRMP.exe v1.03 (sha256 a3e6d2bf...). Findings: re/platform-comparison.md.
+// Addresses are ACRMP.exe v1.03 (sha256 a3e6d2bf...) at its preferred base 0x400000. The exe is
+// built with ASLR, so everything is moved by (real base - 0x400000) at run time, and the absolute
+// address inside the factory prologues ("mov eax, [0x02795ad8]") is relocated too.
+// Findings: re/platform-comparison.md.
 const Target kTargets[] = {
-    {"LocalPlayerCreateEvent", 0x005a32e0, 9, {0x55, 0x8b, 0xec, 0x81, 0xec, 0x0c, 0x01, 0x00, 0x00}, 1},
-    {"NetPlayer.Factory", 0x00d61090, 8, {0x55, 0x8b, 0xec, 0xa1, 0xd8, 0x5a, 0x79, 0x02}, 1},
-    {"OnlinePlayer.Factory", 0x006cf1b0, 8, {0x55, 0x8b, 0xec, 0xa1, 0xd8, 0x5a, 0x79, 0x02}, 1},
-    {"NetGenericNPC.Factory", 0x009dbf90, 8, {0x55, 0x8b, 0xec, 0xa1, 0xd8, 0x5a, 0x79, 0x02}, 1},
-    {"NetPlayer.OnCreated", 0x00d14450, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x10}, 0},
-    {"GameMode.AddPlayer", 0x00e5d690, 6, {0x53, 0x8b, 0xdc, 0x83, 0xec, 0x08}, 1},
-    {"Team.WantToSelect", 0x006da510, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, 3},
-    {"Skin.WantToSelect", 0x006d96a0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x64}, 2},
+    {"LocalPlayerCreateEvent", 0x005a32e0, 9, {0x55, 0x8b, 0xec, 0x81, 0xec, 0x0c, 0x01, 0x00, 0x00}, 1, -1},
+    {"NetPlayer.Factory", 0x00d61090, 8, {0x55, 0x8b, 0xec, 0xa1, 0xd8, 0x5a, 0x79, 0x02}, 1, 4},
+    {"OnlinePlayer.Factory", 0x006cf1b0, 8, {0x55, 0x8b, 0xec, 0xa1, 0xd8, 0x5a, 0x79, 0x02}, 1, 4},
+    {"NetGenericNPC.Factory", 0x009dbf90, 8, {0x55, 0x8b, 0xec, 0xa1, 0xd8, 0x5a, 0x79, 0x02}, 1, 4},
+    {"NetPlayer.OnCreated", 0x00d14450, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x10}, 0, -1},
+    {"GameMode.AddPlayer", 0x00e5d690, 6, {0x53, 0x8b, 0xdc, 0x83, 0xec, 0x08}, 1, -1},
+    {"Team.WantToSelect", 0x006da510, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, 3, -1},
+    {"Skin.WantToSelect", 0x006d96a0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x64}, 2, -1},
 };
+
+const uint32_t kPreferredBase = 0x00400000;
+const uint32_t kTextBegin = 0x00401000, kTextEnd = 0x02ab7000;  // preferred-base addresses
+uint32_t g_delta = 0;  // real base - preferred base
 
 std::atomic<int> g_lines{0};
 const int kMaxLines = 3000;
 
-bool in_text(uint32_t v) { return v >= 0x00401000 && v < 0x02ab7000; }
+bool in_text(uint32_t v) { return v >= kTextBegin + g_delta && v < kTextEnd + g_delta; }
+// Logged code addresses are converted back to preferred-base addresses so they match Ghidra.
+uint32_t unrelocate(uint32_t v) { return in_text(v) ? v - g_delta : v; }
 
 // True if the bytes before `ret` look like a call instruction that returns to it.
 bool after_call(uint32_t ret) {
@@ -59,7 +69,7 @@ extern "C" void __cdecl probe_log_call(int id, const uint32_t* regs) {
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
   char buf[512];
   int n = snprintf(buf, sizeof buf, "probe %s tid=%lu ecx=%08x ret=%08x args=", t.name,
-                   GetCurrentThreadId(), regs[7], sp[0]);
+                   GetCurrentThreadId(), regs[7], unrelocate(sp[0]));
   for (unsigned i = 0; i < t.args && n < (int)sizeof buf - 12; ++i) n += snprintf(buf + n, sizeof buf - n, "%08x ", sp[1 + i]);
   n += snprintf(buf + n, sizeof buf - n, "stack=");
   int found = 0;
@@ -68,7 +78,7 @@ extern "C" void __cdecl probe_log_call(int id, const uint32_t* regs) {
   for (int i = 1; i < kWords && found < 10 && n < (int)sizeof buf - 12; ++i) {
     uint32_t v = sp[i];
     if (in_text(v) && after_call(v)) {
-      n += snprintf(buf + n, sizeof buf - n, "%08x ", v);
+      n += snprintf(buf + n, sizeof buf - n, "%08x ", unrelocate(v));
       ++found;
     }
   }
@@ -77,9 +87,20 @@ extern "C" void __cdecl probe_log_call(int id, const uint32_t* regs) {
 
 bool install_one(int id) {
   const Target& t = kTargets[id];
-  unsigned char* target = reinterpret_cast<unsigned char*>(t.addr);
-  if (IsBadReadPtr(target, t.steal) || memcmp(target, t.orig, t.steal) != 0) {
-    CLOG_W("probe: %s at %08x does not match v1.03, skipped", t.name, t.addr);
+  unsigned char* target = reinterpret_cast<unsigned char*>(t.addr + g_delta);
+  unsigned char want[sizeof t.orig];
+  memcpy(want, t.orig, sizeof want);
+  if (t.reloc >= 0) {
+    uint32_t abs;
+    memcpy(&abs, want + t.reloc, 4);
+    abs += g_delta;
+    memcpy(want + t.reloc, &abs, 4);
+  }
+  if (IsBadReadPtr(target, t.steal) || memcmp(target, want, t.steal) != 0) {
+    char got[3 * 12 + 1] = "";
+    if (!IsBadReadPtr(target, t.steal))
+      for (unsigned i = 0; i < t.steal; ++i) snprintf(got + 3 * i, 4, "%02x ", target[i]);
+    CLOG_W("probe: %s at %08x does not match v1.03 (found %s), skipped", t.name, t.addr, got);
     return false;
   }
   unsigned char* stub = static_cast<unsigned char*>(
@@ -116,6 +137,8 @@ bool install_one(int id) {
 }  // namespace
 
 void probe_install() {
+  g_delta = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))) - kPreferredBase;
+  CLOG_I("probe: game loaded at %08x", kPreferredBase + g_delta);
   int ok = 0;
   for (int i = 0; i < (int)(sizeof kTargets / sizeof kTargets[0]); ++i) ok += install_one(i) ? 1 : 0;
   CLOG_I("probe: %d hooks installed (research logging, [Debug] Probe=1)", ok);
