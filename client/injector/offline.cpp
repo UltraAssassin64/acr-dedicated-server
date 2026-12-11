@@ -110,7 +110,8 @@ DWORD WINAPI worker(LPVOID) {
   c.news_body = "You are playing on the built-in server.";
   c.log_file = ansi(dir + L"\\server.log");
   acr::set_log_file(c.log_file);
-  acr::set_log_level(acr::LogLevel::Info);
+  c.verbose = g_cfg.offline_verbose;
+  acr::set_log_level(c.verbose ? acr::LogLevel::Debug : acr::LogLevel::Info);
   auto app = std::make_unique<acr::App>(c);
   if (!app->start()) {
     CLOG_E("offline: built-in server failed to start (see %s); the game keeps the configured server",

@@ -43,6 +43,8 @@ ProbeTimeoutMs=2000
 DataDir=acr-offline
 ; The game's rules file. Copy it from your server's data folder; matches will not load without it.
 GameSettings=acr-offline\gamesettings_c16233.cxb
+; Packet-level log in acr-offline\server.log (for troubleshooting).
+Verbose=false
 
 [Log]
 Enabled=true
