@@ -49,7 +49,6 @@ struct State {
   int host_team = -1;       // host's last picks, so a bot that joins later can follow them
   int host_skin = -1;
   bool failed = false;
-  bool removed = false;
 } g;
 
 void* team_info(void* mgr) { return *reinterpret_cast<void**>(static_cast<char*>(mgr) + site::kGameModeTeamInfo); }
@@ -156,7 +155,13 @@ void on_teardown(void* ctx, const uint32_t* regs) {
     if (readable_bytes(ref) >= 12) avatar = ref[0] & static_cast<uint32_t>(static_cast<int32_t>(ref[2]) >> 31);
   }
   CLOG_I("bot test: %s NetPlayer %p (%s) avatar %08x", what, player, bot ? "bot" : "player", avatar);
-  if (bot && what[0] == 'R') g.removed = true;
+  // The game removed the bot (match over): forget it, so the next match gets a fresh one. Test 5
+  // crashed in the second match because the bot's old handle was still used for a team pick.
+  if (bot && what[0] == 'R') {
+    void* mgr = g.mgr;
+    g = State();
+    g.mgr = mgr;
+  }
 }
 
 }  // namespace
