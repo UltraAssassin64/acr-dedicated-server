@@ -10,31 +10,9 @@ option(ACR_BUILD_TESTS "Build unit tests" ON)
 find_package(ZLIB REQUIRED)
 
 # Core library: everything except main(). Embeddable (e.g. into an emulator).
-add_library(acr_core STATIC
-  src/core/log.cpp
-  src/core/config.cpp
-  src/crypto/md5.cpp
-  src/crypto/rc4.cpp
-  src/crypto/kerberos.cpp
-  src/crypto/sha256.cpp
-  src/dist/client_manifest.cpp
-  src/net/socket.cpp
-  src/prudp/packet.cpp
-  src/prudp/connection.cpp
-  src/prudp/server.cpp
-  src/rmc/stream.cpp
-  src/rmc/message.cpp
-  src/store/store.cpp
-  src/services/registry.cpp
-  src/services/auth.cpp
-  src/services/secure.cpp
-  src/services/game_services.cpp
-  src/services/game_session.cpp
-  src/http/online_config.cpp
-  src/nat/nat_check.cpp
-  src/nat/relay.cpp
-  src/app.cpp
-)
+set(ACR_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
+include(cmake/acr_core_sources.cmake)
+add_library(acr_core STATIC ${ACR_CORE_SOURCES})
 target_include_directories(acr_core PUBLIC src)
 target_link_libraries(acr_core PUBLIC ZLIB::ZLIB)
 if(WIN32)

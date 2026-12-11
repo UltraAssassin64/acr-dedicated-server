@@ -80,6 +80,12 @@ jobs:
       - name: Mock game with the MSVC injector
         shell: pwsh
         run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector build-client/Release/dinput8.dll
+      - name: Offline mode with the MinGW injector
+        shell: pwsh
+        run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector mingw/build-client/dinput8.dll -Offline
+      - name: Offline mode with the MSVC injector
+        shell: pwsh
+        run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector build-client/Release/dinput8.dll -Offline
       - name: Launcher smoke test
         shell: pwsh
         run: |

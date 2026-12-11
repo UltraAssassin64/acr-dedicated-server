@@ -1,0 +1,26 @@
+# Server core sources, shared by the server build and the PC injector's offline mode.
+set(ACR_CORE_SOURCES
+  ${ACR_ROOT}/src/core/log.cpp
+  ${ACR_ROOT}/src/core/config.cpp
+  ${ACR_ROOT}/src/crypto/md5.cpp
+  ${ACR_ROOT}/src/crypto/rc4.cpp
+  ${ACR_ROOT}/src/crypto/kerberos.cpp
+  ${ACR_ROOT}/src/crypto/sha256.cpp
+  ${ACR_ROOT}/src/dist/client_manifest.cpp
+  ${ACR_ROOT}/src/net/socket.cpp
+  ${ACR_ROOT}/src/prudp/packet.cpp
+  ${ACR_ROOT}/src/prudp/connection.cpp
+  ${ACR_ROOT}/src/prudp/server.cpp
+  ${ACR_ROOT}/src/rmc/stream.cpp
+  ${ACR_ROOT}/src/rmc/message.cpp
+  ${ACR_ROOT}/src/store/store.cpp
+  ${ACR_ROOT}/src/services/registry.cpp
+  ${ACR_ROOT}/src/services/auth.cpp
+  ${ACR_ROOT}/src/services/secure.cpp
+  ${ACR_ROOT}/src/services/game_services.cpp
+  ${ACR_ROOT}/src/services/game_session.cpp
+  ${ACR_ROOT}/src/http/online_config.cpp
+  ${ACR_ROOT}/src/nat/nat_check.cpp
+  ${ACR_ROOT}/src/nat/relay.cpp
+  ${ACR_ROOT}/src/app.cpp
+)

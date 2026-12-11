@@ -10,6 +10,7 @@
 #include "../common/text.h"
 #include "config.h"
 #include "net_redirect.h"
+#include "offline.h"
 #include "orbit_api.h"
 #include "../common/version.h"
 
@@ -51,6 +52,7 @@ void init(HMODULE self) {
   HMODULE game = GetModuleHandleW(nullptr);
   orbit::install(game);
   uplay::install(game);
+  offline_begin();
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
   CLOG_I("initialization complete");
@@ -63,6 +65,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(inst);
     acrc::init(inst);
   } else if (reason == DLL_PROCESS_DETACH) {
+    acrc::offline_stop();
     acrc::log_close();
   }
   return TRUE;

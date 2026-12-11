@@ -30,6 +30,20 @@ endif()
 add_library(acr_client_common STATIC common/log.cpp)
 target_include_directories(acr_client_common PUBLIC common)
 
+# ---- server core for offline mode (runs inside the game when no server answers) ----
+# zlib is built from source so the 32-bit client needs nothing preinstalled.
+include(FetchContent)
+FetchContent_Declare(zlib URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+  URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23)
+set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(zlib)
+set(ACR_ROOT ${ROOT})
+include(${ROOT}/cmake/acr_core_sources.cmake)
+add_library(acr_core_client STATIC ${ACR_CORE_SOURCES})
+target_include_directories(acr_core_client PUBLIC ${ROOT}/src ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
+target_compile_definitions(acr_core_client PRIVATE ACR_VERSION="${PROJECT_VERSION}-client" $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:__USE_MINGW_ANSI_STDIO=1>)
+target_link_libraries(acr_core_client PUBLIC zlibstatic ws2_32)
+
 # ---- injector ----
 if(MSVC)
   set(DINPUT8_DEF injector/dinput8.def)
@@ -44,10 +58,11 @@ add_library(acr_injector SHARED
   injector/orbit_api.cpp
   injector/uplay_r1.cpp
   injector/dinput8_proxy.cpp
+  injector/offline.cpp
   ${DINPUT8_DEF}
 )
 set_target_properties(acr_injector PROPERTIES OUTPUT_NAME dinput8 PREFIX "")
-target_link_libraries(acr_injector PRIVATE acr_client_common ws2_32)
+target_link_libraries(acr_injector PRIVATE acr_client_common acr_core_client ws2_32)
 
 # ---- launcher ----
 add_executable(acr-launcher

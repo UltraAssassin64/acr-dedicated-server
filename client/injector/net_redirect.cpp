@@ -7,6 +7,7 @@
 #include "../common/text.h"
 #include "config.h"
 #include "iat.h"
+#include "offline.h"
 
 namespace acrc {
 namespace {
@@ -42,9 +43,11 @@ bool should_redirect(const char* name) {
 }
 
 int WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA* hints, PADDRINFOA* res) {
+  std::string node_target;
   if (should_redirect(node)) {
-    CLOG_I("getaddrinfo %s -> %s", node, g_cfg.host.c_str());
-    node = g_cfg.host.c_str();
+    node_target = redirect_target();
+    CLOG_I("getaddrinfo %s -> %s", node, node_target.c_str());
+    node = node_target.c_str();
   }
   return real_getaddrinfo(node, service, hints, res);
 }
@@ -52,8 +55,8 @@ int WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA* hints, P
 int WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW* hints, PADDRINFOW* res) {
   std::wstring host;
   if (node && should_redirect(narrow(node).c_str())) {
-    CLOG_I("GetAddrInfoW %s -> %s", narrow(node).c_str(), g_cfg.host.c_str());
-    host = widen(g_cfg.host);
+    host = widen(redirect_target());
+    CLOG_I("GetAddrInfoW %s -> %s", narrow(node).c_str(), narrow(host).c_str());
     node = host.c_str();
   }
   return real_GetAddrInfoW(node, service, hints, res);
@@ -61,8 +64,9 @@ int WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW* hints
 
 hostent* WSAAPI hook_gethostbyname(const char* name) {
   if (should_redirect(name)) {
-    CLOG_I("gethostbyname %s -> %s", name, g_cfg.host.c_str());
-    name = g_cfg.host.c_str();
+    const std::string& t = redirect_target();
+    CLOG_I("gethostbyname %s -> %s", name, t.c_str());
+    name = t.c_str();
   }
   return real_gethostbyname(name);
 }
@@ -86,7 +90,7 @@ bool install_hostname_redirect(HMODULE game) {
   real_GetAddrInfoW = fn_cast<GetAddrInfoW_t>(GetProcAddress(ws2, "GetAddrInfoW"));
   real_gethostbyname = fn_cast<gethostbyname_t>(GetProcAddress(ws2, "gethostbyname"));
   real_GetProcAddress = &GetProcAddress;
-  for (const auto& h : g_cfg.redirect_hosts) CLOG_I("redirect %s -> %s", h.c_str(), g_cfg.host.c_str());
+  for (const auto& h : g_cfg.redirect_hosts) CLOG_I("redirect %s -> %s (offline mode: %s)", h.c_str(), g_cfg.host.c_str(), g_cfg.offline_mode.c_str());
   int n = 0;
   n += patch_import(game, "WS2_32.dll", "getaddrinfo", reinterpret_cast<void*>(&hook_getaddrinfo));
   n += patch_import(game, "WS2_32.dll", "gethostbyname", reinterpret_cast<void*>(&hook_gethostbyname));
