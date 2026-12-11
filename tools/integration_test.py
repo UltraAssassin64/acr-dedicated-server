@@ -29,8 +29,11 @@ def main():
         except RmcError:
             pass
         # Game settings blob
-        blob = R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb"))).buf()
+        r = R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb")))
+        blob = r.buf()
         assert blob == gs, (len(blob), blob[:20])
+        assert r.u8() == 1, "24.4 must end with the found flag"
+        assert r.o == len(r.b), "trailing bytes after 24.4 reply"
         r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb")))
         assert r.u32() == 1 and r.str() == "gamesettings_c16233.cxb"
         # Friends: Alice asks Bob, Bob accepts

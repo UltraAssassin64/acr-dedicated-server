@@ -131,15 +131,17 @@ void register_game_services(Dispatcher& d) {
   d.add(23, 4, [](Call& c) { c.out.u32(0); });  // GetMessageHeaders(...) -> empty
 
   // ---- PersistentStore (24) and game settings (113) -----------------------------------------
-  d.add(24, 4, [](Call& c) {  // GetItem(group, name) -> buffer
+  d.add(24, 4, [](Call& c) {  // GetItem(group, name) -> (buffer, bool found)
     c.in.u32();
     std::string name = c.in.string();
     if (name != c.ctx.cfg.gamesettings_name || c.ctx.gamesettings.empty()) {
       LOGW("PersistentStore: '%s' not available (put the game settings file in the data folder)", name.c_str());
-      c.out.u32(0);
+      c.out.u32(0).u8(0);
       return;
     }
-    c.out.buffer(c.ctx.gamesettings);
+    // The original reply ends with a found flag (0x01) after the buffer (session2/3 captures:
+    // 134777 = 4 + 134772 + 1). Without it the game hangs at "Updating Animus Parameters".
+    c.out.buffer(c.ctx.gamesettings).u8(1);
   });
   d.add(113, 6, [](Call& c) {  // game constants for the client's build hash
     c.in.u32();
