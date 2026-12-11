@@ -105,6 +105,8 @@ class Prudp:
         self.s.settimeout(timeout)
         while True:
             d, a = self.s.recvfrom(4096)
+            if len(d) > 1000:
+                continue  # the game silently drops oversized packets
             if checksum(d[:-1]) != d[-1]:
                 raise RuntimeError("bad checksum from server")
             src, dst, tf, sess, sig, seq = struct.unpack_from("<BBBBIH", d)

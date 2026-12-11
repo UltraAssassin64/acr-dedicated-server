@@ -4,7 +4,12 @@
 
 namespace acr::prudp {
 
-static constexpr size_t kFragmentPlain = 1000;   // plain bytes per fragment before compression
+// The game drops any packet over about 1000 bytes without acknowledging it (real-game test 2:
+// only the fragments that didn't compress, ~1010 bytes on the wire, were never acked). The
+// original server's largest packet was 989 bytes, so cap the plain chunk at 960: even when
+// it doesn't compress the packet is 1 + 960 payload + 14 header = 975 bytes.
+static constexpr size_t kFragmentPlain = 960;
+static constexpr size_t kMaxPacket = 989;
 // The game only buffers a few packets ahead of the next one it expects; anything further
 // ahead is dropped without an ACK. The original server kept about 8-14 fragments in flight
 // (session2 capture, 24.4 transfer), so we send at most kWindow unacked packets per stream
@@ -243,7 +248,10 @@ void Server::send_message(const ConnectionPtr& cp, const std::vector<uint8_t>& p
     // Skip 0 when wrapping so a message over 255 fragments is not cut short.
     p.fragment = (uint8_t)((i + 1 == nfrag) ? 0 : (i % 255) + 1);
     p.payload = encode_payload(chunk, chunk.size() > 128);
-    c.queued.push_back({p.seq, fragmented, p.fragment, p.encode(key_), Clock::now(), 0});
+    auto bytes = p.encode(key_);
+    if (bytes.size() > kMaxPacket)
+      LOGW("[%s] packet of %zu bytes to %s may be dropped by the game", name_.c_str(), bytes.size(), c.id().c_str());
+    c.queued.push_back({p.seq, fragmented, p.fragment, std::move(bytes), Clock::now(), 0});
   }
   pump(c);
 }
