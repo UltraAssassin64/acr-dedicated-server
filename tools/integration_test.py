@@ -8,8 +8,11 @@ from acr_client import Player, R, s_str, u32, RmcError
 def main():
     exe = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="acr-it-")
+    # Bigger than the real file (210 KB) and incompressible, so it needs >255 fragments and
+    # exercises the send window against the client's small receive window.
+    gs = b"FAKE-GAMESETTINGS" + os.urandom(300000)
     with open(os.path.join(work, "gs.cxb"), "wb") as f:
-        f.write(b"FAKE-GAMESETTINGS" * 100)
+        f.write(gs)
     with open(os.path.join(work, "acr.ini"), "w") as f:
         f.write("public_ip = 127.0.0.1\nhttp_port = 18080\nauth_port = 31056\nsecure_port = 35658\n"
                 "nat_port1 = 31058\nnat_port2 = 31059\nrelay_port_base = 33000\nrelay_slots = 4\ndata_dir = %s/data\ngamesettings_path = %s/gs.cxb\n"
@@ -27,7 +30,7 @@ def main():
             pass
         # Game settings blob
         blob = R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb"))).buf()
-        assert blob.startswith(b"FAKE-GAMESETTINGS"), blob[:20]
+        assert blob == gs, (len(blob), blob[:20])
         r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb")))
         assert r.u32() == 1 and r.str() == "gamesettings_c16233.cxb"
         # Friends: Alice asks Bob, Bob accepts

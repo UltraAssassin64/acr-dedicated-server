@@ -29,12 +29,11 @@ configured in `AnimusInjector.ini`. We point that address at our server instead.
 
 ## 2. Point the game at it
 
-1. In the game folder, copy `AnimusInjector.ini` to `AnimusInjector.ini.bak`.
-2. Edit `AnimusInjector.ini` and change the `[Network]` line to `RedirectHost=127.0.0.1`
-   (or the server PC's LAN address).
-3. Make the file read-only (`attrib +r AnimusInjector.ini`) so the launcher can't change it back.
-4. Start the game the usual way. If the launcher refuses because the file is read-only, start
-   `ACRMP.exe` directly from the game folder instead.
+1. Open the Animus Network launcher and find the **Server** field.
+2. Press **+**, add `127.0.0.1` (or the server PC's LAN address), then select it in the
+   **Select Server** list. The launcher writes it into `AnimusInjector.ini` as `RedirectHost`
+   for you, so you don't need to edit the ini.
+3. Start the game from the launcher as usual.
 
 The first login creates an account on your server with the user name and password the launcher
 passes to the game. The server log should show `auth: '<name>' logged in as pid 9500`.
@@ -51,4 +50,4 @@ Send back `acr-server.log` and `AnimusInjector.log`, plus notes on what you saw.
 
 ## 4. Going back to Animus
 
-Remove read-only (`attrib -r AnimusInjector.ini`) and restore `AnimusInjector.ini.bak`.
+In the launcher, select `animusnetwork.com` in the **Select Server** list again.

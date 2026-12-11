@@ -84,7 +84,11 @@ class Prudp:
         self.call = 1
         self.frag = b""
         self.inbox = []        # complete RMC messages received (responses and server requests)
-        self.seen = set()
+        # Like the game: deliver each server stream in order, keep only a few packets ahead
+        # of the next expected one, and silently drop (no ACK) anything further ahead.
+        self.rx_window = 8
+        self.expect = {0: 1, RELIABLE: 1}
+        self.held = {0: {}, RELIABLE: {}}
 
     def raw(self, typ, flags, seq, payload=b"", sig=0, connsig=None, frag=0):
         h = struct.pack("<BBBBIH", self.vport, 0x31, typ | flags << 3, self.session, sig, seq)
@@ -136,14 +140,22 @@ class Prudp:
         typ, flags, seq, _, frag, pl = self.recv_packet(timeout)
         if flags & ACK or typ != DATA:
             return
-        self.raw(DATA, ACK, seq, sig=self.server_sig)
-        key = (flags & RELIABLE, seq)
-        if key in self.seen:
-            return
-        self.seen.add(key)
-        self.frag += dec_payload(pl)
-        if frag == 0:
-            self.inbox.append(self.frag); self.frag = b""
+        st = flags & RELIABLE
+        ahead = (seq - self.expect[st]) & 0xffff
+        if 0x8000 > ahead >= self.rx_window:
+            return  # too far ahead: the game drops it and waits for the resend
+        self.raw(DATA, ACK, seq, sig=self.server_sig, frag=frag)  # the game echoes the fragment byte
+        if ahead >= 0x8000:
+            return  # duplicate of something already delivered
+        self.held[st][seq] = (frag, pl)
+        while self.expect[st] in self.held[st]:
+            f, p = self.held[st].pop(self.expect[st])
+            self.expect[st] = (self.expect[st] + 1) & 0xffff
+            if not st:
+                self.inbox.append(dec_payload(p)); continue  # single-packet messages
+            self.frag += dec_payload(p)
+            if f == 0:
+                self.inbox.append(self.frag); self.frag = b""
 
     def request(self, proto, method, params=b"", timeout=3.0):
         cid = self.call; self.call += 1

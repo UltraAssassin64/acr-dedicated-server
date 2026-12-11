@@ -39,6 +39,7 @@ class Server {
   void send_raw(const Connection& c, const Packet& p);
   void send_ack(const Connection& c, const Packet& in);
   void deliver(const ConnectionPtr& c, const Packet& p);
+  void pump(Connection& c);  // send queued packets while the window allows
   void drop(const std::pair<net::Endpoint, uint8_t>& key);
 
   std::string name_, key_;

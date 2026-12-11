@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <deque>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -16,6 +17,7 @@ using Clock = std::chrono::steady_clock;
 struct Outgoing {
   uint16_t seq;
   bool reliable_stream;
+  uint8_t fragment;  // the client echoes this byte in its ACK, which tells the two streams apart
   std::vector<uint8_t> bytes;
   Clock::time_point last_sent;
   int tries = 0;
@@ -37,7 +39,8 @@ struct Connection {
 
   uint16_t out_seq_single = 1;  // server messages that fit one packet (flags NEED_ACK|HAS_SIZE)
   uint16_t out_seq_frag = 1;    // fragmented messages (flags RELIABLE|NEED_ACK|HAS_SIZE)
-  std::vector<Outgoing> unacked;
+  std::vector<Outgoing> unacked;  // sent, waiting for an ACK
+  std::deque<Outgoing> queued;    // encoded but held back by the send window
   Clock::time_point last_recv = Clock::now();
 
   // Filled in by services after authentication.
