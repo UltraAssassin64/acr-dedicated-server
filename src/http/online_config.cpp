@@ -21,6 +21,9 @@ std::string OnlineConfigServer::config_json() const {
   std::string j = "[";
   j += entry("SandboxUrl", "prudp:/address=" + ip + ";port=" + auth) + ",";
   j += entry("SandboxUrlWS", ip + ":" + auth) + ",";
+  // Xbox 360 build (with the community patch, which turns off the Xbox Live LSP lookup).
+  j += entry("SandboxUrlX360", "prudp:/address=" + ip + ";port=" + auth) + ",";
+  j += entry("TrackingSandboxURLX360", "prudp:/address=" + ip + ";port=" + auth) + ",";
   j += entry("NatServer1", ip + " " + std::to_string(cfg_.nat_port1)) + ",";
   j += entry("NatServer2", ip + " " + std::to_string(cfg_.nat_port2)) + ",";
   j += entry("uplay_DownloadServiceUrl", ip + "/UplayServices/UplayFacade/DownloadServicesRESTXML.svc/REST/XML/?url=") + ",";
