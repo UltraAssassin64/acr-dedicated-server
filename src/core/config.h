@@ -1,0 +1,33 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include <map>
+
+namespace acr {
+
+// Server configuration. Loaded from a simple "key = value" file; every key has a default.
+struct Config {
+  std::string bind_ip = "0.0.0.0";
+  std::string public_ip = "127.0.0.1";   // address handed to clients in station URLs
+  uint16_t http_port = 80;               // online config service
+  uint16_t auth_port = 21056;            // Rendez-Vous authentication server
+  uint16_t secure_port = 25658;          // Rendez-Vous secure server
+  uint16_t nat_port1 = 21058;            // NAT check server 1
+  uint16_t nat_port2 = 21059;            // NAT check server 2
+  std::string access_key = "rsp8iTUt";   // PRUDP checksum key (PC); Xbox 360 build uses its own
+  std::string data_dir = "data";         // accounts, profiles, wallets
+  std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped
+  std::string gamesettings_name = "gamesettings_c16233.cxb";
+  uint32_t start_credits = 15;
+  std::string news_title = "Welcome to acr-server";
+  std::string news_body = "This is a community server.";
+  std::string news_url = "https://github.com/UltraAssassin64/acr-dedicated-server";
+  std::string online_config_id = "31ba374e5cb44188b8372a39ebd93c4b";  // PC; logged only
+  std::string log_file;
+  bool verbose = false;
+
+  bool load(const std::string& path);
+  static Config from_map(const std::map<std::string, std::string>& kv);
+};
+
+}  // namespace acr

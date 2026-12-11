@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Starts acr-dedicated on high ports and drives two scripted players through login, friends,
+matchmaking, end-of-match writes and the store. Usage: integration_test.py path/to/acr-dedicated"""
+import os, struct, subprocess, sys, tempfile, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from acr_client import Player, R, s_str, u32, RmcError
+
+def main():
+    exe = os.path.abspath(sys.argv[1])
+    work = tempfile.mkdtemp(prefix="acr-it-")
+    with open(os.path.join(work, "gs.cxb"), "wb") as f:
+        f.write(b"FAKE-GAMESETTINGS" * 100)
+    with open(os.path.join(work, "acr.ini"), "w") as f:
+        f.write("public_ip = 127.0.0.1\nhttp_port = 18080\nauth_port = 31056\nsecure_port = 35658\n"
+                "nat_port1 = 31058\nnat_port2 = 31059\ndata_dir = %s/data\ngamesettings_path = %s/gs.cxb\n"
+                % (work, work))
+    srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(0.5)
+    ok = False
+    try:
+        a = Player("127.0.0.1", "Alice", "pw1", 18080)
+        b = Player("127.0.0.1", "Bob", "pw2", 18080)
+        assert a.pid != b.pid
+        try:
+            Player("127.0.0.1", "alice", "wrong", 18080); raise AssertionError("wrong password accepted")
+        except RmcError:
+            pass
+        # Game settings blob
+        blob = R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb"))).buf()
+        assert blob.startswith(b"FAKE-GAMESETTINGS"), blob[:20]
+        r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb")))
+        assert r.u32() == 1 and r.str() == "gamesettings_c16233.cxb"
+        # Friends: Alice asks Bob, Bob accepts
+        r = R(a.call(20, 3, u32(b.pid, 0) + s_str("Alice")))
+        assert r.u32() == b.pid and r.str() == "Bob"
+        n = b.secure.notifications()
+        assert any(p == 14 and R(x).u32() == a.pid for p, m, x in n), n
+        assert b.call(20, 5, u32(a.pid)) == b"\x01"
+        r = R(a.call(20, 12, b"\x01\x00"))
+        assert r.u32() == 1 and r.u32() == b.pid and r.str() == "Bob"
+        # Matchmaking: Alice hosts, Bob finds and joins
+        attrs = [(0x6c, 1), (0x74, 5), (0x75, 6), (0x6b, 1), (0x64, 0x2fd3f198), (0x70, 0), (0x72, 2)]
+        params = u32(1, len(attrs)) + b"".join(u32(k, v) for k, v in attrs)
+        r = R(a.call(42, 1, params)); assert r.u32() == 1; gid = r.u32()
+        a.call(42, 21, u32(1) + s_str(a.public_url))
+        a.call(42, 8, u32(1, gid, 0, 1, a.pid))
+        q = [(0x6c, 2), (0x6b, 1), (0x64, 0x2fd3f198), (0x70, 2), (0x72, 2)]
+        r = R(b.call(42, 7, u32(1, 3, len(q)) + b"".join(u32(k, v) for k, v in q)))
+        assert r.u32() == 1, "search found nothing"
+        assert r.u32() == 1 and r.u32() == gid and r.u32() == a.pid and r.strlist() == [a.public_url]
+        b.call(42, 8, u32(1, gid, 0, 1, b.pid))
+        n = a.secure.notifications()
+        assert any(p == 14 and struct.unpack_from("<II", x, 4) == (3001, b.pid) for p, m, x in n), n
+        b.call(3, 1, u32(1) + s_str(a.public_url))
+        n = a.secure.notifications()
+        assert any(p == 3 and m == 2 for p, m, x in n), n
+        # End of match: credits + stats, then read back like the game does
+        assert R(a.call(7003, 4, u32(42))).u32() == 15 + 42
+        def stat(i, v, method): return bytes([i]) + u32(v & 0xffffffff, 12, 43437304, 12, 16) + s_str("") + b"\x01" + bytes([method])
+        for xp in (800, 5450):
+            a.call(108, 2, u32(1, 1, 2) + stat(1, xp, 0) + stat(19, xp, 3))
+        r = R(b.call(108, 3, u32(1, 1, 2, 1, 19) + u32(1) + s_str("Alice")))
+        assert r.u32() == 1 and r.u32() == a.pid and r.str() == "Alice"
+        assert r.u32() == 1 and r.u32() == 1 and r.u64() == 0 and r.u32() == 2
+        assert r.u8() == 1 and r.u32() == 6250
+        # Store purchase
+        r = R(a.call(7003, 10, u32(1, 684, 5)))
+        assert r.u8() == 1 and r.u32() == 52
+        r = R(a.call(7003, 10, u32(1, 685, 9999)))
+        assert r.u8() == 0
+        ok = True
+        print("integration test passed")
+    finally:
+        srv.terminate()
+        out = srv.communicate(timeout=5)[0].decode(errors="replace")
+        if not ok:
+            print(out)
+    sys.exit(0 if ok else 1)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,281 @@
+// GameSession (42), NATTraversal (3) and the notifications they trigger.
+// Method numbers and layouts come from captures; semantics follow the Quazal SDK names.
+#include "services/game_session.h"
+#include <cstdlib>
+#include <ctime>
+#include "core/log.h"
+#include "services/registry.h"
+
+namespace acr {
+
+namespace {
+constexpr uint32_t kNotifyParticipantJoined = 3001;
+constexpr uint32_t kNotifyParticipantLeft = 3002;   // assumed; not seen in captures
+constexpr uint32_t kNotifyInvitation = 7005;
+constexpr uint32_t kNotifySessionMessage = 7012;
+constexpr uint32_t kNotifySessionEnded = 7002;
+
+// Match attributes seen in captures. Searches send an upper bound for these two.
+constexpr uint32_t kAttrUpperBound1 = 0x6c;
+constexpr uint32_t kAttrUpperBound2 = 0x70;
+constexpr uint32_t kAttrMaxPlayers = 0x75;
+}  // namespace
+
+uint64_t quazal_now() {
+  std::time_t t = std::time(nullptr);
+  std::tm g{};
+#ifdef _WIN32
+  gmtime_s(&g, &t);
+#else
+  gmtime_r(&t, &g);
+#endif
+  return ((uint64_t)(g.tm_year + 1900) << 26) | ((uint64_t)(g.tm_mon + 1) << 22) | ((uint64_t)g.tm_mday << 17) |
+         ((uint64_t)g.tm_hour << 12) | ((uint64_t)g.tm_min << 6) | (uint64_t)g.tm_sec;
+}
+
+static std::vector<std::string> urls_of(ServerContext& ctx, uint32_t pid) {
+  auto& m = ctx.sessions->urls;
+  auto it = m.find(pid);
+  if (it != m.end() && !it->second.empty()) return it->second;
+  auto o = ctx.online.find(pid);
+  if (o != ctx.online.end()) return o->second->station_urls;
+  return {};
+}
+
+// Session record as returned by GetSession / SearchSessions:
+// type, id, host pid, list<host url>, list<(attr, value)>
+static void write_session(ServerContext& ctx, rmc::Writer& w, const GameSession& s) {
+  w.u32(s.type).u32(s.id).u32(s.host).string_list(urls_of(ctx, s.host));
+  w.u32((uint32_t)s.attrs.size());
+  for (auto& a : s.attrs) w.u32(a.first).u32(a.second);
+}
+
+static std::vector<std::pair<uint32_t, uint32_t>> read_attrs(rmc::Reader& r) {
+  uint32_t n = r.u32();
+  if (n > 256) throw rmc::ParseError("too many attributes");
+  std::vector<std::pair<uint32_t, uint32_t>> v;
+  for (uint32_t i = 0; i < n; i++) {
+    uint32_t k = r.u32();
+    v.emplace_back(k, r.u32());
+  }
+  return v;
+}
+
+static GameSession* find(ServerContext& ctx, uint32_t type, uint32_t id) {
+  auto it = ctx.sessions->all.find({type, id});
+  return it == ctx.sessions->all.end() ? nullptr : &it->second;
+}
+
+static void join(ServerContext& ctx, GameSession& s, uint32_t pid) {
+  if (!s.participants.insert(pid).second) return;
+  for (uint32_t p : s.participants) {
+    ctx.notify(p, pid, kNotifyParticipantJoined, pid, s.id);
+    if (p != pid) ctx.notify(pid, p, kNotifyParticipantJoined, p, s.id);
+  }
+  LOGI("session %u/%u: pid %u joined (%zu players)", s.type, s.id, pid, s.participants.size());
+}
+
+static void leave(ServerContext& ctx, uint32_t type, uint32_t id, uint32_t pid) {
+  auto* s = find(ctx, type, id);
+  if (!s) return;
+  s->participants.erase(pid);
+  for (uint32_t p : s->participants) ctx.notify(p, pid, kNotifyParticipantLeft, pid, s->id);
+  if (s->host == pid || s->participants.empty()) {
+    for (uint32_t p : s->participants) ctx.notify(p, s->host, kNotifySessionEnded, s->host, s->id);
+    LOGI("session %u/%u closed", type, id);
+    ctx.sessions->all.erase({type, id});
+  }
+}
+
+void session_player_left(ServerContext& ctx, uint32_t pid) {
+  std::vector<std::pair<uint32_t, uint32_t>> keys;
+  for (auto& kv : ctx.sessions->all)
+    if (kv.second.host == pid || kv.second.participants.count(pid)) keys.push_back(kv.first);
+  for (auto& k : keys) leave(ctx, k.first, k.second, pid);
+  ctx.sessions->invitations.erase(pid);
+  ctx.sessions->urls.erase(pid);
+}
+
+static bool matches(const GameSession& s, const std::vector<std::pair<uint32_t, uint32_t>>& query) {
+  for (auto& q : query) {
+    uint32_t v = s.attr(q.first, 0xffffffffu);
+    if (q.first == kAttrUpperBound1 || q.first == kAttrUpperBound2) {
+      if (v > q.second) return false;
+    } else if (v != q.second) {
+      return false;
+    }
+  }
+  uint32_t max_players = s.attr(kAttrMaxPlayers, 0);
+  if (max_players && s.participants.size() >= max_players) return false;
+  return true;
+}
+
+void register_game_session(Dispatcher& d) {
+  // 42.1 CreateSession(type, attrs) -> (type, id)
+  d.add(42, 1, [](Call& c) {
+    GameSession s;
+    s.type = c.in.u32();
+    s.attrs = read_attrs(c.in);
+    s.id = c.ctx.sessions->next_id++;
+    s.host = c.conn->pid;
+    c.ctx.sessions->all[{s.type, s.id}] = s;
+    LOGI("session %u/%u created by pid %u", s.type, s.id, s.host);
+    c.out.u32(s.type).u32(s.id);
+  });
+  // 42.2 UpdateSession(type, id, attrs)
+  d.add(42, 2, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto attrs = read_attrs(c.in);
+    auto* s = find(c.ctx, type, id);
+    if (!s || s->host != c.conn->pid) return;
+    for (auto& a : attrs) {
+      bool found = false;
+      for (auto& e : s->attrs)
+        if (e.first == a.first) { e.second = a.second; found = true; }
+      if (!found) s->attrs.push_back(a);
+    }
+  });
+  // 42.3 DeleteSession(type, id)
+  d.add(42, 3, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto* s = find(c.ctx, type, id);
+    if (s && s->host == c.conn->pid) leave(c.ctx, type, id, s->host);
+  });
+  // 42.5 LeaveSession(type, id)
+  d.add(42, 5, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    leave(c.ctx, type, id, c.conn->pid);
+  });
+  // 42.6 GetSession(type, id) -> session
+  d.add(42, 6, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto* s = find(c.ctx, type, id);
+    if (!s) { c.error = 0x80060001; return; }  // session not found
+    write_session(c.ctx, c.out, *s);
+  });
+  // 42.7 SearchSessions(type, query id, attrs) -> list<session>
+  d.add(42, 7, [](Call& c) {
+    uint32_t type = c.in.u32();
+    c.in.u32();  // query id (server-side query in the original service)
+    auto q = read_attrs(c.in);
+    std::vector<const GameSession*> found;
+    for (auto& kv : c.ctx.sessions->all) {
+      auto& s = kv.second;
+      if (s.type == type && s.host != c.conn->pid && c.ctx.is_online(s.host) && matches(s, q)) found.push_back(&s);
+    }
+    c.out.u32((uint32_t)found.size());
+    for (auto* s : found) write_session(c.ctx, c.out, *s);
+  });
+  // 42.8 AddParticipants(type, id, public pids, private pids)
+  d.add(42, 8, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto pub = c.in.u32_list();
+    auto priv = c.in.u32_list();
+    auto* s = find(c.ctx, type, id);
+    if (!s) return;
+    for (auto p : pub) join(c.ctx, *s, p);
+    for (auto p : priv) join(c.ctx, *s, p);
+  });
+  // 42.9 RemoveParticipants(type, id, pids)
+  d.add(42, 9, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    for (auto p : c.in.u32_list()) leave(c.ctx, type, id, p);
+  });
+  // 42.11 GetParticipants(type, id, offset, count) -> list<(pid, role, 0)>
+  d.add(42, 11, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto* s = find(c.ctx, type, id);
+    std::vector<uint32_t> ps;
+    if (s) {
+      ps.push_back(s->host);
+      for (auto p : s->participants) if (p != s->host) ps.push_back(p);
+    }
+    c.out.u32((uint32_t)ps.size());
+    for (auto p : ps) c.out.u32(p).string(s && p == s->host ? "Host" : "").u32(0);
+  });
+  // 42.12 SendInvitation(type, id, pids, message)
+  d.add(42, 12, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto pids = c.in.u32_list();
+    std::string msg = c.in.remaining() >= 2 ? c.in.string() : "";
+    for (auto p : pids) {
+      c.ctx.sessions->invitations[p].push_back({type, id, c.conn->pid, msg, quazal_now()});
+      c.ctx.notify(p, c.conn->pid, kNotifyInvitation, 0, id, msg, type);
+    }
+  });
+  // 42.14 GetInvitationsReceived(type, offset, count) -> list<(type, id, from, message, datetime)>
+  d.add(42, 14, [](Call& c) {
+    uint32_t type = c.in.u32();
+    auto& inv = c.ctx.sessions->invitations[c.conn->pid];
+    std::vector<const Invitation*> v;
+    for (auto& i : inv) if (i.type == type && find(c.ctx, i.type, i.id)) v.push_back(&i);
+    c.out.u32((uint32_t)v.size());
+    for (auto* i : v) c.out.u32(i->type).u32(i->id).u32(i->from).string(i->message).u64(i->when);
+  });
+  // 42.17 AcceptInvitation(type, id, inviter, ...) / 42.18 Decline / 42.19 Cancel
+  auto drop_invite = [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    auto& inv = c.ctx.sessions->invitations[c.conn->pid];
+    for (auto it = inv.begin(); it != inv.end();)
+      it = (it->type == type && it->id == id) ? inv.erase(it) : it + 1;
+  };
+  d.add(42, 17, drop_invite);
+  d.add(42, 18, drop_invite);
+  d.add(42, 19, [](Call&) {});
+  // 42.20 SendTextMessage(type, id, text) -> relayed to the other participants
+  d.add(42, 20, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    std::string text = c.in.string();
+    if (auto* s = find(c.ctx, type, id))
+      for (auto p : s->participants)
+        if (p != c.conn->pid) c.ctx.notify(p, c.conn->pid, kNotifySessionMessage, c.conn->pid, id, text, type);
+  });
+  // 42.21 RegisterURLs(list<url>)
+  d.add(42, 21, [](Call& c) { c.ctx.sessions->urls[c.conn->pid] = c.in.string_list(); });
+  // 42.22 JoinSession(type, id)
+  d.add(42, 22, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    if (auto* s = find(c.ctx, type, id)) join(c.ctx, *s, c.conn->pid);
+  });
+  // 42.23 AbandonSession(type, id)
+  d.add(42, 23, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    leave(c.ctx, type, id, c.conn->pid);
+  });
+  // 42.24 GetSessionsOfParticipants(type, pids) -> list<session>. Polled; with an empty list the
+  // original returned the caller's own sessions.
+  d.add(42, 24, [](Call& c) {
+    uint32_t type = c.in.u32();
+    auto pids = c.in.u32_list();
+    if (pids.empty()) pids.push_back(c.conn->pid);
+    std::vector<const GameSession*> v;
+    for (auto& kv : c.ctx.sessions->all) {
+      auto& s = kv.second;
+      if (s.type != type) continue;
+      for (auto p : pids)
+        if (s.host == p || s.participants.count(p)) { v.push_back(&s); break; }
+    }
+    c.out.u32((uint32_t)v.size());
+    for (auto* s : v) write_session(c.ctx, c.out, *s);
+  });
+
+  // 3.1 RequestProbeInitiation(list<target urls>): ask each target to probe the caller.
+  d.add(3, 1, [](Call& c) {
+    auto targets = c.in.string_list();
+    std::set<uint32_t> pids;
+    for (auto& u : targets) {
+      auto pos = u.find("PID=");
+      if (pos != std::string::npos) pids.insert((uint32_t)std::strtoul(u.c_str() + pos + 4, nullptr, 10));
+    }
+    auto mine = urls_of(c.ctx, c.conn->pid);
+    std::string url = mine.empty() ? "" : mine.back();  // public URL is registered last
+    for (auto p : pids) {
+      if (p == c.conn->pid || url.empty()) continue;
+      rmc::Writer w;
+      w.string(url);
+      c.ctx.push(p, 3, 2, w.take());  // InitiateProbe(url)
+    }
+  });
+}
+
+}  // namespace acr

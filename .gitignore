@@ -1,0 +1,12 @@
+build/
+out/
+data/
+*.ini
+!config/*.example
+*.pcap
+*.pcapng
+*.etl
+*.cxb
+.vs/
+.vscode/
+__pycache__/

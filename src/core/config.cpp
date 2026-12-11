@@ -1,0 +1,65 @@
+#include "core/config.h"
+#include "core/log.h"
+#include <fstream>
+#include <type_traits>
+
+namespace acr {
+
+static std::string trim(const std::string& s) {
+  size_t a = s.find_first_not_of(" \t\r\n");
+  if (a == std::string::npos) return "";
+  size_t b = s.find_last_not_of(" \t\r\n");
+  return s.substr(a, b - a + 1);
+}
+
+Config Config::from_map(const std::map<std::string, std::string>& kv) {
+  Config c;
+  auto get = [&](const char* k, auto& out) {
+    auto it = kv.find(k);
+    if (it == kv.end()) return;
+    using T = std::decay_t<decltype(out)>;
+    if constexpr (std::is_same_v<T, std::string>) out = it->second;
+    else if constexpr (std::is_same_v<T, bool>) out = (it->second == "1" || it->second == "true");
+    else out = (T)std::stoul(it->second);
+  };
+  get("bind_ip", c.bind_ip);
+  get("public_ip", c.public_ip);
+  get("http_port", c.http_port);
+  get("auth_port", c.auth_port);
+  get("secure_port", c.secure_port);
+  get("nat_port1", c.nat_port1);
+  get("nat_port2", c.nat_port2);
+  get("access_key", c.access_key);
+  get("data_dir", c.data_dir);
+  get("gamesettings_path", c.gamesettings_path);
+  get("gamesettings_name", c.gamesettings_name);
+  get("start_credits", c.start_credits);
+  get("news_title", c.news_title);
+  get("news_body", c.news_body);
+  get("news_url", c.news_url);
+  get("online_config_id", c.online_config_id);
+  get("log_file", c.log_file);
+  get("verbose", c.verbose);
+  return c;
+}
+
+bool Config::load(const std::string& path) {
+  std::ifstream f(path);
+  if (!f) {
+    LOGW("config %s not found, using defaults", path.c_str());
+    return false;
+  }
+  std::map<std::string, std::string> kv;
+  std::string line;
+  while (std::getline(f, line)) {
+    line = trim(line);
+    if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+    auto eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    kv[trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
+  }
+  *this = from_map(kv);
+  return true;
+}
+
+}  // namespace acr

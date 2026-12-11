@@ -1,0 +1,31 @@
+# acr-dedicated configuration. Every key is optional; defaults shown.
+
+# Address players connect to. Set this to your public IP (or LAN IP for a LAN-only server).
+public_ip = 127.0.0.1
+bind_ip = 0.0.0.0
+
+# Ports. The game asks the HTTP service where everything else is, so only http_port is fixed by
+# the client (it requests http://onlineconfigservice.ubi.com/ on port 80).
+http_port = 80
+auth_port = 21056
+secure_port = 25658
+nat_port1 = 21058
+nat_port2 = 21059
+
+# PRUDP checksum key of the PC build.
+access_key = rsp8iTUt
+
+# Accounts, friends, stats and credits are stored here.
+data_dir = data
+
+# Game rules file the client downloads at login. Not included: see README.
+gamesettings_path = data/gamesettings_c16233.cxb
+gamesettings_name = gamesettings_c16233.cxb
+
+start_credits = 15
+news_title = Welcome to acr-dedicated-server
+news_body = This is a community server for Assassin's Creed Revelations multiplayer.
+news_url = https://github.com/UltraAssassin64/acr-dedicated-server
+
+log_file =
+verbose = false

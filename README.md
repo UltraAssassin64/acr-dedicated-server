@@ -1,2 +1,110 @@
 # acr-dedicated-server
-This is an attempt to recreate a dedicated server to play Assassin's Creed: Revelations multiplayer after Ubisoft took down their servers.
+
+A community replacement for the online services of **Assassin's Creed Revelations** multiplayer,
+written from scratch in C++17 after Ubisoft shut the official servers down.
+
+It reimplements the Quazal Rendez-Vous backend the game talks to: login, matchmaking, parties,
+friends, player stats/XP, the credits wallet and the game-settings download. Matches themselves are
+peer-to-peer between players, exactly as with the original service.
+
+> **Status: v0.1, early.** Every request the PC client made in our recorded sessions has a handler,
+> and a scripted two-player client passes login, friends, matchmaking, end-of-match and store tests.
+> It has **not** been played against the real game yet. Expect rough edges; bug reports with logs
+> (`-v`) are very welcome.
+
+## Goals
+
+1. A standalone dedicated server anyone can build and host.
+2. An embeddable library (`acr_core`) so Xbox 360 emulators can host or reach a server.
+3. PC and Xbox 360 (emulated, final title update) players on the same server, if the builds turn
+   out to be match-compatible.
+
+## Building
+
+Requirements: CMake 3.16+, a C++17 compiler, zlib.
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build                               # unit tests
+python3 tools/integration_test.py build/acr-dedicated   # two scripted players against a live server
+```
+
+On Windows, get zlib with vcpkg (`vcpkg install zlib:x64-windows`) and pass
+`-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake`.
+
+## Running a server
+
+```sh
+cp config/acr-server.ini.example acr-server.ini     # set public_ip
+./build/acr-dedicated -c acr-server.ini            # add -v for a packet-level log
+```
+
+Open these ports (UDP unless noted):
+
+| Port  | Service |
+|-------|---------|
+| 80 TCP | Online config (the game's bootstrap request) |
+| 21056 | Authentication |
+| 25658 | Secure server (everything after login) |
+| 21058, 21059 | NAT check |
+
+Accounts are created on first login: whatever user name and password a player enters becomes their
+account. Data lives in `data_dir` as plain text files.
+
+### Game settings file
+
+At login the client downloads a rules file (`gamesettings_c16233.cxb`, about 135 KB) containing
+every game mode, XP table, unlock and store price. It is Ubisoft data, so it is **not** included.
+Put your own copy at `gamesettings_path`; without it the menus load but matches will not.
+
+## Connecting the PC version
+
+The game finds its servers through
+`http://onlineconfigservice.ubi.com/OnlineConfigService.svc/GetOnlineConfig`. Point that host name
+at your server, for example with a hosts-file line:
+
+```
+<server ip>  onlineconfigservice.ubi.com
+```
+
+Use your own `ACRMP.exe` (v1.03). Nothing from the game is distributed here.
+
+## Xbox 360 / emulators
+
+Planned. The 360 build reaches the same backend through Xbox Live's LSP tunnel, so it needs
+emulator-side plumbing (DNS/LSP redirection) rather than a hosts file. The server side will check the
+version the client reports and only admit the final title update.
+
+## Known gaps
+
+- **Relay for strict NATs**: the original community service relayed traffic for players who
+  cannot connect directly. Not implemented yet; players behind symmetric NATs may fail to join.
+- **Matchmaking filters** are inferred from recorded searches (see `docs/PROTOCOL.md`).
+- **Tracking login**: the built-in telemetry account's ticket key is unknown; the client may log a
+  harmless error for it.
+- **PunkBuster**: untested.
+
+## Layout
+
+```
+src/prudp     PRUDP v0 transport (checksums, RC4 payloads, fragments, resends)
+src/rmc       RMC framing and Quazal serialisation
+src/services  authentication, secure server and game services
+src/store     file-backed accounts, friends, stats, credits
+src/http      online config service
+src/nat       NAT check servers
+src/app.*     everything wired together (embeddable)
+tools/        scripted client and integration test
+docs/         protocol notes
+```
+
+## Legal
+
+This is an independent, non-commercial interoperability project. It contains no Ubisoft code or
+assets. Assassin's Creed is a trademark of Ubisoft Entertainment; this project is not affiliated
+with or endorsed by Ubisoft.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

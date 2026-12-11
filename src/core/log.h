@@ -1,0 +1,23 @@
+#pragma once
+#include <string>
+#include <cstdio>
+#include <cstdint>
+#include <vector>
+
+namespace acr {
+enum class LogLevel { Debug = 0, Info = 1, Warn = 2, Error = 3 };
+void set_log_level(LogLevel l);
+void set_log_file(const std::string& path);
+void logf(LogLevel l, const char* fmt, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+std::string hex(const uint8_t* p, size_t n, size_t max = 0);
+inline std::string hex(const std::vector<uint8_t>& v, size_t max = 0) { return hex(v.data(), v.size(), max); }
+}  // namespace acr
+
+#define LOGD(...) ::acr::logf(::acr::LogLevel::Debug, __VA_ARGS__)
+#define LOGI(...) ::acr::logf(::acr::LogLevel::Info, __VA_ARGS__)
+#define LOGW(...) ::acr::logf(::acr::LogLevel::Warn, __VA_ARGS__)
+#define LOGE(...) ::acr::logf(::acr::LogLevel::Error, __VA_ARGS__)
