@@ -154,7 +154,7 @@ void register_game_services(Dispatcher& d) {
   d.add(29, 3, [](Call& c) {  // GetAccount
     c.out.string(std::to_string(c.conn->pid)).string(c.conn->username);
     c.out.bytes(unhex("01000000000000000000"));
-    c.out.string("");  // e-mail
+    c.out.string(c.conn->username + "@acr.local");  // e-mail (the original always had one)
     c.out.bytes(unhex("00000000000000000000000000030042450000000100000100000100000000000001"));
   });
   d.add(31, 2, [](Call& c) { c.out.u32(0); });
