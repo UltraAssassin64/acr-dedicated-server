@@ -34,6 +34,13 @@ def main():
         assert blob == gs, (len(blob), blob[:20])
         assert r.u8() == 1, "24.4 must end with the found flag"
         assert r.o == len(r.b), "trailing bytes after 24.4 reply"
+        # 29.3 GetAccount: layout must match the original byte for byte (an
+        # extra zero byte after the email froze the real game after login)
+        r = R(a.call(29, 3, b""))
+        assert r.str() == str(a.pid) and r.str() == "Alice"
+        assert r.b[r.o:r.o + 10] == bytes.fromhex("01000000000000000000"); r.o += 10
+        assert r.str() == "Alice@acr.local"
+        assert r.b[r.o:] == bytes.fromhex("000000000000000000000000030042450000000100000100000100000000000001"), r.b[r.o:].hex()
         r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb")))
         assert r.u32() == 1 and r.str() == "gamesettings_c16233.cxb"
         # Friends: Alice asks Bob, Bob accepts
