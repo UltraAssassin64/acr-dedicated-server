@@ -7,6 +7,7 @@
 #include "../common/text.h"
 #include "config.h"
 #include "iat.h"
+#include "offline.h"
 
 namespace acrc {
 namespace {
@@ -15,11 +16,15 @@ using getaddrinfo_t = int(WSAAPI*)(PCSTR, PCSTR, const ADDRINFOA*, PADDRINFOA*);
 using GetAddrInfoW_t = int(WSAAPI*)(PCWSTR, PCWSTR, const ADDRINFOW*, PADDRINFOW*);
 using gethostbyname_t = hostent*(WSAAPI*)(const char*);
 using GetProcAddress_t = FARPROC(WINAPI*)(HMODULE, LPCSTR);
+using connect_t = int(WSAAPI*)(SOCKET, const sockaddr*, int);
+using WSAConnect_t = int(WSAAPI*)(SOCKET, const sockaddr*, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
 
 getaddrinfo_t real_getaddrinfo = nullptr;
 GetAddrInfoW_t real_GetAddrInfoW = nullptr;
 gethostbyname_t real_gethostbyname = nullptr;
 GetProcAddress_t real_GetProcAddress = nullptr;
+connect_t real_connect = nullptr;
+WSAConnect_t real_WSAConnect = nullptr;
 
 template <typename To, typename From>
 To fn_cast(From f) {
@@ -42,9 +47,11 @@ bool should_redirect(const char* name) {
 }
 
 int WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA* hints, PADDRINFOA* res) {
+  std::string node_target;
   if (should_redirect(node)) {
-    CLOG_I("getaddrinfo %s -> %s", node, g_cfg.host.c_str());
-    node = g_cfg.host.c_str();
+    node_target = redirect_target();
+    CLOG_I("getaddrinfo %s -> %s", node, node_target.c_str());
+    node = node_target.c_str();
   }
   return real_getaddrinfo(node, service, hints, res);
 }
@@ -52,8 +59,8 @@ int WSAAPI hook_getaddrinfo(PCSTR node, PCSTR service, const ADDRINFOA* hints, P
 int WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW* hints, PADDRINFOW* res) {
   std::wstring host;
   if (node && should_redirect(narrow(node).c_str())) {
-    CLOG_I("GetAddrInfoW %s -> %s", narrow(node).c_str(), g_cfg.host.c_str());
-    host = widen(g_cfg.host);
+    host = widen(redirect_target());
+    CLOG_I("GetAddrInfoW %s -> %s", narrow(node).c_str(), narrow(host).c_str());
     node = host.c_str();
   }
   return real_GetAddrInfoW(node, service, hints, res);
@@ -61,10 +68,31 @@ int WSAAPI hook_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW* hints
 
 hostent* WSAAPI hook_gethostbyname(const char* name) {
   if (should_redirect(name)) {
-    CLOG_I("gethostbyname %s -> %s", name, g_cfg.host.c_str());
-    name = g_cfg.host.c_str();
+    const std::string& t = redirect_target();
+    CLOG_I("gethostbyname %s -> %s", name, t.c_str());
+    name = t.c_str();
   }
   return real_gethostbyname(name);
+}
+
+// In offline mode the game's HTTP request to 127.0.0.1:80 goes to the built-in server's port.
+const sockaddr* offline_port(const sockaddr* addr, int len, sockaddr_in& tmp) {
+  if (!offline_active() || !addr || len < (int)sizeof(sockaddr_in) || addr->sa_family != AF_INET) return addr;
+  auto in = reinterpret_cast<const sockaddr_in*>(addr);
+  if (in->sin_port != htons(80) || in->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return addr;
+  tmp = *in;
+  tmp.sin_port = htons(kOfflineHttpPort);
+  return reinterpret_cast<const sockaddr*>(&tmp);
+}
+
+int WSAAPI hook_connect(SOCKET s, const sockaddr* addr, int len) {
+  sockaddr_in tmp;
+  return real_connect(s, offline_port(addr, len, tmp), len);
+}
+
+int WSAAPI hook_WSAConnect(SOCKET s, const sockaddr* addr, int len, LPWSABUF a, LPWSABUF b, LPQOS c, LPQOS d) {
+  sockaddr_in tmp;
+  return real_WSAConnect(s, offline_port(addr, len, tmp), len, a, b, c, d);
 }
 
 FARPROC WINAPI hook_GetProcAddress(HMODULE mod, LPCSTR name) {
@@ -73,6 +101,8 @@ FARPROC WINAPI hook_GetProcAddress(HMODULE mod, LPCSTR name) {
   if (std::strcmp(name, "getaddrinfo") == 0) return fn_cast<FARPROC>(&hook_getaddrinfo);
   if (std::strcmp(name, "GetAddrInfoW") == 0) return fn_cast<FARPROC>(&hook_GetAddrInfoW);
   if (std::strcmp(name, "gethostbyname") == 0) return fn_cast<FARPROC>(&hook_gethostbyname);
+  if (std::strcmp(name, "connect") == 0) return fn_cast<FARPROC>(&hook_connect);
+  if (std::strcmp(name, "WSAConnect") == 0) return fn_cast<FARPROC>(&hook_WSAConnect);
   return p;
 }
 
@@ -85,12 +115,20 @@ bool install_hostname_redirect(HMODULE game) {
   real_getaddrinfo = fn_cast<getaddrinfo_t>(GetProcAddress(ws2, "getaddrinfo"));
   real_GetAddrInfoW = fn_cast<GetAddrInfoW_t>(GetProcAddress(ws2, "GetAddrInfoW"));
   real_gethostbyname = fn_cast<gethostbyname_t>(GetProcAddress(ws2, "gethostbyname"));
+  real_connect = fn_cast<connect_t>(GetProcAddress(ws2, "connect"));
+  real_WSAConnect = fn_cast<WSAConnect_t>(GetProcAddress(ws2, "WSAConnect"));
   real_GetProcAddress = &GetProcAddress;
-  for (const auto& h : g_cfg.redirect_hosts) CLOG_I("redirect %s -> %s", h.c_str(), g_cfg.host.c_str());
+  for (const auto& h : g_cfg.redirect_hosts) CLOG_I("redirect %s -> %s (offline mode: %s)", h.c_str(), g_cfg.host.c_str(), g_cfg.offline_mode.c_str());
   int n = 0;
   n += patch_import(game, "WS2_32.dll", "getaddrinfo", reinterpret_cast<void*>(&hook_getaddrinfo));
   n += patch_import(game, "WS2_32.dll", "gethostbyname", reinterpret_cast<void*>(&hook_gethostbyname));
   n += patch_import(game, "WS2_32.dll", "GetAddrInfoW", reinterpret_cast<void*>(&hook_GetAddrInfoW));
+  // ACRMP.exe imports connect by ordinal (4); other builds may import it by name.
+  int c = 0;
+  c += patch_import(game, "WS2_32.dll", "connect", reinterpret_cast<void*>(&hook_connect));
+  c += patch_import(game, "WS2_32.dll", "#4", reinterpret_cast<void*>(&hook_connect));
+  c += patch_import(game, "WS2_32.dll", "WSAConnect", reinterpret_cast<void*>(&hook_WSAConnect));
+  CLOG_I("connect hooks: %d", c);
   void* orig = nullptr;
   if (patch_import(game, "KERNEL32.dll", "GetProcAddress", reinterpret_cast<void*>(&hook_GetProcAddress), &orig)) {
     real_GetProcAddress = reinterpret_cast<GetProcAddress_t>(orig);

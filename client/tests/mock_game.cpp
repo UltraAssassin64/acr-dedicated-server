@@ -107,7 +107,10 @@ int main() {
   CHECK(UPLAY_ACH_Write(3) != 0);
   CHECK(UPLAY_Quit() != 0);
 
-  // Hostname redirect through the game's own WinSock imports.
+  // Hostname redirect through the game's own WinSock imports. ACR_MOCK_EXPECT names the address the
+  // injector should hand out (127.0.0.1 when its offline mode started the built-in server).
+  char expect[64] = "127.0.0.5";
+  GetEnvironmentVariableA("ACR_MOCK_EXPECT", expect, sizeof expect);
   WSADATA wd;
   WSAStartup(MAKEWORD(2, 2), &wd);
   addrinfo hints = {};
@@ -117,17 +120,42 @@ int main() {
   CHECK(rc == 0 && res);
   if (rc == 0 && res) {
     auto* sin = reinterpret_cast<sockaddr_in*>(res->ai_addr);
-    CHECK(sin->sin_addr.s_addr == inet_addr("127.0.0.5"));
+    CHECK(sin->sin_addr.s_addr == inet_addr(expect));
     freeaddrinfo(res);
   }
   hostent* he = gethostbyname("ONLINECONFIGSERVICE.ubi.com");
-  CHECK(he && *reinterpret_cast<unsigned long*>(he->h_addr_list[0]) == inet_addr("127.0.0.5"));
+  CHECK(he && *reinterpret_cast<unsigned long*>(he->h_addr_list[0]) == inet_addr(expect));
   auto dyn = reinterpret_cast<int(WSAAPI*)(PCSTR, PCSTR, const ADDRINFOA*, PADDRINFOA*)>(
       reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ws2_32.dll"), "getaddrinfo")));
   res = nullptr;
   CHECK(dyn && dyn("onlineconfigservice.ubi.com", "80", &hints, &res) == 0 && res &&
-        reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr.s_addr == inet_addr("127.0.0.5"));
+        reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr.s_addr == inet_addr(expect));
   if (res) freeaddrinfo(res);
+
+  // Offline mode: the built-in server must answer the online config request like a real server.
+  char http[8] = "";
+  GetEnvironmentVariableA("ACR_MOCK_HTTP", http, sizeof http);
+  if (http[0] == '1') {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(80);
+    a.sin_addr.s_addr = inet_addr(expect);
+    bool connected = connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+    CHECK(connected);
+    std::string reply;
+    if (connected) {
+      const char req[] = "GET /OnlineConfigService.svc/GetOnlineConfig?onlineConfigID=31ba374e5cb44188b8372a39ebd93c4b&target=client HTTP/1.1\r\n"
+                         "Host: onlineconfigservice.ubi.com\r\nConnection: close\r\n\r\n";
+      send(s, req, (int)sizeof req - 1, 0);
+      char buf[4096];
+      int n;
+      while ((n = recv(s, buf, sizeof buf, 0)) > 0) reply.append(buf, (size_t)n);
+    }
+    closesocket(s);
+    CHECK(reply.find("SandboxUrl") != std::string::npos);
+    std::printf("online config reply: %zu bytes\n", reply.size());
+  }
 
   // DirectInput still reaches the system dinput8.dll.
   void* di = nullptr;

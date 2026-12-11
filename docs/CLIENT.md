@@ -73,6 +73,22 @@ passes `--get-game-files`). The server refuses to publish `.exe` and `.forge` fi
 The launcher recognises `ACRMP.exe` v1.03 by its SHA-256
 (`a3e6d2bf77387bba3e79658c3df9f37f40636234121575da93bc427aac4b6be6`) and warns about other builds.
 
+## Offline mode
+
+If the server in `acr-client.ini` does not answer when the game starts, the injector runs the
+community server itself, inside the game, on `127.0.0.1`, and sends the game there. You log in,
+matchmake and play custom matches the same way, with no internet connection.
+
+- It only starts when the configured server does not answer within `[Offline] ProbeTimeoutMs`
+  (2 seconds by default). With `Mode=off` nothing extra runs; `Mode=always` skips the check.
+- Copy the game's rules file (`gamesettings_c16233.cxb`, or a modified one such as the 1-player
+  test file) into `acr-offline\` in the game folder. Matches do not load without it.
+- Accounts and stats live in `acr-offline\`; the built-in server logs to `acr-offline\server.log`.
+- Bots are not in yet: offline matches need the 1-player rules file for now.
+- Your firewall may ask about `ACRMP.exe` the first time; the server only listens on `127.0.0.1`.
+- Port 80 is often taken on Windows, so the built-in server answers the game's config request on
+  port 21080 and the injector moves the game's connection there.
+
 ## acr-client.ini
 
 Written by the launcher; see `client/acr-client.ini.example` for every key. The important ones:

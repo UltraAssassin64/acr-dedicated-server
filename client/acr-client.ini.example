@@ -30,6 +30,22 @@ ImportAnimusSaves=true
 ; Keep the game off CPU 0 (the same fix the Animus injector applies by default).
 CpuAffinity=true
 
+[Offline]
+; Offline mode: if [Server] Host does not answer, the injector runs the community server inside the
+; game on 127.0.0.1 and sends the game there, so multiplayer works with no server or internet.
+;   auto   = use it only when Host does not answer (default)
+;   always = always play on the built-in server
+;   off    = never; nothing extra runs
+Mode=auto
+; How long to wait for Host before going offline, in milliseconds.
+ProbeTimeoutMs=2000
+; Accounts and multiplayer stats of the built-in server, relative to the game folder.
+DataDir=acr-offline
+; The game's rules file. Copy it from your server's data folder; matches will not load without it.
+GameSettings=acr-offline\gamesettings_c16233.cxb
+; Packet-level log in acr-offline\server.log (for troubleshooting).
+Verbose=false
+
 [Log]
 Enabled=true
 File=acr-client.log

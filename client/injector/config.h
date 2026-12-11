@@ -20,6 +20,12 @@ struct InjectorConfig {
   bool import_animus_saves = true;                                  // copy orbit\saves on first run
   // [Fixes]
   bool cpu_affinity = true;                                         // keep the game off CPU 0
+  // [Offline]  built-in server used when [Server] Host does not answer
+  std::string offline_mode = "auto";                                // auto | always | off
+  unsigned offline_probe_ms = 2000;                                 // how long to wait for Host
+  std::wstring offline_dir = L"acr-offline";                        // accounts and stats, relative to game folder
+  std::wstring offline_gamesettings = L"acr-offline\\gamesettings_c16233.cxb";  // user-supplied rules file
+  bool offline_verbose = false;                                     // packet-level server log
   // [Log]
   bool log = true;
   std::wstring log_file = L"acr-client.log";

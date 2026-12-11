@@ -35,6 +35,9 @@ struct ServerContext {
   Relay* relay = nullptr;                             // optional UDP relay
   std::unique_ptr<GameSessions> sessions;
   std::vector<uint8_t> gamesettings;                  // user-supplied blob served by PersistentStore
+  // Debugging aid: data/override/<proto>.<method>.hex replaces our reply body for that method
+  // with the given bytes (e.g. copied from a capture), to bisect client problems.
+  std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> overrides;
 
   ServerContext();
   ~ServerContext();
