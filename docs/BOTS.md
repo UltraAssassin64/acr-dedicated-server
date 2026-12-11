@@ -36,10 +36,10 @@ The player's look is stats board 9 (the game calls it TemplarProfile), read with
 
 | Stat | Meaning |
 |------|---------|
-| 1 | avatar (picture) id |
-| 2 | emblem pattern id |
+| 1 | picture: TemplarCardTextureID of an UnlockableTemplarCard (64 in the game) |
+| 2 | emblem pattern texture (CharacterEmblemTexture) |
 | 3 | emblem pattern colour (ARGB) |
-| 4 | emblem symbol id |
+| 4 | emblem symbol texture (CharacterEmblemTexture) |
 | 5 | emblem symbol colour (ARGB) |
 
 The ids are hashes of game assets. The safe way to get a valid one is to choose it in the game.
