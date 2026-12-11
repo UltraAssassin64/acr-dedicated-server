@@ -47,6 +47,11 @@ std::vector<uint8_t> Dispatcher::dispatch(const prudp::ConnectionPtr& c, ServerC
   }
   LOGD("[%s] %u.%u pid=%u -> %s", server_name, m.proto, m.method, c->pid, call.error ? "error" : "ok");
   if (call.error) return rmc::build_error(m.proto, m.call_id, call.error);
+  auto ov = ctx.overrides.find({m.proto, m.method});
+  if (ov != ctx.overrides.end()) {
+    LOGI("[%s] %u.%u reply replaced by override file (%zu bytes)", server_name, m.proto, m.method, ov->second.size());
+    return rmc::build_response(m.proto, m.call_id, m.method, ov->second);
+  }
   return rmc::build_response(m.proto, m.call_id, m.method, call.out.data());
 }
 

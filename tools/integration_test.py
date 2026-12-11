@@ -29,8 +29,18 @@ def main():
         except RmcError:
             pass
         # Game settings blob
-        blob = R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb"))).buf()
+        r = R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb")))
+        blob = r.buf()
         assert blob == gs, (len(blob), blob[:20])
+        assert r.u8() == 1, "24.4 must end with the found flag"
+        assert r.o == len(r.b), "trailing bytes after 24.4 reply"
+        # 29.3 GetAccount: layout must match the original byte for byte (an
+        # extra zero byte after the email froze the real game after login)
+        r = R(a.call(29, 3, b""))
+        assert r.str() == str(a.pid) and r.str() == "Alice"
+        assert r.b[r.o:r.o + 10] == bytes.fromhex("01000000000000000000"); r.o += 10
+        assert r.str() == "Alice@acr.local"
+        assert r.b[r.o:] == bytes.fromhex("000000000000000000000000030042450000000100000100000100000000000001"), r.b[r.o:].hex()
         r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb")))
         assert r.u32() == 1 and r.str() == "gamesettings_c16233.cxb"
         # Friends: Alice asks Bob, Bob accepts
@@ -54,6 +64,14 @@ def main():
         urls = r.strlist()
         assert urls[0] == a.public_url and len(urls) == 2 and "port=3300" in urls[1], urls
         relay_port = int(urls[1].split("port=")[1].split(";")[0])
+        at = [(r.u32(), r.u32()) for _ in range(r.u32())]
+        assert at[-2:] == [(5, 1), (6, 0)] and at[:-2] == attrs, at
+        assert r.o == len(r.b), "trailing bytes after 42.7 reply"
+        # 42.24 with an empty list: the caller's own sessions, each followed by its participants
+        r = R(a.call(42, 24, u32(1, 0)))
+        assert r.u32() == 1 and r.u32() == 1 and r.u32() == gid and r.u32() == a.pid
+        r.strlist(); [(r.u32(), r.u32()) for _ in range(r.u32())]
+        assert [r.u32() for _ in range(r.u32())] == [a.pid] and r.o == len(r.b), r.b.hex()
         b.call(42, 8, u32(1, gid, 0, 1, b.pid))
         n = a.secure.notifications()
         assert any(p == 14 and struct.unpack_from("<II", x, 4) == (3001, b.pid) for p, m, x in n), n

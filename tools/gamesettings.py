@@ -20,7 +20,7 @@ MAGIC = bytes.fromhex("33aafb5799fa0410")
 CHUNK = 0x8000
 
 
-# ---- LZO2A (decoder written from the format; encoder emits literals only) -------------------
+# ---- LZO2A (decoder written from the format; greedy encoder) -------------------
 def lzo2a_decompress(src, out_len):
     out = bytearray()
     ip = 0
@@ -89,6 +89,76 @@ def lzo2a_literals(data):
     return bytes(out)
 
 
+def lzo2a_compress(data):
+    """Greedy LZO2A encoder (pure Python). Output decodes with liblzo2's lzo2a_decompress_safe.
+    The game sizes its buffers for chunks that compress, so a literal-only stream (1/8 larger
+    than the input) overflows them and crashes the client at "Updating Animus Parameters"."""
+    out = bytearray()
+    bits = []          # indices in `out` of the bytes that carry flag/length bits
+    nb = 0             # bits written so far
+
+    def put_bits(v, n):
+        nonlocal nb
+        for i in range(n):
+            if nb == 8 * len(bits):
+                bits.append(len(out)); out.append(0)
+            if (v >> i) & 1:
+                out[bits[nb >> 3]] |= 1 << (nb & 7)
+            nb += 1
+
+    n = len(data)
+    head = {}
+    i = 0
+    MAX_OFF = 31 + (255 << 5)
+    while i < n:
+        best_len = best_off = 0
+        if i + 2 < n:
+            key = data[i:i + 3]
+            cands = head.get(key)
+            if cands:
+                for j in reversed(cands[-32:]):
+                    off = i - j
+                    if off > MAX_OFF:
+                        break
+                    l = 3
+                    while i + l < n and data[j + l] == data[i + l] and l < 2048:
+                        l += 1
+                    if l > best_len:
+                        best_len, best_off = l, off
+        if best_len == 0 and i + 1 < n and i >= 1:
+            # 2-byte short match within 256
+            for off in range(1, min(256, i) + 1):
+                if data[i - off] == data[i] and data[i - off + 1] == data[i + 1]:
+                    best_len, best_off = 2, off
+                    break
+        if best_len >= 2 and best_off <= 256 and best_len <= 5:
+            put_bits(0b01, 2)                    # match, short
+            put_bits(best_len - 2, 2)
+            out.append(best_off - 1)
+        elif best_len >= 3:
+            put_bits(0b11, 2)                    # match, long
+            if best_len <= 9:
+                out.append(((best_len - 2) << 5) | (best_off & 31))
+                out.append(best_off >> 5)
+            else:
+                out.append(best_off & 31)
+                out.append(best_off >> 5)
+                r = best_len - 9
+                while r > 255:
+                    out.append(0); r -= 255
+                out.append(r)
+        else:
+            put_bits(0, 1)
+            out.append(data[i])
+            best_len = 1
+        for k in range(i, min(i + best_len, n - 2)):
+            head.setdefault(data[k:k + 3], []).append(k)
+        i += best_len
+    put_bits(0b11, 2)                            # end marker: long match with offset 0
+    out += b"\x20\x00"
+    return bytes(out)
+
+
 # ---- bundle ---------------------------------------------------------------------------------
 def read_bundle(blob):
     o, entries = 0, []
@@ -140,7 +210,9 @@ def encode_entry(data):
     raw = bytearray(struct.pack("<I", len(data)) + MAGIC + struct.pack("<HBI", 1, 2, CHUNK))
     for i in range(0, max(len(data), 1), CHUNK):
         part = data[i:i + CHUNK]
-        comp = lzo2a_literals(part)
+        comp = lzo2a_compress(part)
+        if len(comp) > len(part):
+            raise ValueError("chunk does not compress; the game cannot load it")
         raw += struct.pack("<BIII", 1, len(comp), len(part), zlib.adler32(comp, 0)) + comp
     return bytes(raw)
 
