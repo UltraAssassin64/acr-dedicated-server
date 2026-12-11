@@ -91,6 +91,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "hash failed" }
           & "$g\acr-launcher.exe" verify
           if ($LASTEXITCODE -ne 1) { throw "verify without a server should report an error" }
+          exit 0
       - name: Package
         shell: pwsh
         run: |
