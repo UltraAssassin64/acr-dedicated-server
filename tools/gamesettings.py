@@ -6,7 +6,7 @@ clients at login. Pure Python, no dependencies.
   gamesettings.py pack outdir/ new.cxb               # re-pack (only edited entries are re-encoded)
   gamesettings.py set-min-players bundle.cxb new.cxb --private 1 [--public N] [--modes deathmatch,...]
   gamesettings.py show bundle.cxb                    # player limits per mode
-  gamesettings.py add-npc-targets bundle.cxb new.cxb --modes deathmatch,wanted_2 [--npc-assassin]
+  gamesettings.py add-npc-targets bundle.cxb new.cxb --modes deathmatch,wanted_2 [--npc-assassin] [--tutorial-ai]
                                                      # experiment: Training-mode NPC targets in real modes
 
 Format (verified against the original file):
@@ -242,6 +242,10 @@ def main(argv):
                 new = xml
                 if b"GBrick_TrainingTargets" not in new:
                     new = new.replace(b"</GameMode>", bricks + b"</GameMode>")
+                if "--tutorial-ai" in argv and b"IsTutorial=" not in new:
+                    # The tutorial's NPC opponents: an NPC target in skin 63 and an NPC hunter in skin 57.
+                    new = new.replace(b"<GameMode ", b'<GameMode IsTutorial="1" ReservedVIPSkin="63" '
+                                      b'SecondReservedVIPSkin="57" UseAnimationForVIPDeath="true" ', 1)
                 if "--npc-assassin" in argv and b"HasNPCAssassin" not in new:
                     new = new.replace(b"<GBrick_AssassinFeedback ", b'<GBrick_AssassinFeedback HasNPCAssassin="true" ', 1)
                 if new != xml:
