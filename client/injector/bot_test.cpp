@@ -44,8 +44,6 @@ struct State {
   uint32_t handle = 0;      // bot's object handle
   int host_team = -1;       // host's last picks, so a bot that joins later can follow them
   int host_skin = -1;
-  int pending_team = -1;
-  int pending_skin = -1;
   bool failed = false;
 } g;
 
@@ -96,7 +94,8 @@ void pick_skin(void* mgr, int skin) {
 }
 
 int bot_team(int host) { return g_cfg.bot_test_team >= 0 ? g_cfg.bot_test_team : (host == 0 ? 1 : 0); }
-int bot_skin(int host) { return g_cfg.bot_test_skin >= 0 ? g_cfg.bot_test_skin : host + 1; }
+// -1 = same character as the host, -2 = skip the character pick
+int bot_skin(int host) { return g_cfg.bot_test_skin == -1 ? host : g_cfg.bot_test_skin; }
 
 void on_update(void*, const uint32_t* regs) {
   void* mgr = reinterpret_cast<void*>(regs[7]);
@@ -104,39 +103,25 @@ void on_update(void*, const uint32_t* regs) {
     g = State();
     g.mgr = mgr;
   }
-  if (g.failed || !fn<FnGetLocal>(site::kGetLocalPlayer)(mgr)) return;
-  if (!g.bot) {
-    if (++g.frames < 120 || !is_host(mgr)) return;  // wait ~2 s after the local player appears
-    spawn_bot(mgr);
-    if (g.bot && g.host_team >= 0) g.pending_team = bot_team(g.host_team);
-    if (g.bot && g.host_skin >= 0) g.pending_skin = bot_skin(g.host_skin);
-    return;
-  }
-  if (g.pending_team >= 0) {
-    int team = g.pending_team;
-    g.pending_team = -1;
-    pick_team(mgr, team);
-  }
-  if (g.pending_skin >= 0) {
-    int skin = g.pending_skin;
-    g.pending_skin = -1;
-    pick_skin(mgr, skin);
-  }
+  if (g.bot || g.failed || !fn<FnGetLocal>(site::kGetLocalPlayer)(mgr)) return;
+  if (++g.frames < 120 || !is_host(mgr)) return;  // wait ~2 s after the local player appears
+  spawn_bot(mgr);
 }
 
-// The host's own picks: answer with the bot's pick on the next update.
+// The host's own picks: the bot picks right before them, on the same thread the game uses.
 void on_team(void*, const uint32_t* regs) {
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
   if (g.bot && sp[1] == g.handle) return;
   g.host_team = static_cast<int>(sp[2] & 0xff);
-  if (g.bot) g.pending_team = bot_team(g.host_team);
+  if (g.bot && g.mgr) pick_team(g.mgr, bot_team(g.host_team));
 }
 
 void on_skin(void*, const uint32_t* regs) {
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
   if (g.bot && sp[1] == g.handle) return;
   g.host_skin = static_cast<int>(sp[2] & 0xff);
-  if (g.bot) g.pending_skin = bot_skin(g.host_skin);
+  int skin = bot_skin(g.host_skin);
+  if (g.bot && g.mgr && skin >= 0) pick_skin(g.mgr, skin);
 }
 
 }  // namespace

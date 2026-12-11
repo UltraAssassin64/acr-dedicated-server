@@ -56,6 +56,7 @@ add_library(acr_injector SHARED
   injector/iat.cpp
   injector/net_redirect.cpp
   injector/bot_test.cpp
+  injector/crash_log.cpp
   injector/hook.cpp
   injector/probe.cpp
   injector/orbit_api.cpp
