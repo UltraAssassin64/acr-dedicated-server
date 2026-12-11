@@ -53,6 +53,9 @@ Verbose=false
 Test=0
 TestTeam=-1
 TestCharacter=-2
+; TestJoin: 1 = the bot arrives the way another player's character does (default), 0 = player list only.
+TestJoin=1
+TestName=EzioAuditore
 
 [Debug]
 ; Research logging for bot development. Logs when the game creates players, characters and NPCs,

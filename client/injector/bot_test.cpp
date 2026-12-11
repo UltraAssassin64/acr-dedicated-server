@@ -27,6 +27,8 @@ using FnAddPlayer = void(__thiscall*)(void* mgr, void* player);
 using FnGetHandle = uint32_t(__thiscall*)(void* obj);
 using FnIsMaster = bool(__thiscall*)(void* obj);
 using FnRelease = void(__cdecl*)(void* obj);
+using FnOnCreated = void(__thiscall*)(void* obj);
+using FnSetName = void(__thiscall*)(void* mgr, const char* name, uint32_t handle);
 using FnTeamPick = void(__thiscall*)(void* info, uint32_t handle, uint32_t team, uint32_t autobalance);
 // The last argument is a byte the game reads from its character-select screen (+0x6f); we copy the host's.
 // The callee pops 0x28 bytes: handle, skin, the 0x1c-byte qBuffer and that byte.
@@ -47,6 +49,7 @@ struct State {
   int host_team = -1;       // host's last picks, so a bot that joins later can follow them
   int host_skin = -1;
   bool failed = false;
+  bool removed = false;
 } g;
 
 void* team_info(void* mgr) { return *reinterpret_cast<void**>(static_cast<char*>(mgr) + site::kGameModeTeamInfo); }
@@ -73,11 +76,22 @@ void spawn_bot(void* mgr) {
   }
   if (!player) { g.failed = true; CLOG_W("bot test: publishing the NetPlayer failed"); return; }
   reinterpret_cast<FnActivate>(vtable(doMgr)[0x18 / 4])(doMgr, player + 0x30);
-  fn<FnAddPlayer>(site::kGameModeAddPlayer.addr)(mgr, player);
   void* obj = player + 0x30;
   g.handle = reinterpret_cast<FnGetHandle>(vtable(obj)[0x10 / 4])(obj);
   g.bot = player;
-  CLOG_I("bot test: bot added to the match, NetPlayer %p handle %08x", player, g.handle);
+  // Name first: the arrival step registers this name for the bot's handle.
+  char* name = player + site::kNetPlayerName;
+  CLOG_I("bot test: name field before: \"%.20s\"", name);
+  std::memset(name, 0, 20);
+  WideCharToMultiByte(CP_UTF8, 0, g_cfg.bot_test_name.c_str(), -1, name, 19, nullptr, nullptr);
+  if (g_cfg.bot_test_join) {
+    // Same step a peer runs when another player's character arrives (adds it to the match too).
+    fn<FnOnCreated>(site::kNetPlayerOnCreated.addr)(obj);
+  } else {
+    fn<FnAddPlayer>(site::kGameModeAddPlayer.addr)(mgr, player);
+  }
+  CLOG_I("bot test: bot \"%s\" added to the match (%s), NetPlayer %p handle %08x", name,
+         g_cfg.bot_test_join ? "arrival step" : "player list only", player, g.handle);
 }
 
 void pick_team(void* mgr, int team) {
@@ -130,12 +144,30 @@ void on_skin(void*, const uint32_t* regs) {
   if (g.bot && g.mgr && skin >= 0) pick_skin(g.mgr, skin, extra);
 }
 
+// Teardown logging, to find what goes wrong when a match with a bot ends (test 4 crashed on quit).
+void on_teardown(void* ctx, const uint32_t* regs) {
+  char* obj = reinterpret_cast<char*>(regs[7]);
+  const char* what = static_cast<const char*>(ctx);
+  char* player = (what[0] == 'R') ? reinterpret_cast<char*>(reinterpret_cast<const uint32_t*>(regs[4])[1]) : obj - 0x30;
+  bool bot = g.bot && player == g.bot;
+  uint32_t avatar = 0;
+  if (readable_bytes(player + 0x44 + 0x30) >= 4) {
+    uint32_t* ref = *reinterpret_cast<uint32_t**>(player + 0x30 + 0x44);
+    if (readable_bytes(ref) >= 12) avatar = ref[0] & static_cast<uint32_t>(static_cast<int32_t>(ref[2]) >> 31);
+  }
+  CLOG_I("bot test: %s NetPlayer %p (%s) avatar %08x", what, player, bot ? "bot" : "player", avatar);
+  if (bot && what[0] == 'R') g.removed = true;
+}
+
 }  // namespace
 
 void bot_test_install() {
   bool ok = hook_add(site::kGameModeUpdate, &on_update, nullptr);
   ok = hook_add(site::kTeamWantToSelect, &on_team, nullptr) && ok;
   ok = hook_add(site::kSkinWantToSelect, &on_skin, nullptr) && ok;
+  hook_add(site::kNetPlayerOnDeletion, &on_teardown, const_cast<char*>("OnDeletion"));
+  hook_add(site::kNetPlayerTeardown, &on_teardown, const_cast<char*>("Teardown"));
+  hook_add(site::kGameModeRemovePlayer, &on_teardown, const_cast<char*>("RemovePlayer"));
   CLOG_I("bot test: %s ([Bots] Test=1)", ok ? "ready, one bot joins matches this machine hosts" : "hooks missing, disabled");
 }
 

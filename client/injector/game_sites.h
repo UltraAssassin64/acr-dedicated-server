@@ -23,6 +23,12 @@ const HookSite kGameModeUpdate = {"GameMode.Update", 0x00e53200, 6, {0x53, 0x8b,
 const HookSite kTeamWantToSelect = {"Team.WantToSelect", 0x006da510, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, -1};
 const HookSite kSkinWantToSelect = {"Skin.WantToSelect", 0x006d96a0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x64}, -1};
 
+// Player teardown, in the order the game runs it. NetPlayer DO vtable slot 30 (ecx = NetPlayer + 0x30),
+// then its helper (ecx = NetPlayer + 0x30), then thiscall(gameModeMgr, NetPlayer*) removing it from the match.
+const HookSite kNetPlayerOnDeletion = {"NetPlayer.OnDeletion", 0x00d75f40, 6, {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56}, -1};
+const HookSite kNetPlayerTeardown = {"NetPlayer.Teardown", 0x00d75e50, 5, {0x53, 0x56, 0x57, 0x8b, 0xd9}, -1};
+const HookSite kGameModeRemovePlayer = {"GameMode.RemovePlayer", 0x00e5dc00, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x54}, -1};
+
 // HUD player list: thiscall(hud, handle, const char* name, ...) posts HUD_PLAYERLIST_ADDPLAYER.
 const HookSite kHudAddPlayer = {"HUD.AddPlayer", 0x00874af0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x7c}, -1};
 
@@ -34,7 +40,13 @@ const uint32_t kObjectRelease = 0x004fbf00;    // cdecl(obj) when refcount drops
 const uint32_t kQBufferCtor = 0x019a5ca0;      // thiscall(qBuffer*, capacity, offset)
 const uint32_t kQBufferReset = 0x01971b90;     // thiscall(qBuffer*)
 const uint32_t kQBufferWrite = 0x0199c5b0;     // thiscall(qBuffer*, const void*, size)
-const uint32_t kGameModeTeamInfo = 0x924;      // gameModeMgr + 0x924 -> team/skin manager (Net-Z object)
+const uint32_t kGameModeTeamInfo = 0x924;
+// What a peer does when another player's character arrives (NetPlayer.OnCreated): add it to the match,
+// register its name for its handle (thiscall(gameModeMgr, const char* name, handle)) and add it to the
+// local player's list of other players (thiscall(localPlayer + 0xbbd8, NetPlayer*), 7 slots).
+const uint32_t kSetPlayerName = 0x00e24c10;
+const uint32_t kNetPlayerName = 0xb77a;        // char[20] in NetPlayer (DO part + 0xb74a)
+const uint32_t kNetPlayerOthers = 0xbbd8;      // gameModeMgr + 0x924 -> team/skin manager (Net-Z object)
 
 }  // namespace site
 }  // namespace acrc
