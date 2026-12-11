@@ -216,10 +216,11 @@ void register_game_services(Dispatcher& d) {
       c.out.u32(a->pid).string(a->name).u32((uint32_t)boards.size());
       for (auto& b : boards) {
         c.out.u32(b.first).u64(0).u32((uint32_t)b.second.size());
-        auto bit = a->stats.find(b.first);
+        const Account* src = b.first == Store::kLookBoard ? c.ctx.store.look_of(a) : a;
+        auto bit = src->stats.find(b.first);
         for (auto sid : b.second) {
           const StatRecord* cur = &zero;
-          if (bit != a->stats.end()) {
+          if (bit != src->stats.end()) {
             auto s = bit->second.find((uint8_t)sid);
             if (s != bit->second.end()) cur = &s->second;
           }

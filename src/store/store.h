@@ -30,6 +30,10 @@ struct Account {
   std::set<uint32_t> owned_items;         // store purchases (7003.10)
   // board id -> stat id -> record
   std::map<uint32_t, std::map<uint8_t, StatRecord>> stats;
+  // Bot players (see store/bots.h): no password can log in; the look may come from another account.
+  bool bot = false;
+  std::string look_from;   // account whose avatar and emblem this bot shows; empty = its own
+  std::string skill;       // easy | normal | hard (used by the in-game bot code)
 };
 
 // File-backed account database. Everything lives under data_dir; writes are whole-file and
@@ -50,6 +54,16 @@ class Store {
 
   // Stats (protocol 108). method: 0 add, 1 subtract, 2 replace, 3 keep max.
   void write_stat(uint32_t pid, uint32_t board, uint8_t id, const StatRecord& rec, uint8_t method);
+
+  // Board 9 holds the player's look (TemplarProfile): 1 avatar, 2 emblem pattern, 3 pattern colour,
+  // 4 emblem symbol, 5 symbol colour (ids are game asset hashes, colours ARGB).
+  static constexpr uint32_t kLookBoard = 9;
+  // Creates or updates the bot accounts listed in the roster file (one per line, see bots.cpp).
+  // Writes a default roster first if the file does not exist. Returns the number of bots.
+  size_t load_bots(const std::string& roster_path);
+  std::vector<uint32_t> bot_pids() const;
+  // The account whose look should be shown for `a` (itself unless it is a bot with look=...).
+  const Account* look_of(const Account* a);
 
  private:
   bool load_all();
