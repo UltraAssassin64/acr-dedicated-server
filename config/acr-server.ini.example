@@ -46,3 +46,8 @@ client_acrmp_sha256 =
 # Optional file appended to the manifest, e.g. a "game_file = ACRMP.exe <sha256> <size> <url>"
 # line, only if you have the right to share that file.
 client_manifest_extra =
+
+# Bots (see docs/BOTS.md). Fill public and private matches with bots up to this many players; 0 = off.
+bots_fill_to = 0
+# Bot roster file; default <data_dir>/bots.txt
+# bots_file = data/bots.txt

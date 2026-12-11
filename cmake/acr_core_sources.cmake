@@ -20,6 +20,7 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/services/secure.cpp
   ${ACR_ROOT}/src/services/game_services.cpp
   ${ACR_ROOT}/src/services/game_session.cpp
+  ${ACR_ROOT}/src/services/bots_service.cpp
   ${ACR_ROOT}/src/http/online_config.cpp
   ${ACR_ROOT}/src/nat/nat_check.cpp
   ${ACR_ROOT}/src/nat/relay.cpp

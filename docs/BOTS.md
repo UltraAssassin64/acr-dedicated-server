@@ -28,7 +28,36 @@ BenDover
 - **`look=random`** picks one of the `looks:` accounts each time the server starts, so the same bot
   can look different from one session to the next.
 - **No look.** Bots without a look use a default picture and emblem.
-- **`skill=`** is stored for the in-game bot code. The default is `normal`.
+- **`skill=`** sets the level. The default, `adaptive`, learns from each player's results. `easy`, `normal`
+  and `hard` fix the bot at 25, 50 or 75 on the 0 to 100 scale. `min=` and `max=` bound an adaptive bot
+  (default 30 to 90).
+
+## Adaptive ratings
+
+The server keeps each adaptive bot's rating separately for every player, in `bots-state.txt` next to
+`bots.txt` (one line per bot and player: `EzioAuditore UltraAssaSSin64 62 WWLDW`). After a match,
+the game's host reports every bot's and player's score.
+
+- **Scoring a result:** a player more than 10% ahead of a bot (at least 100 points) is a win for the
+  player, the reverse is a loss, and anything closer is a draw.
+- **Moving the rating:** the rating moves by 6 times the average of the last 10 results, rounded. Ten
+  straight wins move it 6 points per match; mixed results barely move it.
+- **Shared matches:** when several people play together, a bot plays at the average of their ratings.
+- **Lobby override:** the lobby can still set one level for all bots before a match. Difficulty never
+  changes during a match.
+
+`bots_fill_to = N` in `acr-server.ini` fills public and private matches with bots up to N players
+(0, the default, turns it off). Offline mode fills to the mode's player count.
+
+## Community protocol (250)
+
+Our client code calls these; the stock game never does.
+
+| Call | Purpose |
+|------|---------|
+| `250.1 Hello(u32 api)` | Returns api version, feature bits (1 = bots), server name. An answer means Enhanced mode. |
+| `250.2 GetBots(list<string> players)` | Returns `fill_to` and every bot: pid, name, look account, rating for these players, skill. |
+| `250.3 ReportMatch(bots, players)` | Each a list of {name, score}. Returns the new rating per bot and player. |
 
 ## What the game stores
 

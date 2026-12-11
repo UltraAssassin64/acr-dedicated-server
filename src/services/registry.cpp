@@ -60,6 +60,7 @@ RmcHandler::RmcHandler(ServerContext& ctx, bool secure) : ctx_(ctx), secure_(sec
     register_secure(disp_);
     register_game_services(disp_);
     register_game_session(disp_);
+    register_bots_service(disp_);
   } else {
     register_auth(disp_);
   }

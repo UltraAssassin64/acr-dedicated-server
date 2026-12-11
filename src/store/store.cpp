@@ -75,6 +75,7 @@ bool Store::load_all() {
       else if (k == "bot") { int x = 0; ls >> x; a.bot = x != 0; }
       else if (k == "look") ls >> a.look_from;
       else if (k == "skill") ls >> a.skill;
+      else if (k == "skillrange") ls >> a.skill_min >> a.skill_max;
       else if (k == "stat") {
         uint32_t board, id, kind;
         StatRecord r;
@@ -112,6 +113,7 @@ void Store::save(uint32_t pid) {
     if (a.bot) f << "bot 1\n";
     if (!a.look_from.empty()) f << "look " << a.look_from << "\n";
     if (!a.skill.empty()) f << "skill " << a.skill << "\n";
+    if (a.bot) f << "skillrange " << a.skill_min << " " << a.skill_max << "\n";
     for (auto& b : a.stats)
       for (auto& s : b.second) {
         auto& r = s.second;
