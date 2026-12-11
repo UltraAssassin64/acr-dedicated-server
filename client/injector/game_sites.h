@@ -18,7 +18,8 @@ const HookSite kNetPlayerOnCreated = {"NetPlayer.OnCreated", 0x00d14450, 6, {0x5
 const HookSite kGameModeAddPlayer = {"GameMode.AddPlayer", 0x00e5d690, 6, {0x53, 0x8b, 0xdc, 0x83, 0xec, 0x08}, -1};
 // Game mode manager per-frame update. ecx = gameModeMgr.
 const HookSite kGameModeUpdate = {"GameMode.Update", 0x00e53200, 6, {0x53, 0x8b, 0xdc, 0x83, 0xec, 0x08}, -1};
-// Host side picks. thiscall(teamInfo, handle, team, autobalance) / (teamInfo, handle, skin, qBuffer).
+// Host side picks. thiscall(teamInfo, handle, team, autobalance) [ret 0xc] /
+// thiscall(teamInfo, handle, skin, qBuffer by value (0x1c bytes), byte from the select screen) [ret 0x28].
 const HookSite kTeamWantToSelect = {"Team.WantToSelect", 0x006da510, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, -1};
 const HookSite kSkinWantToSelect = {"Skin.WantToSelect", 0x006d96a0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x64}, -1};
 

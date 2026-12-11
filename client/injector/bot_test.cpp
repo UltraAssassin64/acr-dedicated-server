@@ -28,7 +28,9 @@ using FnGetHandle = uint32_t(__thiscall*)(void* obj);
 using FnIsMaster = bool(__thiscall*)(void* obj);
 using FnRelease = void(__cdecl*)(void* obj);
 using FnTeamPick = void(__thiscall*)(void* info, uint32_t handle, uint32_t team, uint32_t autobalance);
-using FnSkinPick = void(__thiscall*)(void* info, uint32_t handle, uint32_t skin, QBuffer abilities);
+// The last argument is a byte the game reads from its character-select screen (+0x6f); we copy the host's.
+// The callee pops 0x28 bytes: handle, skin, the 0x1c-byte qBuffer and that byte.
+using FnSkinPick = void(__thiscall*)(void* info, uint32_t handle, uint32_t skin, QBuffer abilities, uint32_t extra);
 using FnQCtor = void*(__thiscall*)(void* buf, int capacity, int offset);
 using FnQReset = void(__thiscall*)(void* buf);
 using FnQWrite = void(__thiscall*)(void* buf, const void* data, uint32_t size);
@@ -81,16 +83,18 @@ void spawn_bot(void* mgr) {
 void pick_team(void* mgr, int team) {
   CLOG_I("bot test: team pick %d for %08x", team, g.handle);
   fn<FnTeamPick>(site::kTeamWantToSelect.addr)(team_info(mgr), g.handle, static_cast<uint32_t>(team), 0);
+  CLOG_I("bot test: team pick returned");
 }
 
-void pick_skin(void* mgr, int skin) {
+void pick_skin(void* mgr, int skin, uint32_t extra) {
   QBuffer abilities;
   fn<FnQCtor>(site::kQBufferCtor)(&abilities, 0x400, 0);
   fn<FnQReset>(site::kQBufferReset)(&abilities);
   const unsigned char none = 0;  // ability count 0
   fn<FnQWrite>(site::kQBufferWrite)(&abilities, &none, 1);
-  CLOG_I("bot test: character pick %d for %08x", skin, g.handle);
-  fn<FnSkinPick>(site::kSkinWantToSelect.addr)(team_info(mgr), g.handle, static_cast<uint32_t>(skin), abilities);
+  CLOG_I("bot test: character pick %d (extra %u) for %08x", skin, extra, g.handle);
+  fn<FnSkinPick>(site::kSkinWantToSelect.addr)(team_info(mgr), g.handle, static_cast<uint32_t>(skin), abilities, extra);
+  CLOG_I("bot test: character pick returned");
 }
 
 int bot_team(int host) { return g_cfg.bot_test_team >= 0 ? g_cfg.bot_test_team : (host == 0 ? 1 : 0); }
@@ -121,7 +125,8 @@ void on_skin(void*, const uint32_t* regs) {
   if (g.bot && sp[1] == g.handle) return;
   g.host_skin = static_cast<int>(sp[2] & 0xff);
   int skin = bot_skin(g.host_skin);
-  if (g.bot && g.mgr && skin >= 0) pick_skin(g.mgr, skin);
+  uint32_t extra = sp[1 + 2 + 7] & 0xff;  // after handle, skin and the 7-dword qBuffer
+  if (g.bot && g.mgr && skin >= 0) pick_skin(g.mgr, skin, extra);
 }
 
 }  // namespace
