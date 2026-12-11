@@ -34,6 +34,12 @@ add_library(acr_core STATIC
   src/app.cpp
 )
 target_include_directories(acr_core PUBLIC src)
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE ACR_GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT ACR_GIT)
+  set(ACR_GIT unknown)
+endif()
+target_compile_definitions(acr_core PRIVATE ACR_VERSION="${PROJECT_VERSION}-${ACR_GIT}")
 target_link_libraries(acr_core PUBLIC ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(acr_core PUBLIC ws2_32)
