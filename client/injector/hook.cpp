@@ -41,9 +41,9 @@ bool patch(const HookSite& site, int index) {
     abs += game_delta();
     memcpy(want + site.reloc, &abs, 4);
   }
-  if (IsBadReadPtr(target, site.steal) || memcmp(target, want, site.steal) != 0) {
+  if (readable_bytes(target) < site.steal || memcmp(target, want, site.steal) != 0) {
     char got[3 * 12 + 1] = "";
-    if (!IsBadReadPtr(target, site.steal))
+    if (readable_bytes(target) >= site.steal)
       for (unsigned i = 0; i < site.steal; ++i) snprintf(got + 3 * i, 4, "%02x ", target[i]);
     CLOG_W("hook: %s at %08x does not match v1.03 (found %s), skipped", site.name, site.addr, got);
     return false;
@@ -88,6 +88,27 @@ uint32_t game_delta() {
 
 bool game_code_address(uint32_t v) { return v >= kTextBegin + game_delta() && v < kTextEnd + game_delta(); }
 uint32_t game_unrelocate(uint32_t v) { return game_code_address(v) ? v - game_delta() : v; }
+
+bool looks_like_return(uint32_t v) {
+  if (!game_code_address(v)) return false;
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(v);
+  if (p[-5] == 0xe8) return true;                                 // call rel32
+  if (p[-2] == 0xff && ((p[-1] >> 3) & 7) == 2) return true;      // call reg / [reg]
+  if (p[-3] == 0xff && ((p[-2] >> 3) & 7) == 2) return true;      // call [reg+d8]
+  if (p[-6] == 0xff && ((p[-5] >> 3) & 7) == 2) return true;      // call [reg+d32] / [abs]
+  if (p[-7] == 0xff && ((p[-6] >> 3) & 7) == 2) return true;      // call [sib+d32]
+  return false;
+}
+
+uint32_t readable_bytes(const void* p) {
+  MEMORY_BASIC_INFORMATION mbi;
+  if (!VirtualQuery(p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) return 0;
+  if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return 0;
+  const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+  if (!(mbi.Protect & readable)) return 0;
+  return static_cast<uint32_t>(static_cast<const char*>(mbi.BaseAddress) + mbi.RegionSize - static_cast<const char*>(p));
+}
 
 bool hook_add(const HookSite& site, HookCallback cb, void* ctx) {
   if (!g_lock_ready) {

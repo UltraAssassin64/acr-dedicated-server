@@ -98,8 +98,9 @@ void pick_skin(void* mgr, int skin, uint32_t extra) {
 }
 
 int bot_team(int host) { return g_cfg.bot_test_team >= 0 ? g_cfg.bot_test_team : (host == 0 ? 1 : 0); }
-// -1 = same character as the host, -2 = skip the character pick
-int bot_skin(int host) { return g_cfg.bot_test_skin == -1 ? host : g_cfg.bot_test_skin; }
+// -2 = skip the character pick, -1 = the host's character + 1, otherwise that character.
+// Picking the host's own character first locked it for the host (test run 3).
+int bot_skin(int host) { return g_cfg.bot_test_skin == -1 ? host + 1 : g_cfg.bot_test_skin; }
 
 void on_update(void*, const uint32_t* regs) {
   void* mgr = reinterpret_cast<void*>(regs[7]);

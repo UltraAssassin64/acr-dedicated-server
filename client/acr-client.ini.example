@@ -49,10 +49,10 @@ Verbose=false
 [Bots]
 ; Experiment: when this machine hosts a match, one standing bot joins the other team and picks a
 ; character. Only use it offline or on your own server. TestTeam overrides the team pick.
-; TestCharacter: -1 = same character as the host, -2 = no character pick, or a character number.
+; TestCharacter: -2 = no character pick (default), -1 = the host's character + 1, or a character number.
 Test=0
 TestTeam=-1
-TestCharacter=-1
+TestCharacter=-2
 
 [Debug]
 ; Research logging for bot development. Logs when the game creates players, characters and NPCs,

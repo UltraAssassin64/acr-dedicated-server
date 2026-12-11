@@ -25,6 +25,13 @@ inline uint32_t game_addr(uint32_t preferred) { return preferred + game_delta();
 uint32_t game_unrelocate(uint32_t v);
 bool game_code_address(uint32_t running);
 
+// Bytes readable from p to the end of its memory region (0 if unreadable). Unlike IsBadReadPtr
+// this never touches the memory, so it raises no exceptions (which our crash log would record).
+uint32_t readable_bytes(const void* p);
+
+// True if v is in game code right after a call instruction (a likely return address).
+bool looks_like_return(uint32_t v);
+
 // Installs (or reuses) the hook at site and adds the callback. False if the bytes don't match.
 bool hook_add(const HookSite& site, HookCallback cb, void* ctx);
 

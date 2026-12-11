@@ -29,7 +29,7 @@ struct InjectorConfig {
   // [Bots]  experiment: one standing bot in matches this machine hosts
   bool bot_test = false;
   int bot_test_team = -1;                                           // -1 = the other team
-  int bot_test_skin = -1;                                           // -1 = host's character, -2 = skip
+  int bot_test_skin = -2;                                           // -2 = skip, -1 = host's + 1, else that id
   // [Debug]
   bool probe = false;                                               // research logging hooks (probe.cpp)
   // [Log]

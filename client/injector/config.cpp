@@ -42,7 +42,7 @@ bool InjectorConfig::load(const std::wstring& path) {
   offline_verbose = ini_get_bool(path, L"Offline", L"Verbose", offline_verbose);
   bot_test = ini_get_bool(path, L"Bots", L"Test", bot_test);
   bot_test_team = _wtoi(ini_get(path, L"Bots", L"TestTeam", L"-1").c_str());
-  bot_test_skin = _wtoi(ini_get(path, L"Bots", L"TestCharacter", L"-1").c_str());
+  bot_test_skin = _wtoi(ini_get(path, L"Bots", L"TestCharacter", L"-2").c_str());
   probe = ini_get_bool(path, L"Debug", L"Probe", probe);
   log = ini_get_bool(path, L"Log", L"Enabled", log);
   log_file = ini_get(path, L"Log", L"File", log_file.c_str());

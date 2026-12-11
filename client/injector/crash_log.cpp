@@ -18,7 +18,7 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
   if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
       code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW)
     return EXCEPTION_CONTINUE_SEARCH;
-  if (g_count.fetch_add(1) >= 10) return EXCEPTION_CONTINUE_SEARCH;
+  if (g_count.fetch_add(1) >= 20) return EXCEPTION_CONTINUE_SEARCH;
   const CONTEXT* c = ep->ContextRecord;
   uint32_t eip = static_cast<uint32_t>(c->Eip);
   ULONG_PTR info0 = ep->ExceptionRecord->NumberParameters > 1 ? ep->ExceptionRecord->ExceptionInformation[0] : 0;
@@ -30,11 +30,12 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
                    info0 ? "write" : "read", static_cast<unsigned long>(info1), GetCurrentThreadId(),
                    c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(c->Esp);
-  const int kWords = 512;
+  uint32_t avail = readable_bytes(sp) / 4;
+  const int kWords = avail < 512 ? static_cast<int>(avail) : 512;
   int found = 0;
-  if (!IsBadReadPtr(sp, kWords * 4))
+  if (kWords > 0)
     for (int i = 0; i < kWords && found < 16 && n < (int)sizeof buf - 12; ++i)
-      if (game_code_address(sp[i])) {
+      if (looks_like_return(sp[i])) {
         n += snprintf(buf + n, sizeof buf - n, "%08x ", game_unrelocate(sp[i]));
         ++found;
       }
