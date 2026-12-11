@@ -31,7 +31,8 @@ std::wstring in_game_dir(const std::wstring& p) {
   return (p.size() > 1 && (p[1] == L':' || p[0] == L'\\')) ? p : g_game_dir + p;
 }
 
-// True if something accepts a TCP connection on host:80 (the online config service) in time.
+// True if host:80 answers the game's online config request like an ACR server (reply names a
+// SandboxUrl) within timeout_ms. A bare TCP connect is not enough: other programs listen on port 80.
 bool server_answers(const std::string& host, unsigned timeout_ms) {
   WSADATA wsa;
   WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -42,6 +43,9 @@ bool server_answers(const std::string& host, unsigned timeout_ms) {
   if (getaddrinfo(host.c_str(), "80", &hints, &res) == 0 && res) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s != INVALID_SOCKET) {
+      DWORD t = timeout_ms;
+      setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&t), sizeof t);
+      setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&t), sizeof t);
       u_long nb = 1;
       ioctlsocket(s, FIONBIO, &nb);
       connect(s, res->ai_addr, (int)res->ai_addrlen);
@@ -49,7 +53,25 @@ bool server_answers(const std::string& host, unsigned timeout_ms) {
       FD_ZERO(&w); FD_SET(s, &w);
       FD_ZERO(&e); FD_SET(s, &e);
       timeval tv{(long)(timeout_ms / 1000), (long)(timeout_ms % 1000) * 1000};
-      if (select(0, nullptr, &w, &e, &tv) > 0 && FD_ISSET(s, &w)) ok = true;
+      int err = 0, len = sizeof err;
+      if (select(0, nullptr, &w, &e, &tv) > 0 && FD_ISSET(s, &w) &&
+          getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len) == 0 && err == 0) {
+        nb = 0;
+        ioctlsocket(s, FIONBIO, &nb);
+        std::string req = "GET /OnlineConfigService.svc/GetOnlineConfig?onlineConfigID=31ba374e5cb44188b8372a39ebd93c4b"
+                          "&target=client HTTP/1.1\r\nHost: onlineconfigservice.ubi.com\r\nConnection: close\r\n\r\n";
+        std::string reply;
+        if (send(s, req.data(), (int)req.size(), 0) == (int)req.size()) {
+          char buf[2048];
+          int n;
+          DWORD start = GetTickCount();
+          while (reply.size() < 65536 && GetTickCount() - start < timeout_ms &&
+                 (n = recv(s, buf, sizeof buf, 0)) > 0)
+            reply.append(buf, (size_t)n);
+        }
+        ok = reply.find("SandboxUrl") != std::string::npos;
+        if (!ok) CLOG_W("offline: %s:80 accepted a connection but did not answer like an ACR server", host.c_str());
+      }
       closesocket(s);
     }
     freeaddrinfo(res);
