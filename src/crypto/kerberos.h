@@ -19,4 +19,6 @@ std::optional<std::vector<uint8_t>> kerberos_decrypt(const uint8_t* key, size_t 
                                                      const std::vector<uint8_t>& data);
 
 constexpr const char* kDummyPassword = "UbiDummyPwd";
+// Password of the built-in "Tracking" account (PID 105); verified against a captured ticket.
+constexpr const char* kTrackingPassword = "JaDe!";
 }  // namespace acr::crypto

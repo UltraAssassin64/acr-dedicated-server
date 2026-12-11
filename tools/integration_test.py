@@ -12,7 +12,7 @@ def main():
         f.write(b"FAKE-GAMESETTINGS" * 100)
     with open(os.path.join(work, "acr.ini"), "w") as f:
         f.write("public_ip = 127.0.0.1\nhttp_port = 18080\nauth_port = 31056\nsecure_port = 35658\n"
-                "nat_port1 = 31058\nnat_port2 = 31059\ndata_dir = %s/data\ngamesettings_path = %s/gs.cxb\n"
+                "nat_port1 = 31058\nnat_port2 = 31059\nrelay_port_base = 33000\nrelay_slots = 4\ndata_dir = %s/data\ngamesettings_path = %s/gs.cxb\n"
                 % (work, work))
     srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     time.sleep(0.5)
@@ -47,13 +47,31 @@ def main():
         q = [(0x6c, 2), (0x6b, 1), (0x64, 0x2fd3f198), (0x70, 2), (0x72, 2)]
         r = R(b.call(42, 7, u32(1, 3, len(q)) + b"".join(u32(k, v) for k, v in q)))
         assert r.u32() == 1, "search found nothing"
-        assert r.u32() == 1 and r.u32() == gid and r.u32() == a.pid and r.strlist() == [a.public_url]
+        assert r.u32() == 1 and r.u32() == gid and r.u32() == a.pid
+        urls = r.strlist()
+        assert urls[0] == a.public_url and len(urls) == 2 and "port=3300" in urls[1], urls
+        relay_port = int(urls[1].split("port=")[1].split(";")[0])
         b.call(42, 8, u32(1, gid, 0, 1, b.pid))
         n = a.secure.notifications()
         assert any(p == 14 and struct.unpack_from("<II", x, 4) == (3001, b.pid) for p, m, x in n), n
         b.call(3, 1, u32(1) + s_str(a.public_url))
         n = a.secure.notifications()
         assert any(p == 3 and m == 2 for p, m, x in n), n
+        # Relay: Bob -> Alice's relay port arrives at Alice from Bob's relay port, and back
+        b.sock.sendto(b"\x51\x51hello", ("127.0.0.1", relay_port))
+        a.sock.settimeout(2)
+        while True:
+            d, src = a.sock.recvfrom(2048)
+            if d == b"\x51\x51hello":
+                break
+        assert src[1] != relay_port and 33000 <= src[1] < 33004, src
+        a.sock.sendto(b"\x51\x51back", src)
+        b.sock.settimeout(2)
+        while True:
+            d, src2 = b.sock.recvfrom(2048)
+            if d == b"\x51\x51back":
+                break
+        assert src2[1] == relay_port, src2
         # End of match: credits + stats, then read back like the game does
         assert R(a.call(7003, 4, u32(42))).u32() == 15 + 42
         def stat(i, v, method): return bytes([i]) + u32(v & 0xffffffff, 12, 43437304, 12, 16) + s_str("") + b"\x01" + bytes([method])

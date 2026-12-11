@@ -31,6 +31,14 @@ The Xbox 360 build uses `onlineConfigID 36f6c0bc8f744cb1acd37589163761b9`, acces
 - Secure CONNECT payload: `buffer(inner ticket) + buffer(RC4(sessionKey, pid, cid, check) + HMAC)`;
   reply `buffer(u32 check + 1)`.
 
+- The built-in "Tracking" account (PID 105) uses the password `JaDe!` instead.
+
+## Relay
+
+Each player gets a relay URL `prudp:/address=IP;port=31000+n;sid=15;type=3;PID=..;RVCID=..`. A datagram
+arriving on player X's port from player Y's registered address is forwarded to X from Y's own relay port.
+Seen in captures only for the `5151 05...` peer probes.
+
 ## RMC
 
 Request `u32 size | proto|0x80 (0x7f -> u16 id) | u32 call | u32 method | params`.

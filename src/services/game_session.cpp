@@ -1,6 +1,7 @@
 // GameSession (42), NATTraversal (3) and the notifications they trigger.
 // Method numbers and layouts come from captures; semantics follow the Quazal SDK names.
 #include "services/game_session.h"
+#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include "core/log.h"
@@ -33,13 +34,17 @@ uint64_t quazal_now() {
          ((uint64_t)g.tm_hour << 12) | ((uint64_t)g.tm_min << 6) | (uint64_t)g.tm_sec;
 }
 
+// URLs other players use to reach `pid`: what the client registered, plus our relay as the last
+// resort (the game tries them in order).
 static std::vector<std::string> urls_of(ServerContext& ctx, uint32_t pid) {
+  std::vector<std::string> v;
   auto& m = ctx.sessions->urls;
   auto it = m.find(pid);
-  if (it != m.end() && !it->second.empty()) return it->second;
-  auto o = ctx.online.find(pid);
-  if (o != ctx.online.end()) return o->second->station_urls;
-  return {};
+  if (it != m.end() && !it->second.empty()) v = it->second;
+  else if (auto o = ctx.online.find(pid); o != ctx.online.end()) v = o->second->station_urls;
+  std::string relay = ctx.relay_url(pid);
+  if (!relay.empty() && std::find(v.begin(), v.end(), relay) == v.end()) v.push_back(relay);
+  return v;
 }
 
 // Session record as returned by GetSession / SearchSessions:
@@ -267,13 +272,19 @@ void register_game_session(Dispatcher& d) {
       auto pos = u.find("PID=");
       if (pos != std::string::npos) pids.insert((uint32_t)std::strtoul(u.c_str() + pos + 4, nullptr, 10));
     }
-    auto mine = urls_of(c.ctx, c.conn->pid);
-    std::string url = mine.empty() ? "" : mine.back();  // public URL is registered last
+    // Ask each target to probe the caller's public address and, as a fallback, its relay address.
+    std::vector<std::string> mine;
+    for (auto& u : c.conn->station_urls)
+      if (u.find("type=3") != std::string::npos) mine.push_back(u);
+    std::string relay = c.ctx.relay_url(c.conn->pid);
+    if (!relay.empty() && std::find(mine.begin(), mine.end(), relay) == mine.end()) mine.push_back(relay);
     for (auto p : pids) {
-      if (p == c.conn->pid || url.empty()) continue;
-      rmc::Writer w;
-      w.string(url);
-      c.ctx.push(p, 3, 2, w.take());  // InitiateProbe(url)
+      if (p == c.conn->pid) continue;
+      for (auto& url : mine) {
+        rmc::Writer w;
+        w.string(url);
+        c.ctx.push(p, 3, 2, w.take());  // InitiateProbe(url)
+      }
     }
   });
 }

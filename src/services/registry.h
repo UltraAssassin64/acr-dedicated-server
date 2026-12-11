@@ -16,6 +16,7 @@
 namespace acr {
 
 struct GameSessions;
+class Relay;
 
 // Issued by the authentication server, redeemed by the secure server.
 struct Ticket {
@@ -31,6 +32,7 @@ struct ServerContext {
   uint32_t next_ticket_id = 0xbeeb;
   std::map<uint32_t, prudp::ConnectionPtr> online;    // pid -> secure connection
   prudp::Server* secure = nullptr;                    // for pushing notifications
+  Relay* relay = nullptr;                             // optional UDP relay
   std::unique_ptr<GameSessions> sessions;
   std::vector<uint8_t> gamesettings;                  // user-supplied blob served by PersistentStore
 
@@ -43,6 +45,8 @@ struct ServerContext {
   void notify(uint32_t to_pid, uint32_t source_pid, uint32_t type, uint32_t p1, uint32_t p2,
               const std::string& s = "", uint32_t p3 = 1);
   bool is_online(uint32_t pid) const { return online.count(pid) != 0; }
+  // Relay URL for a player, or "" when the relay is off or full.
+  std::string relay_url(uint32_t pid) const;
 };
 
 struct Call {

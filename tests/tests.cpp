@@ -65,6 +65,12 @@ static void test_ticket_from_capture() {
     auto inner = r.buffer();
     CHECK(inner.size() == 12);
   }
+  // Tracking account (PID 105) ticket from the same session uses its own password.
+  auto tbuf = unhex(
+      "b6e1a2edd87ecb5fea36ff9775b3d8cbb857d015a7a1ab03573fc169d956b87341cee9b26003d6f06c5bee67fa6f7e5befb7bb6269"
+      "af697ad869589a604ba4a74f41bf80c7141a5f350ffd96");
+  auto tkey = acr::crypto::derive_user_key(acr::crypto::kTrackingPassword, 105);
+  CHECK(acr::crypto::kerberos_decrypt(tkey.data(), tkey.size(), tbuf).has_value());
   // And our own tickets round-trip.
   std::vector<uint8_t> msg = {1, 2, 3, 4, 5};
   auto enc = acr::crypto::kerberos_encrypt(key.data(), key.size(), msg);

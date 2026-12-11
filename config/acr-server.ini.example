@@ -12,6 +12,10 @@ secure_port = 25658
 nat_port1 = 21058
 nat_port2 = 21059
 
+# Relay for players who cannot connect to each other directly: one UDP port per online player.
+relay_port_base = 31000
+relay_slots = 32
+
 # PRUDP checksum key of the PC build.
 access_key = rsp8iTUt
 

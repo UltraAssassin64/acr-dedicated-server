@@ -1,11 +1,19 @@
 #include "services/registry.h"
 #include "core/log.h"
+#include "nat/relay.h"
 #include "services/game_session.h"
 
 namespace acr {
 
 ServerContext::ServerContext() : sessions(std::make_unique<GameSessions>()) {}
 ServerContext::~ServerContext() = default;
+
+std::string ServerContext::relay_url(uint32_t pid) const {
+  uint16_t port = relay ? relay->port_of(pid) : 0;
+  if (!port) return "";
+  return "prudp:/address=" + cfg.public_ip + ";port=" + std::to_string(port) + ";sid=15;type=3;PID=" +
+         std::to_string(pid) + ";RVCID=" + std::to_string(pid);
+}
 
 void ServerContext::push(uint32_t pid, uint16_t proto, uint32_t method, const std::vector<uint8_t>& params) {
   auto it = online.find(pid);
@@ -72,6 +80,7 @@ void RmcHandler::on_disconnect(const prudp::ConnectionPtr& c) {
   auto it = ctx_.online.find(c->pid);
   if (it != ctx_.online.end() && it->second == c) {
     ctx_.online.erase(it);
+    if (ctx_.relay) ctx_.relay->detach(c->pid);
     LOGI("pid %u (%s) went offline", c->pid, c->username.c_str());
     session_player_left(ctx_, c->pid);
     presence_changed(ctx_, c->pid, false);

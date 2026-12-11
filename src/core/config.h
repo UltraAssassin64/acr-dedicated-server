@@ -14,6 +14,8 @@ struct Config {
   uint16_t secure_port = 25658;          // Rendez-Vous secure server
   uint16_t nat_port1 = 21058;            // NAT check server 1
   uint16_t nat_port2 = 21059;            // NAT check server 2
+  uint16_t relay_port_base = 31000;      // first relay port (one per online player)
+  uint16_t relay_slots = 32;             // 0 disables the relay
   std::string access_key = "rsp8iTUt";   // PRUDP checksum key (PC); Xbox 360 build uses its own
   std::string data_dir = "data";         // accounts, profiles, wallets
   std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped

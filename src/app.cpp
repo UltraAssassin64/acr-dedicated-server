@@ -4,6 +4,7 @@
 #include "core/log.h"
 #include "http/online_config.h"
 #include "nat/nat_check.h"
+#include "nat/relay.h"
 #include "net/socket.h"
 #include "prudp/server.h"
 #include "services/registry.h"
@@ -17,6 +18,7 @@ struct App::Impl {
   std::unique_ptr<prudp::Server> auth, secure;
   std::unique_ptr<OnlineConfigServer> http;
   std::unique_ptr<NatCheckServer> nat;
+  Relay relay;
 };
 
 App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
@@ -51,6 +53,10 @@ bool App::start() {
             d_->nat->start();
   if (!ok) return false;
   if (c.http_port && !d_->http->start()) return false;
+  if (c.relay_slots) {
+    if (!d_->relay.start(c.bind_ip, c.relay_port_base, c.relay_slots)) return false;
+    ctx.relay = &d_->relay;
+  }
   LOGI("public address handed to clients: %s", c.public_ip.c_str());
   return true;
 }
@@ -58,10 +64,12 @@ bool App::start() {
 void App::poll(int timeout_ms) {
   std::vector<intptr_t> fds = {d_->auth->fd(), d_->secure->fd(), d_->nat->fd1(), d_->nat->fd2()};
   if (d_->http->fd() >= 0) fds.push_back(d_->http->fd());
+  for (auto f : d_->relay.fds()) fds.push_back(f);
   net::wait_readable(fds, timeout_ms);
   d_->auth->poll();
   d_->secure->poll();
   d_->nat->poll();
+  d_->relay.poll();
   if (d_->http->fd() >= 0) d_->http->poll();
 }
 

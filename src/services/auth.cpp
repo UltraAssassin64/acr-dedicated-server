@@ -27,7 +27,7 @@ static std::vector<uint8_t> make_ticket(ServerContext& ctx, uint32_t pid) {
   inner.u32(id).u32(pid).u32(Store::kSecureServerPid);
   rmc::Writer plain;
   plain.bytes(t.session_key.data(), t.session_key.size()).u32(Store::kSecureServerPid).buffer(inner.data());
-  auto key = crypto::derive_user_key(crypto::kDummyPassword, pid);
+  auto key = crypto::derive_user_key(pid == Store::kTrackingPid ? crypto::kTrackingPassword : crypto::kDummyPassword, pid);
   return crypto::kerberos_encrypt(key.data(), key.size(), plain.data());
 }
 

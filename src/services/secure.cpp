@@ -1,6 +1,7 @@
 // Secure server connection setup and SecureConnection protocol (11).
 #include "core/log.h"
 #include "crypto/kerberos.h"
+#include "nat/relay.h"
 #include "services/registry.h"
 
 namespace acr {
@@ -58,6 +59,7 @@ static void mark_online(Call& c) {
   auto& slot = c.ctx.online[c.conn->pid];
   bool was_online = slot != nullptr;
   slot = c.conn;
+  if (c.ctx.relay) c.ctx.relay->attach(c.conn->pid, c.conn->endpoint);
   if (!was_online) {
     LOGI("pid %u (%s) is online from %s", c.conn->pid, c.conn->username.c_str(), c.conn->endpoint.str().c_str());
     presence_changed(c.ctx, c.conn->pid, true);

@@ -48,6 +48,7 @@ Open these ports (UDP unless noted):
 | 21056 | Authentication |
 | 25658 | Secure server (everything after login) |
 | 21058, 21059 | NAT check |
+| 31000-31031 | Relay, one port per online player (`relay_port_base`, `relay_slots`) |
 
 Accounts are created on first login: whatever user name and password a player enters becomes their
 account. Data lives in `data_dir` as plain text files.
@@ -78,11 +79,9 @@ version the client reports and only admit the final title update.
 
 ## Known gaps
 
-- **Relay for strict NATs**: the original community service relayed traffic for players who
-  cannot connect directly. Not implemented yet; players behind symmetric NATs may fail to join.
+- **Relay** (UDP 31000-31031 by default): every online player gets a relay address as a last-resort
+  route for peers that cannot connect directly. Needs real-world testing with strict NATs.
 - **Matchmaking filters** are inferred from recorded searches (see `docs/PROTOCOL.md`).
-- **Tracking login**: the built-in telemetry account's ticket key is unknown; the client may log a
-  harmless error for it.
 - **PunkBuster**: untested.
 
 ## Layout

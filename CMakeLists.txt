@@ -30,6 +30,7 @@ add_library(acr_core STATIC
   src/services/game_session.cpp
   src/http/online_config.cpp
   src/nat/nat_check.cpp
+  src/nat/relay.cpp
   src/app.cpp
 )
 target_include_directories(acr_core PUBLIC src)

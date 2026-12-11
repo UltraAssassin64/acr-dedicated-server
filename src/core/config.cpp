@@ -29,6 +29,8 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("secure_port", c.secure_port);
   get("nat_port1", c.nat_port1);
   get("nat_port2", c.nat_port2);
+  get("relay_port_base", c.relay_port_base);
+  get("relay_slots", c.relay_slots);
   get("access_key", c.access_key);
   get("data_dir", c.data_dir);
   get("gamesettings_path", c.gamesettings_path);
