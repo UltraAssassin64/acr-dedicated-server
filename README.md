@@ -78,13 +78,17 @@ Point `gamesettings_path` at the new file and give it a new `gamesettings_name`
 
 ## Connecting the PC version
 
-The game finds its servers through
-`http://onlineconfigservice.ubi.com/OnlineConfigService.svc/GetOnlineConfig`. Point that host name
-at your server, for example with a hosts-file line:
+The game needs two things a stock install no longer has: something to answer its Ubisoft launcher
+(Orbit) calls, and a way to reach your server instead of Ubisoft's. This repository includes both,
+as open-source Windows programs in `client/`:
 
-```
-<server ip>  onlineconfigservice.ubi.com
-```
+- **`dinput8.dll`**, an injector that answers the launcher calls itself (login, multiplayer saves)
+  and redirects `onlineconfigservice.ubi.com` to your server;
+- **`acr-launcher.exe`**, which installs and updates those files from a server and starts the game.
+
+Players copy `acr-launcher.exe` into the game folder and run it. Servers publish the client files
+with `client_files_dir`. See [docs/CLIENT.md](docs/CLIENT.md). The Animus Network injector also
+works: see [docs/TESTING_ON_PC.md](docs/TESTING_ON_PC.md).
 
 Use your own `ACRMP.exe` (v1.03). Nothing from the game is distributed here.
 
@@ -111,6 +115,8 @@ src/store     file-backed accounts, friends, stats, credits
 src/http      online config service
 src/nat       NAT check servers
 src/app.*     everything wired together (embeddable)
+src/dist      client file manifest (shared with the launcher)
+client/       Windows injector (dinput8.dll) and launcher, 32-bit
 tools/        scripted client and integration test
 docs/         protocol notes
 ```

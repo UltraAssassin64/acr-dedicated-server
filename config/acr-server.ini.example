@@ -33,3 +33,16 @@ news_url = https://github.com/UltraAssassin64/acr-dedicated-server
 
 log_file =
 verbose = false
+
+# Client files for acr-launcher (docs/CLIENT.md). Put dinput8.dll (and any other files of your own)
+# in this folder; players run "acr-launcher setup <public_ip>" and get them from
+# http://<public_ip>/acr/client/. Leave empty to publish nothing.
+client_files_dir =
+client_server_name =
+# Host the injector sends the game to; default public_ip. A DNS name works too.
+client_server_host =
+# Accepted ACRMP.exe builds (SHA-256, comma separated). The launcher already knows v1.03.
+client_acrmp_sha256 =
+# Optional file appended to the manifest, e.g. a "game_file = ACRMP.exe <sha256> <size> <url>"
+# line, only if you have the right to share that file.
+client_manifest_extra =

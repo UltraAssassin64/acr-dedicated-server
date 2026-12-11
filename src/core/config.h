@@ -25,6 +25,12 @@ struct Config {
   std::string news_body = "This is a community server.";
   std::string news_url = "https://github.com/UltraAssassin64/acr-dedicated-server";
   std::string online_config_id = "31ba374e5cb44188b8372a39ebd93c4b";  // PC; logged only
+  // Client files for the Windows launcher (acr-launcher setup --server http://<public_ip>/acr/client/).
+  std::string client_files_dir;          // empty = do not publish client files
+  std::string client_server_name;        // shown by the launcher
+  std::string client_server_host;        // host the injector redirects to; default public_ip
+  std::string client_acrmp_sha256;       // accepted ACRMP.exe hashes, comma separated
+  std::string client_manifest_extra;     // optional file appended to the manifest (game_file lines)
   std::string log_file;
   bool verbose = false;
 

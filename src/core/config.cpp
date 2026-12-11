@@ -40,6 +40,11 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("news_body", c.news_body);
   get("news_url", c.news_url);
   get("online_config_id", c.online_config_id);
+  get("client_files_dir", c.client_files_dir);
+  get("client_server_name", c.client_server_name);
+  get("client_server_host", c.client_server_host);
+  get("client_acrmp_sha256", c.client_acrmp_sha256);
+  get("client_manifest_extra", c.client_manifest_extra);
   get("log_file", c.log_file);
   get("verbose", c.verbose);
   return c;

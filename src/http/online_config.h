@@ -2,14 +2,17 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 #include "core/config.h"
 #include "net/socket.h"
 
 namespace acr {
 
-// Tiny HTTP/1.0 server for the game's bootstrap request:
+// Tiny HTTP/1.0 server.
 //   GET /OnlineConfigService.svc/GetOnlineConfig?onlineConfigID=<id>&target=client
-// Answers with the JSON list the client reads its server addresses from.
+//     the game's bootstrap request: JSON list the client reads its server addresses from.
+//   GET /acr/client/manifest.txt and /acr/client/<file>
+//     client files for acr-launcher, when client_files_dir is set.
 class OnlineConfigServer {
  public:
   explicit OnlineConfigServer(const Config& cfg) : cfg_(cfg) {}
@@ -17,15 +20,26 @@ class OnlineConfigServer {
   void poll();
   intptr_t fd() const { return listener_.fd(); }
   std::string config_json() const;
+  // Scans client_files_dir and builds the manifest. Called by start(); public for tests.
+  bool load_client_files();
+  const std::string& client_manifest() const { return manifest_; }
+  // Returns the response for a request path (status line code, content type, body).
+  struct Response { int code = 404; std::string type = "text/plain"; std::string body = "not found"; };
+  Response handle(const std::string& path) const;
  private:
   struct Client {
     std::string buf;
+    std::string out;
+    size_t sent = 0;
+    bool responding = false;
     net::Endpoint from;
   };
-  void respond(intptr_t fd, const Client& c);
+  void respond(Client& c);
   const Config& cfg_;
   net::TcpListener listener_;
   std::map<intptr_t, Client> clients_;
+  std::map<std::string, std::string> client_files_;  // relative path -> contents
+  std::string manifest_;
 };
 
 }  // namespace acr

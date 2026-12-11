@@ -47,6 +47,7 @@ class TcpListener {
 };
 int tcp_recv(intptr_t fd, uint8_t* buf, size_t cap);  // >0 bytes, 0 closed, -1 would block, -2 error
 bool tcp_send_all(intptr_t fd, const uint8_t* data, size_t len);
+int tcp_send_some(intptr_t fd, const uint8_t* data, size_t len);  // >=0 bytes sent (0 = would block), -2 error
 void close_fd(intptr_t fd);
 
 // Wait until any fd is readable or timeout (ms) passes.

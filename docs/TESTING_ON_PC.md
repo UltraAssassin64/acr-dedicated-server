@@ -35,6 +35,12 @@ configured in `AnimusInjector.ini`. We point that address at our server instead.
    for you, so you don't need to edit the ini.
 3. Start the game from the launcher as usual.
 
+**Or, without Animus** (once `ACRMP.exe` is in the folder): copy `acr-launcher.exe` and
+`dinput8.dll` from the `acr-client-Windows` build into the game folder, run
+`acr-launcher setup 127.0.0.1` there, then `acr-launcher play`. Animus's `dinput8.dll` is kept as
+`dinput8.dll.acr-backup` and `acr-launcher uninstall` puts it back. Send `acr-client.log` instead of
+`AnimusInjector.log`. See `docs/CLIENT.md`.
+
 The first login creates an account on your server with the user name and password the launcher
 passes to the game. The server log should show `auth: '<name>' logged in as pid 9500`.
 
