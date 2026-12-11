@@ -59,6 +59,23 @@ At login the client downloads a rules file (`gamesettings_c16233.cxb`, about 135
 every game mode, XP table, unlock and store price. It is Ubisoft data, so it is **not** included.
 Put your own copy at `gamesettings_path`; without it the menus load but matches will not.
 
+### Fewer players and AI experiments
+
+Mode rules (player minimums, scoring, which gameplay "bricks" run) are plain XML inside the
+game-settings file, so they can be changed on the server without touching the game.
+`tools/gamesettings.py` unpacks, edits and repacks it (pure Python, no dependencies):
+
+```sh
+python3 tools/gamesettings.py show gamesettings_c16233.cxb
+# let private matches start with one player in every mode
+python3 tools/gamesettings.py set-min-players gamesettings_c16233.cxb data/gamesettings_custom.cxb --private 1
+# experimental: Training Ground NPC targets inside Deathmatch
+python3 tools/gamesettings.py add-npc-targets data/gamesettings_custom.cxb data/gamesettings_custom.cxb --modes deathmatch
+```
+
+Point `gamesettings_path` at the new file and give it a new `gamesettings_name`
+(for example `gamesettings_c16233_custom.cxb`) so clients don't reuse a cached copy.
+
 ## Connecting the PC version
 
 The game finds its servers through
