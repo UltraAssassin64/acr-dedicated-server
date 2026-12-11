@@ -27,6 +27,7 @@ using FnAddPlayer = void(__thiscall*)(void* mgr, void* player);
 using FnGetHandle = uint32_t(__thiscall*)(void* obj);
 using FnIsMaster = bool(__thiscall*)(void* obj);
 using FnRelease = void(__cdecl*)(void* obj);
+using FnSetState = void(__thiscall*)(void* player, uint32_t state);
 using FnOnCreated = void(__thiscall*)(void* obj);
 using FnSetName = void(__thiscall*)(void* mgr, const char* name, uint32_t handle);
 using FnTeamPick = void(__thiscall*)(void* info, uint32_t handle, uint32_t team, uint32_t autobalance);
@@ -60,6 +61,11 @@ bool is_host(void* mgr) {
   return reinterpret_cast<FnIsMaster>(vtable(obj)[0])(obj);
 }
 
+void set_state(uint32_t state) {
+  CLOG_I("bot test: bot state %u", state);
+  fn<FnSetState>(site::kNetPlayerSetState.addr)(g.bot, state);
+}
+
 void spawn_bot(void* mgr) {
   void* doMgr = *reinterpret_cast<void**>(game_addr(site::kDoManagerPtr));
   if (!doMgr) { g.failed = true; CLOG_W("bot test: no object manager"); return; }
@@ -88,6 +94,12 @@ void spawn_bot(void* mgr) {
     fn<FnOnCreated>(site::kNetPlayerOnCreated.addr)(obj);
   } else {
     fn<FnAddPlayer>(site::kGameModeAddPlayer.addr)(mgr, player);
+  }
+  // Catch up with the host's progress through the menus (the host may already be past team select).
+  void* local = fn<FnGetLocal>(site::kGetLocalPlayer)(mgr);
+  if (local && local != player) {
+    uint32_t state = *(static_cast<unsigned char*>(local) + site::kNetPlayerState);
+    if (state) set_state(state);
   }
   CLOG_I("bot test: bot \"%s\" added to the match (%s), NetPlayer %p handle %08x", name,
          g_cfg.bot_test_join ? "arrival step" : "player list only", player, g.handle);
@@ -143,6 +155,16 @@ void on_skin(void*, const uint32_t* regs) {
   if (g.bot && g.mgr && skin >= 0) pick_skin(g.mgr, skin, extra);
 }
 
+// The host moves through the match flow (team select, character select, ready, in game...): the bot
+// follows, because the game waits for and lists only players that reach those steps.
+void on_state(void*, const uint32_t* regs) {
+  void* player = reinterpret_cast<void*>(regs[7]);
+  if (!g.bot || player == g.bot || !g.mgr) return;
+  if (player != fn<FnGetLocal>(site::kGetLocalPlayer)(g.mgr)) return;
+  uint32_t state = reinterpret_cast<const uint32_t*>(regs[4])[1] & 0xff;
+  if (g_cfg.bot_test_follow) set_state(state);
+}
+
 // Teardown logging, to find what goes wrong when a match with a bot ends (test 4 crashed on quit).
 void on_teardown(void* ctx, const uint32_t* regs) {
   char* obj = reinterpret_cast<char*>(regs[7]);
@@ -170,6 +192,7 @@ void bot_test_install() {
   bool ok = hook_add(site::kGameModeUpdate, &on_update, nullptr);
   ok = hook_add(site::kTeamWantToSelect, &on_team, nullptr) && ok;
   ok = hook_add(site::kSkinWantToSelect, &on_skin, nullptr) && ok;
+  hook_add(site::kNetPlayerSetState, &on_state, nullptr);
   hook_add(site::kNetPlayerOnDeletion, &on_teardown, const_cast<char*>("OnDeletion"));
   hook_add(site::kNetPlayerTeardown, &on_teardown, const_cast<char*>("Teardown"));
   hook_add(site::kGameModeRemovePlayer, &on_teardown, const_cast<char*>("RemovePlayer"));

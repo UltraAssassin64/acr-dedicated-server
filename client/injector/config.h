@@ -29,7 +29,8 @@ struct InjectorConfig {
   // [Bots]  experiment: one standing bot in matches this machine hosts
   bool bot_test = false;
   int bot_test_team = -1;                                           // -1 = the other team
-  int bot_test_join = 1;                                           // 1 = run the game's own "player arrived" step
+  int bot_test_join = 1;
+  bool bot_test_follow = true;                                     // bot copies the host's match-flow state                                           // 1 = run the game's own "player arrived" step
   std::wstring bot_test_name = L"EzioAuditore";
   int bot_test_skin = -2;                                           // -2 = skip, -1 = host's + 1, else that id
   // [Debug]

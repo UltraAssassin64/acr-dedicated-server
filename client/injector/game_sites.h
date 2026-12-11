@@ -23,6 +23,12 @@ const HookSite kGameModeUpdate = {"GameMode.Update", 0x00e53200, 6, {0x53, 0x8b,
 const HookSite kTeamWantToSelect = {"Team.WantToSelect", 0x006da510, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, -1};
 const HookSite kSkinWantToSelect = {"Skin.WantToSelect", 0x006d96a0, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x64}, -1};
 
+// thiscall(NetPlayer*, state): a player's progress through the match flow, replicated to every peer.
+// 0 just arrived, 1 team select, 2 character select, 3 ability select, 4 ready, 5 characters and crowd
+// ready, 6 in game, 7 end of game. The menus call it for the local player only.
+const HookSite kNetPlayerSetState = {"NetPlayer.SetState", 0x00d5a7b0, 9, {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x56, 0x8b, 0xf1}, -1};
+const uint32_t kNetPlayerState = 0xb720;       // u8, current state
+
 // Player teardown, in the order the game runs it. NetPlayer DO vtable slot 30 (ecx = NetPlayer + 0x30),
 // then its helper (ecx = NetPlayer + 0x30), then thiscall(gameModeMgr, NetPlayer*) removing it from the match.
 const HookSite kNetPlayerOnDeletion = {"NetPlayer.OnDeletion", 0x00d75f40, 6, {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56}, -1};
