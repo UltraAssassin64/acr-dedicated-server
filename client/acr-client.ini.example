@@ -46,6 +46,11 @@ GameSettings=acr-offline\gamesettings_c16233.cxb
 ; Packet-level log in acr-offline\server.log (for troubleshooting).
 Verbose=false
 
+[Debug]
+; Research logging for bot development. Logs when the game creates players, characters and NPCs,
+; and team/character picks, to acr-client.log. Leave off for normal play.
+Probe=0
+
 [Log]
 Enabled=true
 File=acr-client.log

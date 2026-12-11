@@ -26,6 +26,8 @@ struct InjectorConfig {
   std::wstring offline_dir = L"acr-offline";                        // accounts and stats, relative to game folder
   std::wstring offline_gamesettings = L"acr-offline\\gamesettings_c16233.cxb";  // user-supplied rules file
   bool offline_verbose = false;                                     // packet-level server log
+  // [Debug]
+  bool probe = false;                                               // research logging hooks (probe.cpp)
   // [Log]
   bool log = true;
   std::wstring log_file = L"acr-client.log";

@@ -40,6 +40,7 @@ bool InjectorConfig::load(const std::wstring& path) {
   offline_dir = ini_get(path, L"Offline", L"DataDir", offline_dir.c_str());
   offline_gamesettings = ini_get(path, L"Offline", L"GameSettings", offline_gamesettings.c_str());
   offline_verbose = ini_get_bool(path, L"Offline", L"Verbose", offline_verbose);
+  probe = ini_get_bool(path, L"Debug", L"Probe", probe);
   log = ini_get_bool(path, L"Log", L"Enabled", log);
   log_file = ini_get(path, L"Log", L"File", log_file.c_str());
   return true;

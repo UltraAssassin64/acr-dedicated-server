@@ -55,6 +55,7 @@ add_library(acr_injector SHARED
   injector/config.cpp
   injector/iat.cpp
   injector/net_redirect.cpp
+  injector/probe.cpp
   injector/orbit_api.cpp
   injector/uplay_r1.cpp
   injector/dinput8_proxy.cpp

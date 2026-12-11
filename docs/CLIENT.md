@@ -104,6 +104,12 @@ Password=...
 
 The injector logs to `acr-client.log` in the game folder.
 
+`[Debug] Probe=1` turns on research logging used for bot development: the injector hooks a few
+ACRMP.exe v1.03 functions (player, character and NPC creation, team and character picks) and logs
+each call with its caller addresses. Every hook checks the original bytes first and is skipped if
+they differ. It changes game code in memory, so keep it off when playing on servers that run
+PunkBuster checks.
+
 ## How the injector works
 
 Findings from `ACRMP.exe` v1.03 (PC), the base for everything above:
