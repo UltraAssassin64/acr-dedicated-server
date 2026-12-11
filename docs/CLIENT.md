@@ -104,6 +104,12 @@ Password=...
 
 The injector logs to `acr-client.log` in the game folder.
 
+`[Bots] Test=1` is the first bot experiment: when this machine hosts a match, the injector adds one
+extra character owned by the host about two seconds after the host's own character appears, puts
+it on the other team and gives it a character. It does not move yet. The game's own functions do
+the work, in the same order the game uses for a real player (see `client/injector/game_sites.h`).
+Only use it offline or on your own server.
+
 `[Debug] Probe=1` turns on research logging used for bot development: the injector hooks a few
 ACRMP.exe v1.03 functions (player, character and NPC creation, team and character picks) and logs
 each call with its caller addresses. Every hook checks the original bytes first and is skipped if

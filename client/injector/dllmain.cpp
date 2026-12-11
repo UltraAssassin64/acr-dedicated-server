@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <string>
 #include "../common/log.h"
+#include "bot_test.h"
 #include "probe.h"
 #include "../common/text.h"
 #include "config.h"
@@ -56,6 +57,7 @@ void init(HMODULE self) {
   offline_begin();
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
+  if (g_cfg.bot_test) bot_test_install();
   if (g_cfg.probe) probe_install();
   CLOG_I("initialization complete");
 }

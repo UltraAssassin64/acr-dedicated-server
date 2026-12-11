@@ -46,6 +46,13 @@ GameSettings=acr-offline\gamesettings_c16233.cxb
 ; Packet-level log in acr-offline\server.log (for troubleshooting).
 Verbose=false
 
+[Bots]
+; Experiment: when this machine hosts a match, one standing bot joins the other team and picks a
+; character. Only use it offline or on your own server. TestTeam / TestCharacter override the picks.
+Test=0
+TestTeam=-1
+TestCharacter=-1
+
 [Debug]
 ; Research logging for bot development. Logs when the game creates players, characters and NPCs,
 ; and team/character picks, to acr-client.log. Leave off for normal play.
