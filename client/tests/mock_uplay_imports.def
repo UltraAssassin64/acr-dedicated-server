@@ -1,0 +1,5 @@
+LIBRARY uplay_r1_loader.dll
+EXPORTS
+  UPLAY_Init
+  UPLAY_Quit
+  UPLAY_ACH_Write

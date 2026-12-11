@@ -1,0 +1,35 @@
+; acr-client.ini - settings for the open-source injector (dinput8.dll) in the game folder.
+; acr-launcher writes [Server] Host and [Account] for you; everything else is optional.
+
+[Server]
+; Where the game's online services go. An IP address or a host name.
+Host=127.0.0.1
+; Host names sent to Host, comma separated. "*.example.com" matches any subdomain.
+; The game only looks up onlineconfigservice.ubi.com; the server's answer lists everything else.
+RedirectHosts=onlineconfigservice.ubi.com
+
+[Account]
+; Your account on the community server; it is created the first time you log in.
+; Do not reuse a password from a real account: this file is plain text.
+Username=
+Password=
+; Any key in the XXXX-XXXX-XXXX-XXXX form.
+CdKey=AAAA-AAAA-AAAA-AAAA
+
+[Game]
+; Programs the injector acts in (comma separated). Single player is left alone.
+Executables=ACRMP.exe
+; Uplay product id of Assassin's Creed Revelations.
+ProductId=40
+; Multiplayer progress saves, relative to the game folder.
+SaveDir=acr-saves
+; On first run, copy the saves the Animus Network emulator kept in orbit\saves.
+ImportAnimusSaves=true
+
+[Fixes]
+; Keep the game off CPU 0 (the same fix the Animus injector applies by default).
+CpuAffinity=true
+
+[Log]
+Enabled=true
+File=acr-client.log

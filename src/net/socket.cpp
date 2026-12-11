@@ -129,6 +129,18 @@ bool tcp_send_all(intptr_t fd, const uint8_t* data, size_t len) {
   return true;
 }
 
+int tcp_send_some(intptr_t fd, const uint8_t* data, size_t len) {
+  if (len == 0) return 0;
+  int chunk = len > 65536 ? 65536 : (int)len;
+#ifdef MSG_NOSIGNAL
+  int n = (int)::send(fd, (const char*)data, chunk, MSG_NOSIGNAL);  // a closed peer must not kill the server
+#else
+  int n = (int)::send(fd, (const char*)data, chunk, 0);
+#endif
+  if (n >= 0) return n;
+  return would_block() ? 0 : -2;
+}
+
 void close_fd(intptr_t fd) { if (fd >= 0) CLOSESOCK(fd); }
 
 void wait_readable(const std::vector<intptr_t>& fds, int timeout_ms) {

@@ -1,0 +1,5 @@
+LIBRARY uplay_r1_loader.dll
+EXPORTS
+  UPLAY_Init = mock_uplay_called
+  UPLAY_Quit = mock_uplay_called
+  UPLAY_ACH_Write = mock_uplay_called

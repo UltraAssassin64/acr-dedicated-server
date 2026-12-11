@@ -6,6 +6,11 @@
 #include <vector>
 #include "crypto/kerberos.h"
 #include "crypto/md5.h"
+#include "crypto/sha256.h"
+#include "dist/client_manifest.h"
+#include "http/online_config.h"
+#include <filesystem>
+#include <fstream>
 #include "prudp/packet.h"
 #include "rmc/message.h"
 #include "rmc/stream.h"
@@ -115,7 +120,87 @@ static void test_stats() {
   CHECK(s.by_pid(*pid)->stats[1][38].value == 24);
 }
 
+static void test_sha256() {
+  using acr::crypto::sha256_hex;
+  CHECK(sha256_hex(reinterpret_cast<const uint8_t*>(""), 0) ==
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  CHECK(sha256_hex(reinterpret_cast<const uint8_t*>("abc"), 3) ==
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  std::string m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+  CHECK(sha256_hex(reinterpret_cast<const uint8_t*>(m.data()), m.size()) ==
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  std::string million(1000000, 'a');
+  CHECK(sha256_hex(reinterpret_cast<const uint8_t*>(million.data()), million.size()) ==
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+static void test_client_manifest() {
+  using namespace acr::dist;
+  CHECK(is_safe_relative_path("dinput8.dll"));
+  CHECK(is_safe_relative_path("acr/readme.txt"));
+  CHECK(!is_safe_relative_path("../evil.dll"));
+  CHECK(!is_safe_relative_path("a/../../b"));
+  CHECK(!is_safe_relative_path("C:/Windows/x.dll"));
+  CHECK(!is_safe_relative_path("/etc/passwd"));
+  CHECK(!is_safe_relative_path("\\\\host\\share"));
+  CHECK(!is_safe_relative_path("a//b"));
+  CHECK(!is_safe_relative_path("dinput8.dll."));
+  CHECK(is_protected_game_path("ACRMP.exe"));
+  CHECK(is_protected_game_path("multi/DataPC.forge"));
+  CHECK(!is_protected_game_path("dinput8.dll"));
+  CHECK(resolve_url("http://h/acr/client/manifest.txt", "dinput8.dll") == "http://h/acr/client/dinput8.dll");
+  CHECK(resolve_url("http://h", "x") == "http://h/x");
+  CHECK(resolve_url("http://h/m.txt", "https://cdn/x") == "https://cdn/x");
+
+  std::string h(64, 'a');
+  Manifest m;
+  std::string err;
+  CHECK(m.parse("format = 1\nname = Test\nserver_host = 10.0.0.2\nacrmp_sha256 = " + h +
+                "\nfile = dinput8.dll " + h + " 12\nfuture_key = ignored\n", err));
+  CHECK(m.name == "Test" && m.server_host == "10.0.0.2" && m.files.size() == 1 && m.files[0].size == 12);
+  CHECK(m.accepts_acrmp(std::string(64, 'A')));
+  Manifest back;
+  CHECK(back.parse(m.serialize(), err) && back.files.size() == 1 && back.files[0].sha256 == h);
+  CHECK(!m.parse("file = ../x.dll " + h + " 1\n", err));
+  CHECK(!m.parse("file = ACRMP.exe " + h + " 1\n", err));            // game files need game_file
+  CHECK(!m.parse("game_file = ACRMP.exe " + h + " 1\n", err));       // ... and a url
+  CHECK(m.parse("game_file = ACRMP.exe " + h + " 1 https://x/ACRMP.exe\n", err) && m.files[0].game_file);
+  CHECK(!m.parse("format = 2\n", err));
+}
+
+static void test_client_file_server() {
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / "acr_client_files_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "sub");
+  std::ofstream(dir / "dinput8.dll", std::ios::binary) << "abc";
+  std::ofstream(dir / "sub" / "note.txt", std::ios::binary) << "hi";
+  std::ofstream(dir / "ACRMP.exe", std::ios::binary) << "not ours";  // must not be published
+  acr::Config cfg;
+  cfg.public_ip = "192.0.2.7";
+  cfg.client_files_dir = dir.string();
+  cfg.client_server_name = "Unit";
+  acr::OnlineConfigServer http(cfg);
+  CHECK(http.load_client_files());
+  acr::dist::Manifest m;
+  std::string err;
+  CHECK(m.parse(http.client_manifest(), err));
+  CHECK(m.server_host == "192.0.2.7" && m.name == "Unit");
+  CHECK(m.files.size() == 2);
+  auto r = http.handle("/acr/client/dinput8.dll");
+  CHECK(r.code == 200 && r.body == "abc");
+  CHECK(http.handle("/acr/client/sub/note.txt?x=1").body == "hi");
+  CHECK(http.handle("/acr/client/ACRMP.exe").code == 404);
+  CHECK(http.handle("/acr/client/../acr_client_files_test/dinput8.dll").code == 404);
+  CHECK(http.handle("/acr/client/manifest.txt").body == http.client_manifest());
+  CHECK(http.handle("/OnlineConfigService.svc/GetOnlineConfig?onlineConfigID=x&target=client").code == 200);
+  fs::remove_all(dir);
+}
+
 int main() {
+  test_sha256();
+  test_client_manifest();
+  test_client_file_server();
   test_md5();
   test_checksum();
   test_payload_roundtrip();

@@ -10,3 +10,5 @@ data/
 .vs/
 .vscode/
 __pycache__/
+build-client/
+acr_test_data/

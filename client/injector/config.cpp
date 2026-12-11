@@ -1,0 +1,43 @@
+#include "config.h"
+#include "../common/text.h"
+#include <sstream>
+
+namespace acrc {
+
+InjectorConfig g_cfg;
+std::wstring g_game_dir;
+
+static std::vector<std::string> split_list(const std::string& s) {
+  std::vector<std::string> out;
+  std::string item;
+  std::stringstream ss(s);
+  while (std::getline(ss, item, ',')) {
+    size_t a = item.find_first_not_of(" \t"), b = item.find_last_not_of(" \t");
+    if (a != std::string::npos) out.push_back(item.substr(a, b - a + 1));
+  }
+  return out;
+}
+
+bool InjectorConfig::load(const std::wstring& path) {
+  if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+  host = narrow(ini_get(path, L"Server", L"Host", widen(host).c_str()));
+  std::string hosts = narrow(ini_get(path, L"Server", L"RedirectHosts", L""));
+  if (!hosts.empty()) redirect_hosts = split_list(hosts);
+  username = narrow(ini_get(path, L"Account", L"Username", L""));
+  password = ini_get(path, L"Account", L"Password", L"");
+  cd_key = narrow(ini_get(path, L"Account", L"CdKey", widen(cd_key).c_str()));
+  std::string exes = narrow(ini_get(path, L"Game", L"Executables", L""));
+  if (!exes.empty()) {
+    executables.clear();
+    for (auto& e : split_list(exes)) executables.push_back(widen(e));
+  }
+  product_id = (unsigned)_wtoi(ini_get(path, L"Game", L"ProductId", L"40").c_str());
+  save_dir = ini_get(path, L"Game", L"SaveDir", save_dir.c_str());
+  import_animus_saves = ini_get_bool(path, L"Game", L"ImportAnimusSaves", import_animus_saves);
+  cpu_affinity = ini_get_bool(path, L"Fixes", L"CpuAffinity", cpu_affinity);
+  log = ini_get_bool(path, L"Log", L"Enabled", log);
+  log_file = ini_get(path, L"Log", L"File", log_file.c_str());
+  return true;
+}
+
+}  // namespace acrc

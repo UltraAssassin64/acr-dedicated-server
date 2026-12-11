@@ -1,0 +1,24 @@
+LIBRARY ubiorbitapi_r2_loader.dll
+EXPORTS
+  "??0OrbitClient@orbitclient@mg@@QAE@XZ" = mock_orbit_called
+  "??1OrbitClient@orbitclient@mg@@QAE@XZ" = mock_orbit_called
+  "?Update@OrbitClient@orbitclient@mg@@QAEXXZ" = mock_orbit_called
+  "?GetRequestUniqueId@OrbitClient@orbitclient@mg@@QAEIXZ" = mock_orbit_called
+  "?GetInstallationErrorNum@OrbitClient@orbitclient@mg@@QAEIXZ" = mock_orbit_called
+  "?GetInstallationErrorString@OrbitClient@orbitclient@mg@@QAEPAGPBD@Z" = mock_orbit_called
+  "?StartLauncher@OrbitClient@orbitclient@mg@@QAE_NIIPBD0@Z" = mock_orbit_called
+  "?StartProcess@OrbitClient@orbitclient@mg@@QAEXPAG00@Z" = mock_orbit_called
+  "?GetLocText@OrbitClient@orbitclient@mg@@QAEPBGPBGPBD@Z" = mock_orbit_called
+  "?GetLoginDetails@OrbitClient@orbitclient@mg@@QAEXIPAVIGetLoginDetailsListener@23@@Z" = mock_orbit_called
+  "?GetSavegameList@OrbitClient@orbitclient@mg@@QAEXIPAVIGetSavegameListListener@23@I@Z" = mock_orbit_called
+  "?GetSavegameReader@OrbitClient@orbitclient@mg@@QAEXIPAVIGetSavegameReaderListener@23@II@Z" = mock_orbit_called
+  "?GetSavegameWriter@OrbitClient@orbitclient@mg@@QAEXIPAVIGetSavegameWriterListener@23@II_N@Z" = mock_orbit_called
+  "?RemoveSavegame@OrbitClient@orbitclient@mg@@QAEXIPAVIRemoveSavegameListener@23@II@Z" = mock_orbit_called
+  "?GetName@SavegameInfo@orbitclient@mg@@QAEPBGXZ" = mock_orbit_called
+  "?GetSize@SavegameInfo@orbitclient@mg@@QAEIXZ" = mock_orbit_called
+  "?GetSavegameId@SavegameInfo@orbitclient@mg@@QAEIXZ" = mock_orbit_called
+  "?Read@SavegameReader@orbitclient@mg@@QAEXIPAVISavegameReadListener@23@IPAXI@Z" = mock_orbit_called
+  "?Close@SavegameReader@orbitclient@mg@@QAEXXZ" = mock_orbit_called
+  "?SetName@SavegameWriter@orbitclient@mg@@QAE_NPAG@Z" = mock_orbit_called
+  "?Write@SavegameWriter@orbitclient@mg@@QAEXIPAVISavegameWriteListener@23@PAXI@Z" = mock_orbit_called
+  "?Close@SavegameWriter@orbitclient@mg@@QAEX_N@Z" = mock_orbit_called

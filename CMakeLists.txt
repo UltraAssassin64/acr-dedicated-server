@@ -16,6 +16,8 @@ add_library(acr_core STATIC
   src/crypto/md5.cpp
   src/crypto/rc4.cpp
   src/crypto/kerberos.cpp
+  src/crypto/sha256.cpp
+  src/dist/client_manifest.cpp
   src/net/socket.cpp
   src/prudp/packet.cpp
   src/prudp/connection.cpp
