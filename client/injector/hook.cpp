@@ -21,7 +21,8 @@ struct Hook {
   HookCallback cb[4] = {};
   void* ctx[4] = {};
 };
-Hook g_hooks[32];
+const int kMaxHooks = 64;
+Hook g_hooks[kMaxHooks];
 int g_nhooks = 0;
 CRITICAL_SECTION g_lock;
 bool g_lock_ready = false;
@@ -120,7 +121,7 @@ bool hook_add(const HookSite& site, HookCallback cb, void* ctx) {
   int index = -1;
   for (int i = 0; i < g_nhooks; ++i)
     if (g_hooks[i].addr == site.addr) index = i;
-  if (index < 0 && g_nhooks < 32 && patch(site, g_nhooks)) {
+  if (index < 0 && g_nhooks < kMaxHooks && patch(site, g_nhooks)) {
     index = g_nhooks++;
     g_hooks[index].addr = site.addr;
   }

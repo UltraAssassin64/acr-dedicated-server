@@ -34,6 +34,7 @@ struct InjectorConfig {
   std::wstring bot_test_name = L"EzioAuditore";
   int bot_test_skin = -2;                                           // -2 = skip, -1 = host's + 1, else that id
   // [Debug]
+  int probe_level = 0;                                             // 2 = also the match loop (probe.cpp)
   bool probe = false;                                               // research logging hooks (probe.cpp)
   // [Log]
   bool log = true;

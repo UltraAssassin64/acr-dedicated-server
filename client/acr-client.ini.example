@@ -62,6 +62,7 @@ TestFollow=1
 [Debug]
 ; Research logging for bot development. Logs when the game creates players, characters and NPCs,
 ; and team/character picks, to acr-client.log. Leave off for normal play.
+; Probe=2 also logs the match loop: spawning, kills, scores, contracts and NPC hunters.
 Probe=0
 
 [Log]
