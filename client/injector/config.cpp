@@ -48,6 +48,8 @@ bool InjectorConfig::load(const std::wstring& path) {
   bot_test_skin = _wtoi(ini_get(path, L"Bots", L"TestCharacter", L"-2").c_str());
   probe_level = _wtoi(ini_get(path, L"Debug", L"Probe", L"0").c_str());
   probe = probe_level > 0;
+  console = _wtoi(ini_get(path, L"Debug", L"Console", L"0").c_str()) != 0;
+  console_port = (unsigned)_wtoi(ini_get(path, L"Debug", L"ConsolePort", L"27999").c_str());
   log = ini_get_bool(path, L"Log", L"Enabled", log);
   log_file = ini_get(path, L"Log", L"File", log_file.c_str());
   return true;

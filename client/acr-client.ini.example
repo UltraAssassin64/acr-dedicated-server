@@ -64,6 +64,10 @@ TestFollow=1
 ; and team/character picks, to acr-client.log. Leave off for normal play.
 ; Probe=2 also logs the match loop: spawning, kills, scores, contracts and NPC hunters.
 Probe=0
+; Research console on 127.0.0.1 (read/write game memory, call game functions, add logging
+; hooks). Offline or our own server only. tools/acr-console.ps1 connects to it.
+Console=0
+ConsolePort=27999
 
 [Log]
 Enabled=true

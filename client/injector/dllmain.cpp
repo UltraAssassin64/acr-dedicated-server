@@ -10,6 +10,7 @@
 #include "bot_test.h"
 #include "crash_log.h"
 #include "probe.h"
+#include "console.h"
 #include "../common/text.h"
 #include "config.h"
 #include "net_redirect.h"
@@ -58,9 +59,10 @@ void init(HMODULE self) {
   offline_begin();
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
-  if (g_cfg.bot_test || g_cfg.probe) crash_log_install();
+  if (g_cfg.bot_test || g_cfg.probe || g_cfg.console) crash_log_install();
   if (g_cfg.bot_test) bot_test_install();
   if (g_cfg.probe) probe_install();
+  if (g_cfg.console) console_install();
   CLOG_I("initialization complete");
 }
 }  // namespace

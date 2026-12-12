@@ -76,10 +76,10 @@ jobs:
           path: mingw
       - name: Mock game with the MinGW injector
         shell: pwsh
-        run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector mingw/build-client/dinput8.dll
+        run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector mingw/build-client/dinput8.dll -Console
       - name: Mock game with the MSVC injector
         shell: pwsh
-        run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector build-client/Release/dinput8.dll
+        run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector build-client/Release/dinput8.dll -Console
       - name: Offline mode with the MinGW injector
         shell: pwsh
         run: client/tests/run_mock_game.ps1 -MockDir mingw/build-client/mockgame -Injector mingw/build-client/dinput8.dll -Offline

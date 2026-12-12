@@ -36,6 +36,8 @@ struct InjectorConfig {
   // [Debug]
   int probe_level = 0;                                             // 2 = also the match loop (probe.cpp)
   bool probe = false;                                               // research logging hooks (probe.cpp)
+  bool console = false;                                             // research console (console.cpp)
+  unsigned console_port = 27999;                                    // on 127.0.0.1 only
   // [Log]
   bool log = true;
   std::wstring log_file = L"acr-client.log";

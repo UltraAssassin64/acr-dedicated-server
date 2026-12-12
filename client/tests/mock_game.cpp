@@ -157,6 +157,36 @@ int main() {
     std::printf("online config reply: %zu bytes\n", reply.size());
   }
 
+  // Research console ([Debug] Console=1): basic commands answer and bad addresses don't crash.
+  char con[8] = "";
+  GetEnvironmentVariableA("ACR_MOCK_CONSOLE", con, sizeof con);
+  if (con[0] == '1') {
+    std::string reply;
+    for (int attempt = 0; attempt < 50 && reply.empty(); ++attempt) {
+      SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      sockaddr_in a = {};
+      a.sin_family = AF_INET;
+      a.sin_port = htons(27999);
+      a.sin_addr.s_addr = inet_addr("127.0.0.1");
+      if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) {
+        const char cmds[] = "base\nd 0 1\nalloc 10\nwd $ 1234abcd\nd $ 1\nd [[$]] 1\nscan 1234abcd 4\nquit\n";
+        send(s, cmds, (int)sizeof cmds - 1, 0);
+        char buf[4096];
+        int n;
+        while ((n = recv(s, buf, sizeof buf, 0)) > 0) reply.append(buf, (size_t)n);
+      } else {
+        Sleep(100);
+      }
+      closesocket(s);
+    }
+    std::printf("console reply:\n%s\n", reply.c_str());
+    CHECK(reply.find("base=") != std::string::npos);
+    CHECK(reply.find("not readable") != std::string::npos);
+    CHECK(reply.find("+000 1234abcd") != std::string::npos);
+    CHECK(reply.find("error: bad address") != std::string::npos || reply.find("fault") != std::string::npos);
+    CHECK(reply.find(" found") != std::string::npos && reply.find("\n0 found") == std::string::npos);
+  }
+
   // DirectInput still reaches the system dinput8.dll.
   void* di = nullptr;
   static const GUID IID_IDirectInput8W = {0xbf798031, 0x483a, 0x4da2, {0xaa, 0x99, 0x5d, 0x64, 0xed, 0x36, 0x97, 0x00}};
