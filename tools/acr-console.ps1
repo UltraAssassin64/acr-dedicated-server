@@ -1,6 +1,7 @@
 # Talks to the injector's research console ([Debug] Console=1 in acr-client.ini).
 #   powershell -File acr-console.ps1                 interactive
 #   powershell -File acr-console.ps1 "base" "d @26b52a8"   run commands and exit
+[CmdletBinding(PositionalBinding = $false)]
 param([int]$Port = 27999, [Parameter(ValueFromRemainingArguments = $true)][string[]]$Commands)
 $client = New-Object System.Net.Sockets.TcpClient('127.0.0.1', $Port)
 $stream = $client.GetStream()

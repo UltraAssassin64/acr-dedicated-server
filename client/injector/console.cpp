@@ -15,6 +15,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -226,6 +227,7 @@ struct DynHook {
   char name[32];
   HookSite site;
   std::atomic<uint32_t> count{0};
+  std::atomic<bool> on{true};
   int nargs = 4;
 };
 const int kMaxDyn = 24;
@@ -233,7 +235,7 @@ DynHook g_dyn[kMaxDyn];
 int g_ndyn = 0;
 
 struct Rec {
-  uint32_t seq, hook, ret, ecx, edx, args[6], tid;
+  uint32_t seq, hook, ret, ecx, edx, args[6], tid, callers[3];
 };
 const int kRing = 512;
 Rec g_ring[kRing];
@@ -242,6 +244,7 @@ std::atomic<uint32_t> g_seq{0};
 void on_dyn(void* ctx, const uint32_t* regs) {
   DynHook* h = static_cast<DynHook*>(ctx);
   h->count.fetch_add(1);
+  if (!h->on.load(std::memory_order_relaxed)) return;
   uint32_t s = g_seq.fetch_add(1);
   Rec& r = g_ring[s % kRing];
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
@@ -251,6 +254,12 @@ void on_dyn(void* ctx, const uint32_t* regs) {
   r.edx = regs[6];
   for (int i = 0; i < 6; ++i) r.args[i] = sp[1 + i];
   r.tid = GetCurrentThreadId();
+  // the next few likely return addresses further up the stack (callers of the caller)
+  int found = 0;
+  uint32_t avail = readable_bytes(sp) / 4;
+  for (uint32_t i = 1; i < avail && i < 96 && found < 3; ++i)
+    if (looks_like_return(sp[i])) r.callers[found++] = sp[i];
+  for (; found < 3; ++found) r.callers[found] = 0;
   r.seq = s + 1;
 }
 
@@ -443,21 +452,42 @@ void cmd_hook(const std::vector<std::string>& a, Out& o) {
 }
 
 void cmd_hooks(Out& o) {
-  for (int i = 0; i < g_ndyn; ++i) o.f("%d @%x %s count=%u\n", i, g_dyn[i].site.addr, g_dyn[i].name, g_dyn[i].count.load());
+  for (int i = 0; i < g_ndyn; ++i)
+    o.f("%d @%x %s count=%u%s\n", i, g_dyn[i].site.addr, g_dyn[i].name, g_dyn[i].count.load(), g_dyn[i].on ? "" : " (off)");
 }
 
+// hon/hoff <index|name|all>: start or stop logging a hook (calls are still counted)
+void cmd_hset(const std::vector<std::string>& a, Out& o, bool on) {
+  if (a.size() < 2) { o.f("usage: %s <index|name|all>\n", on ? "hon" : "hoff"); return; }
+  int n = 0;
+  for (int i = 0; i < g_ndyn; ++i)
+    if (a[1] == "all" || a[1] == g_dyn[i].name || (isdigit((unsigned char)a[1][0]) && atoi(a[1].c_str()) == i)) {
+      g_dyn[i].on = on;
+      ++n;
+    }
+  o.f("%d hook(s) %s\n", n, on ? "on" : "off");
+}
+
+// hlog [n] [name]: last n records (of that hook only, if named)
 void cmd_hlog(const std::vector<std::string>& a, Out& o) {
   uint32_t n = 20;
   if (a.size() > 1 && !eval(a[1], n, o)) return;
+  const char* only = a.size() > 2 ? a[2].c_str() : nullptr;
   uint32_t end = g_seq.load();
   if (n > kRing) n = kRing;
-  uint32_t start = end > n ? end - n : 0;
-  for (uint32_t s = start; s < end; ++s) {
-    const Rec& r = g_ring[s % kRing];
-    if (r.seq != s + 1) continue;
-    o.f("#%u %s ret=%x ecx=%08x edx=%08x args=%08x %08x %08x %08x %08x %08x tid=%u\n", r.seq,
-        g_dyn[r.hook].name, game_unrelocate(r.ret), r.ecx, r.edx, r.args[0], r.args[1], r.args[2],
-        r.args[3], r.args[4], r.args[5], r.tid);
+  std::vector<uint32_t> pick;
+  for (uint32_t s = end; s > 0 && end - s < kRing && pick.size() < n; --s) {
+    const Rec& r = g_ring[(s - 1) % kRing];
+    if (r.seq != s) continue;
+    if (only && strcmp(g_dyn[r.hook].name, only) != 0) continue;
+    pick.push_back(s - 1);
+  }
+  for (size_t k = pick.size(); k-- > 0;) {
+    const Rec& r = g_ring[pick[k] % kRing];
+    o.f("#%u %s ret=%x <%x <%x <%x ecx=%08x edx=%08x args=%08x %08x %08x %08x %08x %08x tid=%u\n", r.seq,
+        g_dyn[r.hook].name, game_unrelocate(r.ret), game_unrelocate(r.callers[0]), game_unrelocate(r.callers[1]),
+        game_unrelocate(r.callers[2]), r.ecx, r.edx, r.args[0], r.args[1], r.args[2], r.args[3], r.args[4],
+        r.args[5], r.tid);
   }
 }
 
@@ -472,7 +502,7 @@ const char kHelp[] =
     "call [now] cdecl|std|this <fn> [ecx] args...   runs on the game thread during a match ('now' = console thread); f:1.5 = float arg\n"
     "alloc [n]                 zeroed scratch memory\n"
     "scan <dword> [max]        find a value (e.g. a vtable) in heap memory\n"
-    "hook <fn> <steal> [name]  log every call (args, ecx, caller)   hooks   hlog [n]\n"
+    "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
@@ -496,6 +526,8 @@ std::string run(const std::string& line) {
   else if (c == "hook") cmd_hook(a, o);
   else if (c == "hooks") cmd_hooks(o);
   else if (c == "hlog") cmd_hlog(a, o);
+  else if (c == "hon") cmd_hset(a, o, true);
+  else if (c == "hoff") cmd_hset(a, o, false);
   else if (c == "frames") o.f("%u\n", g_frames.load());
   else o.f("error: unknown command '%s' (try help)\n", c.c_str());
   return o.s;
