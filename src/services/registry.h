@@ -77,6 +77,7 @@ void register_auth(Dispatcher& d);
 void register_secure(Dispatcher& d);
 void register_game_services(Dispatcher& d);
 void register_game_session(Dispatcher& d);
+void register_bots_service(Dispatcher& d);
 
 // PRUDP glue for the two Rendez-Vous servers.
 class RmcHandler : public prudp::Handler {

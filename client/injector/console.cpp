@@ -1,0 +1,604 @@
+// Research console: a line-based TCP command interface on 127.0.0.1 for poking the running game
+// (read/write memory, call game functions, add logging hooks, find live objects). Off by default;
+// enabled with [Debug] Console=1. Only for offline play or our own server: it changes game memory.
+//
+// Addresses: hex number = running address; @hex = address at the exe's preferred base 0x400000
+// (relocated for ASLR); $ = last call result; [expr] = dword at expr; a+b / a-b. Example:
+//   d [[@26b52a8]+938] 8
+#include "console.h"
+
+#include <winsock2.h>
+#include <windows.h>
+
+#include <atomic>
+#include <csetjmp>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cctype>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "../common/log.h"
+#include "config.h"
+#include "game_sites.h"
+#include "hook.h"
+
+namespace acrc {
+namespace {
+
+// ---- guarded execution: a fault inside a console command returns an error instead of crashing ----
+thread_local jmp_buf* t_guard = nullptr;
+thread_local uint32_t t_fault_eip = 0, t_fault_addr = 0;
+
+LONG CALLBACK guard_handler(EXCEPTION_POINTERS* ep) {
+  if (!t_guard) return EXCEPTION_CONTINUE_SEARCH;
+  DWORD code = ep->ExceptionRecord->ExceptionCode;
+  if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+      code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_PRIV_INSTRUCTION)
+    return EXCEPTION_CONTINUE_SEARCH;
+  t_fault_eip = static_cast<uint32_t>(ep->ContextRecord->Eip);
+  t_fault_addr = ep->ExceptionRecord->NumberParameters > 1
+                     ? static_cast<uint32_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0;
+  jmp_buf* g = t_guard;
+  t_guard = nullptr;
+  longjmp(*g, 1);
+}
+
+// ---- output buffer for one command ----
+struct Out {
+  std::string s;
+  void f(const char* fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    s += buf;
+  }
+};
+
+uint32_t g_last = 0;
+
+bool readable(uint32_t a, uint32_t n) { return readable_bytes(reinterpret_cast<const void*>(a)) >= n; }
+
+// Annotates a dword: game code -> @preferred, readable pointer -> "ptr".
+std::string note(uint32_t v) {
+  char b[48] = "";
+  if (game_code_address(v)) snprintf(b, sizeof b, " @%x", game_unrelocate(v));
+  else if (v >= game_delta() + 0x2ab7000 && v < game_delta() + 0x2f00000) snprintf(b, sizeof b, " @%x(data)", v - game_delta());
+  return b;
+}
+
+// ---- expression parser ----
+struct Parser {
+  const char* p;
+  bool ok = true;
+  void ws() { while (*p == ' ' || *p == '\t') ++p; }
+  uint32_t hexnum() {
+    char* e;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    unsigned long v = strtoul(p, &e, 16);
+    if (e == p) ok = false;
+    p = e;
+    return static_cast<uint32_t>(v);
+  }
+  uint32_t term() {
+    ws();
+    if (*p == '@') { ++p; return hexnum() + game_delta(); }
+    if (*p == '$') { ++p; return g_last; }
+    if (*p == '[') {
+      ++p;
+      uint32_t a = expr();
+      ws();
+      if (*p == ']') ++p; else ok = false;
+      if (!readable(a, 4)) { ok = false; return 0; }
+      return *reinterpret_cast<const uint32_t*>(a);
+    }
+    if (*p == '-') { ++p; return 0u - term(); }
+    return hexnum();
+  }
+  uint32_t expr() {
+    uint32_t v = term();
+    for (;;) {
+      ws();
+      if (*p == '+') { ++p; v += term(); }
+      else if (*p == '-') { ++p; v -= term(); }
+      else return v;
+    }
+  }
+};
+
+std::vector<std::string> split(const std::string& line) {
+  std::vector<std::string> out;
+  std::string cur;
+  int depth = 0;
+  for (char c : line) {
+    if (c == '[') ++depth;
+    if (c == ']') --depth;
+    if ((c == ' ' || c == '\t') && depth == 0) {
+      if (!cur.empty()) out.push_back(cur), cur.clear();
+    } else cur += c;
+  }
+  if (!cur.empty()) out.push_back(cur);
+  return out;
+}
+
+bool eval(const std::string& s, uint32_t& v, Out& o) {
+  Parser ps{s.c_str()};
+  v = ps.expr();
+  ps.ws();
+  if (!ps.ok || *ps.p) { o.f("error: bad address or value '%s'\n", s.c_str()); return false; }
+  return true;
+}
+
+// ---- calls ----
+struct CallReq {
+  int conv = 0;  // 0 cdecl, 1 stdcall, 2 thiscall
+  uint32_t fn = 0, ecx = 0;
+  uint32_t args[12] = {};
+  int nargs = 0;
+  uint32_t result = 0;
+  bool faulted = false;
+  uint32_t fault_eip = 0, fault_addr = 0;
+};
+
+uint32_t do_call_raw(const CallReq& r) {
+  typedef uint32_t(__cdecl * C12)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                  uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+  const uint32_t* a = r.args;
+  if (r.conv == 0) {
+    // cdecl: extra zero args are harmless, the caller cleans the stack
+    return reinterpret_cast<C12>(r.fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+  }
+  // stdcall/thiscall: the callee pops exactly nargs, so build the call by hand
+  uint32_t res = 0, fn = r.fn, self = r.ecx, n = static_cast<uint32_t>(r.nargs);
+  const uint32_t* args = a;
+#if defined(_MSC_VER)
+  __asm {
+    mov esi, args
+    mov edi, n
+    mov ebx, esp
+  push_loop:
+    test edi, edi
+    jz do_it
+    dec edi
+    push dword ptr [esi + edi * 4]
+    jmp push_loop
+  do_it:
+    mov ecx, self
+    call fn
+    mov esp, ebx
+    mov res, eax
+  }
+#else
+  __asm__ __volatile__(
+      "mov %%esp, %%ebx\n\t"
+      "1:\n\t"
+      "test %%edi, %%edi\n\t"
+      "jz 2f\n\t"
+      "dec %%edi\n\t"
+      "pushl (%%esi,%%edi,4)\n\t"
+      "jmp 1b\n\t"
+      "2:\n\t"
+      "call *%%edx\n\t"
+      "mov %%ebx, %%esp\n\t"
+      : "=a"(res), "+S"(args), "+D"(n), "+c"(self), "+d"(fn)
+      :
+      : "ebx", "memory", "cc");
+#endif
+  return res;
+}
+
+void do_call(CallReq& r) {
+  jmp_buf jb;
+  if (setjmp(jb) == 0) {
+    t_guard = &jb;
+    r.result = do_call_raw(r);
+    t_guard = nullptr;
+  } else {
+    r.faulted = true;
+    r.fault_eip = t_fault_eip;
+    r.fault_addr = t_fault_addr;
+  }
+}
+
+// game-thread queue (served from the GameMode.Update hook, i.e. while a match runs)
+CRITICAL_SECTION g_qlock;
+CallReq* g_pending = nullptr;
+HANDLE g_done = nullptr;
+std::atomic<uint32_t> g_frames{0};
+
+void on_frame(void*, const uint32_t*) {
+  g_frames.fetch_add(1);
+  EnterCriticalSection(&g_qlock);
+  CallReq* r = g_pending;
+  g_pending = nullptr;
+  LeaveCriticalSection(&g_qlock);
+  if (r) {
+    do_call(*r);
+    SetEvent(g_done);
+  }
+}
+
+// ---- dynamic logging hooks ----
+struct DynHook {
+  char name[32];
+  HookSite site;
+  std::atomic<uint32_t> count{0};
+  std::atomic<bool> on{true};
+  int nargs = 4;
+};
+const int kMaxDyn = 24;
+DynHook g_dyn[kMaxDyn];
+int g_ndyn = 0;
+
+struct Rec {
+  uint32_t seq, hook, ret, ecx, edx, args[6], tid, callers[3];
+};
+const int kRing = 512;
+Rec g_ring[kRing];
+std::atomic<uint32_t> g_seq{0};
+
+void on_dyn(void* ctx, const uint32_t* regs) {
+  DynHook* h = static_cast<DynHook*>(ctx);
+  h->count.fetch_add(1);
+  if (!h->on.load(std::memory_order_relaxed)) return;
+  uint32_t s = g_seq.fetch_add(1);
+  Rec& r = g_ring[s % kRing];
+  const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
+  r.hook = static_cast<uint32_t>(h - g_dyn);
+  r.ret = sp[0];
+  r.ecx = regs[7];
+  r.edx = regs[6];
+  for (int i = 0; i < 6; ++i) r.args[i] = sp[1 + i];
+  r.tid = GetCurrentThreadId();
+  // the next few likely return addresses further up the stack (callers of the caller)
+  int found = 0;
+  uint32_t avail = readable_bytes(sp) / 4;
+  for (uint32_t i = 1; i < avail && i < 96 && found < 3; ++i)
+    if (looks_like_return(sp[i])) r.callers[found++] = sp[i];
+  for (; found < 3; ++found) r.callers[found] = 0;
+  r.seq = s + 1;
+}
+
+// ---- commands ----
+void cmd_dump(const std::vector<std::string>& a, Out& o, bool dwords) {
+  uint32_t addr, n = dwords ? 16 : 64;
+  if (a.size() < 2 || !eval(a[1], addr, o)) return;
+  if (a.size() > 2 && !eval(a[2], n, o)) return;
+  if (n > 4096) n = 4096;
+  uint32_t can = readable_bytes(reinterpret_cast<const void*>(addr));
+  if (dwords) {
+    if (can / 4 < n) n = can / 4;
+    if (!n) { o.f("error: %08x not readable\n", addr); return; }
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(addr);
+    for (uint32_t i = 0; i < n; ++i) o.f("+%03x %08x%s\n", i * 4, p[i], note(p[i]).c_str());
+  } else {
+    if (can < n) n = can;
+    if (!n) { o.f("error: %08x not readable\n", addr); return; }
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(addr);
+    for (uint32_t i = 0; i < n; i += 16) {
+      o.f("%08x ", addr + i);
+      for (uint32_t j = 0; j < 16; ++j) i + j < n ? o.f("%02x ", p[i + j]) : o.f("   ");
+      o.f(" ");
+      for (uint32_t j = 0; j < 16 && i + j < n; ++j) o.f("%c", p[i + j] >= 32 && p[i + j] < 127 ? p[i + j] : '.');
+      o.f("\n");
+    }
+  }
+}
+
+void cmd_write(const std::vector<std::string>& a, Out& o) {
+  uint32_t addr;
+  if (a.size() < 3 || !eval(a[1], addr, o)) { o.f("usage: w <addr> <hex bytes>\n"); return; }
+  std::vector<unsigned char> b;
+  for (size_t i = 2; i < a.size(); ++i)
+    for (size_t j = 0; j + 1 < a[i].size(); j += 2) b.push_back(static_cast<unsigned char>(strtoul(a[i].substr(j, 2).c_str(), nullptr, 16)));
+  if (!readable(addr, static_cast<uint32_t>(b.size()))) { o.f("error: not mapped\n"); return; }
+  DWORD old;
+  VirtualProtect(reinterpret_cast<void*>(addr), b.size(), PAGE_EXECUTE_READWRITE, &old);
+  memcpy(reinterpret_cast<void*>(addr), b.data(), b.size());
+  VirtualProtect(reinterpret_cast<void*>(addr), b.size(), old, &old);
+  FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(addr), b.size());
+  o.f("wrote %u bytes\n", static_cast<unsigned>(b.size()));
+}
+
+void cmd_wd(const std::vector<std::string>& a, Out& o) {
+  uint32_t addr, v;
+  if (a.size() < 3 || !eval(a[1], addr, o) || !eval(a[2], v, o)) { o.f("usage: wd <addr> <dword>\n"); return; }
+  if (!readable(addr, 4)) { o.f("error: not mapped\n"); return; }
+  DWORD old;
+  VirtualProtect(reinterpret_cast<void*>(addr), 4, PAGE_EXECUTE_READWRITE, &old);
+  *reinterpret_cast<uint32_t*>(addr) = v;
+  VirtualProtect(reinterpret_cast<void*>(addr), 4, old, &old);
+  o.f("ok\n");
+}
+
+void cmd_wf(const std::vector<std::string>& a, Out& o) {
+  uint32_t addr;
+  if (a.size() < 3 || !eval(a[1], addr, o)) { o.f("usage: wf <addr> <float>...\n"); return; }
+  for (size_t i = 2; i < a.size(); ++i, addr += 4) {
+    if (!readable(addr, 4)) { o.f("error: not mapped\n"); return; }
+    float f = strtof(a[i].c_str(), nullptr);
+    memcpy(reinterpret_cast<void*>(addr), &f, 4);
+  }
+  o.f("ok\n");
+}
+
+void cmd_floats(const std::vector<std::string>& a, Out& o) {
+  uint32_t addr, n = 4;
+  if (a.size() < 2 || !eval(a[1], addr, o)) return;
+  if (a.size() > 2 && !eval(a[2], n, o)) return;
+  if (n > 256) n = 256;
+  if (!readable(addr, n * 4)) { o.f("error: not readable\n"); return; }
+  const float* f = reinterpret_cast<const float*>(addr);
+  for (uint32_t i = 0; i < n; ++i) o.f("+%03x %g\n", i * 4, f[i]);
+}
+
+void cmd_call(const std::vector<std::string>& a, Out& o) {
+  // call [now] cdecl|std|this <fn> [ecx] args...
+  size_t i = 1;
+  bool now = false;
+  if (i < a.size() && a[i] == "now") now = true, ++i;
+  if (i + 1 >= a.size()) { o.f("usage: call [now] cdecl|std|this <fn> [ecx (this only)] args...\n"); return; }
+  CallReq r;
+  const std::string& c = a[i++];
+  r.conv = c == "cdecl" ? 0 : c == "std" ? 1 : c == "this" ? 2 : -1;
+  if (r.conv < 0) { o.f("error: convention must be cdecl, std or this\n"); return; }
+  if (!eval(a[i++], r.fn, o)) return;
+  if (r.conv == 2) {
+    if (i >= a.size()) { o.f("error: thiscall needs ecx\n"); return; }
+    if (!eval(a[i++], r.ecx, o)) return;
+  }
+  for (; i < a.size() && r.nargs < 12; ++i) {
+    uint32_t v;
+    if (a[i].size() > 2 && a[i][0] == 'f' && a[i][1] == ':') {
+      float f = strtof(a[i].c_str() + 2, nullptr);
+      memcpy(&v, &f, 4);
+    } else if (!eval(a[i], v, o)) return;
+    r.args[r.nargs++] = v;
+  }
+  if (!game_code_address(r.fn)) { o.f("error: %08x is not game code\n", r.fn); return; }
+  if (now) {
+    do_call(r);
+  } else {
+    uint32_t f0 = g_frames.load();
+    EnterCriticalSection(&g_qlock);
+    g_pending = &r;
+    ResetEvent(g_done);
+    LeaveCriticalSection(&g_qlock);
+    if (WaitForSingleObject(g_done, 3000) != WAIT_OBJECT_0) {
+      EnterCriticalSection(&g_qlock);
+      bool still = g_pending == &r;
+      if (still) g_pending = nullptr;
+      LeaveCriticalSection(&g_qlock);
+      if (still) {
+        o.f("error: no game frame ran in 3 s (frames %u); not in a match? use 'call now' to run on the console thread\n", f0);
+        return;
+      }
+      WaitForSingleObject(g_done, INFINITE);
+    }
+  }
+  if (r.faulted) {
+    o.f("fault at %08x%s touching %08x\n", r.fault_eip, note(r.fault_eip).c_str(), r.fault_addr);
+    return;
+  }
+  g_last = r.result;
+  o.f("eax=%08x%s\n", r.result, note(r.result).c_str());
+}
+
+void cmd_alloc(const std::vector<std::string>& a, Out& o) {
+  uint32_t n = 256;
+  if (a.size() > 1 && !eval(a[1], n, o)) return;
+  void* p = VirtualAlloc(nullptr, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  g_last = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p));
+  o.f("%08x\n", g_last);
+}
+
+void cmd_str(const std::vector<std::string>& a, Out& o) {
+  uint32_t addr;
+  if (a.size() < 2 || !eval(a[1], addr, o)) return;
+  uint32_t can = readable_bytes(reinterpret_cast<const void*>(addr));
+  std::string s;
+  const char* p = reinterpret_cast<const char*>(addr);
+  for (uint32_t i = 0; i < can && i < 512 && p[i]; ++i) s += p[i] >= 32 && p[i] < 127 ? p[i] : '.';
+  o.f("\"%s\"\n", s.c_str());
+}
+
+// Scans private read/write memory for dwords equal to value (e.g. a vtable: finds live objects).
+void cmd_scan(const std::vector<std::string>& a, Out& o) {
+  uint32_t v, max = 32;
+  if (a.size() < 2 || !eval(a[1], v, o)) { o.f("usage: scan <dword> [max]\n"); return; }
+  if (a.size() > 2 && !eval(a[2], max, o)) return;
+  uint32_t found = 0;
+  MEMORY_BASIC_INFORMATION mbi;
+  for (uintptr_t p = 0x10000; p < 0x7fff0000 && found < max;) {
+    if (!VirtualQuery(reinterpret_cast<void*>(p), &mbi, sizeof mbi)) break;
+    uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (mbi.State == MEM_COMMIT && (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_MAPPED) &&
+        (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mbi.Protect & PAGE_GUARD)) {
+      const uint32_t* w = static_cast<const uint32_t*>(mbi.BaseAddress);
+      size_t n = mbi.RegionSize / 4;
+      for (size_t i = 0; i < n && found < max; ++i)
+        if (w[i] == v && &w[i] != &v) {
+          o.f("%08x\n", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&w[i])));
+          ++found;
+        }
+    }
+    p = next;
+  }
+  o.f("%u found\n", found);
+}
+
+void cmd_hook(const std::vector<std::string>& a, Out& o) {
+  uint32_t addr, steal;
+  if (a.size() < 3 || !eval(a[1], addr, o) || !eval(a[2], steal, o)) { o.f("usage: hook <fn> <steal bytes 5..12> [name]\n"); return; }
+  if (steal < 5 || steal > 12) { o.f("error: steal must be 5..12 whole instructions without relative jumps/calls\n"); return; }
+  if (g_ndyn >= kMaxDyn) { o.f("error: too many hooks\n"); return; }
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(addr);
+  if (!game_code_address(addr) || !readable(addr, steal)) { o.f("error: not game code\n"); return; }
+  if (p[0] == 0xe8 || p[0] == 0xe9 || p[0] == 0xeb || (p[0] & 0xf0) == 0x70) { o.f("error: starts with a relative branch\n"); return; }
+  DynHook& h = g_dyn[g_ndyn];
+  snprintf(h.name, sizeof h.name, "%s", a.size() > 3 ? a[3].c_str() : "dyn");
+  h.site.name = h.name;
+  h.site.addr = addr - game_delta();
+  h.site.steal = steal;
+  memcpy(h.site.orig, p, steal);
+  h.site.reloc = -1;
+  if (!hook_add(h.site, &on_dyn, &h)) { o.f("error: hook failed\n"); return; }
+  o.f("hook %d on @%x (%s)\n", g_ndyn, h.site.addr, h.name);
+  ++g_ndyn;
+}
+
+void cmd_hooks(Out& o) {
+  for (int i = 0; i < g_ndyn; ++i)
+    o.f("%d @%x %s count=%u%s\n", i, g_dyn[i].site.addr, g_dyn[i].name, g_dyn[i].count.load(), g_dyn[i].on ? "" : " (off)");
+}
+
+// hon/hoff <index|name|all>: start or stop logging a hook (calls are still counted)
+void cmd_hset(const std::vector<std::string>& a, Out& o, bool on) {
+  if (a.size() < 2) { o.f("usage: %s <index|name|all>\n", on ? "hon" : "hoff"); return; }
+  int n = 0;
+  for (int i = 0; i < g_ndyn; ++i)
+    if (a[1] == "all" || a[1] == g_dyn[i].name || (isdigit((unsigned char)a[1][0]) && atoi(a[1].c_str()) == i)) {
+      g_dyn[i].on = on;
+      ++n;
+    }
+  o.f("%d hook(s) %s\n", n, on ? "on" : "off");
+}
+
+// hlog [n] [name]: last n records (of that hook only, if named)
+void cmd_hlog(const std::vector<std::string>& a, Out& o) {
+  uint32_t n = 20;
+  if (a.size() > 1 && !eval(a[1], n, o)) return;
+  const char* only = a.size() > 2 ? a[2].c_str() : nullptr;
+  uint32_t end = g_seq.load();
+  if (n > kRing) n = kRing;
+  std::vector<uint32_t> pick;
+  for (uint32_t s = end; s > 0 && end - s < kRing && pick.size() < n; --s) {
+    const Rec& r = g_ring[(s - 1) % kRing];
+    if (r.seq != s) continue;
+    if (only && strcmp(g_dyn[r.hook].name, only) != 0) continue;
+    pick.push_back(s - 1);
+  }
+  for (size_t k = pick.size(); k-- > 0;) {
+    const Rec& r = g_ring[pick[k] % kRing];
+    o.f("#%u %s ret=%x <%x <%x <%x ecx=%08x edx=%08x args=%08x %08x %08x %08x %08x %08x tid=%u\n", r.seq,
+        g_dyn[r.hook].name, game_unrelocate(r.ret), game_unrelocate(r.callers[0]), game_unrelocate(r.callers[1]),
+        game_unrelocate(r.callers[2]), r.ecx, r.edx, r.args[0], r.args[1], r.args[2], r.args[3], r.args[4],
+        r.args[5], r.tid);
+  }
+}
+
+const char kHelp[] =
+    "addresses: hex (running), @hex (exe preferred base), $ (last result), [x] (dword at x), a+b, a-b\n"
+    "base                      module base and ASLR delta\n"
+    "r <a> [n]                 hex dump (default 64 bytes)\n"
+    "d <a> [n]                 dwords with code/data notes (default 16)\n"
+    "f <a> [n]                 floats\n"
+    "s <a>                     C string\n"
+    "w <a> <hex bytes>         write bytes      wd <a> <dword>      wf <a> <float>...\n"
+    "call [now] cdecl|std|this <fn> [ecx] args...   runs on the game thread during a match ('now' = console thread); f:1.5 = float arg\n"
+    "alloc [n]                 zeroed scratch memory\n"
+    "scan <dword> [max]        find a value (e.g. a vtable) in heap memory\n"
+    "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
+    "frames                    game frames seen (GameMode.Update)\n"
+    "quit\n";
+
+std::string run(const std::string& line) {
+  Out o;
+  std::vector<std::string> a = split(line);
+  if (a.empty()) return "";
+  const std::string& c = a[0];
+  if (c == "help") o.s = kHelp;
+  else if (c == "base") o.f("base=%08x delta=%08x\n", game_delta() + 0x400000, game_delta());
+  else if (c == "r") cmd_dump(a, o, false);
+  else if (c == "d") cmd_dump(a, o, true);
+  else if (c == "f") cmd_floats(a, o);
+  else if (c == "s") cmd_str(a, o);
+  else if (c == "w") cmd_write(a, o);
+  else if (c == "wd") cmd_wd(a, o);
+  else if (c == "wf") cmd_wf(a, o);
+  else if (c == "call") cmd_call(a, o);
+  else if (c == "alloc") cmd_alloc(a, o);
+  else if (c == "scan") cmd_scan(a, o);
+  else if (c == "hook") cmd_hook(a, o);
+  else if (c == "hooks") cmd_hooks(o);
+  else if (c == "hlog") cmd_hlog(a, o);
+  else if (c == "hon") cmd_hset(a, o, true);
+  else if (c == "hoff") cmd_hset(a, o, false);
+  else if (c == "frames") o.f("%u\n", g_frames.load());
+  else o.f("error: unknown command '%s' (try help)\n", c.c_str());
+  return o.s;
+}
+
+// Runs a command with a fault guard (reads of bad pointers inside [x] etc).
+std::string run_guarded(const std::string& line) {
+  jmp_buf jb;
+  std::string out;
+  if (setjmp(jb) == 0) {
+    t_guard = &jb;
+    out = run(line);
+    t_guard = nullptr;
+  } else {
+    char b[96];
+    snprintf(b, sizeof b, "fault at %08x touching %08x\n", t_fault_eip, t_fault_addr);
+    out = b;
+  }
+  return out;
+}
+
+DWORD WINAPI server_thread(void*) {
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in sa = {};
+  sa.sin_family = AF_INET;
+  sa.sin_port = htons(static_cast<u_short>(g_cfg.console_port));
+  sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+    CLOG_E("console: can't listen on 127.0.0.1:%u", g_cfg.console_port);
+    return 0;
+  }
+  CLOG_I("console: listening on 127.0.0.1:%u", g_cfg.console_port);
+  for (;;) {
+    SOCKET s = accept(ls, nullptr, nullptr);
+    if (s == INVALID_SOCKET) continue;
+    CLOG_I("console: client connected");
+    std::string buf;
+    char tmp[512];
+    bool open = true;
+    const char hello[] = "acr console - type help\n.\n";
+    send(s, hello, sizeof hello - 1, 0);
+    while (open) {
+      int n = recv(s, tmp, sizeof tmp, 0);
+      if (n <= 0) break;
+      buf.append(tmp, n);
+      size_t nl;
+      while ((nl = buf.find('\n')) != std::string::npos) {
+        std::string line = buf.substr(0, nl);
+        buf.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "quit") { open = false; break; }
+        CLOG_I("console> %s", line.c_str());
+        std::string out = run_guarded(line) + ".\n";
+        send(s, out.data(), static_cast<int>(out.size()), 0);
+      }
+    }
+    closesocket(s);
+    CLOG_I("console: client left");
+  }
+}
+
+}  // namespace
+
+void console_install() {
+  InitializeCriticalSection(&g_qlock);
+  g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  AddVectoredExceptionHandler(1, &guard_handler);
+  if (!hook_add(site::kGameModeUpdate, &on_frame, nullptr)) CLOG_W("console: no frame hook; only 'call now' works");
+  CreateThread(nullptr, 0, &server_thread, nullptr, 0, nullptr);
+}
+
+}  // namespace acrc

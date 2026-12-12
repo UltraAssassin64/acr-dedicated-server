@@ -33,6 +33,8 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("relay_slots", c.relay_slots);
   get("access_key", c.access_key);
   get("data_dir", c.data_dir);
+  get("bots_file", c.bots_file);
+  get("bots_fill_to", c.bots_fill_to);
   get("gamesettings_path", c.gamesettings_path);
   get("gamesettings_name", c.gamesettings_name);
   get("start_credits", c.start_credits);

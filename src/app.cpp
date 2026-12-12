@@ -66,6 +66,7 @@ bool App::start() {
   const Config& c = ctx.cfg;
   LOGI("acr-dedicated %s", ACR_VERSION);
   if (!ctx.store.open(c.data_dir, c.start_credits)) return false;
+  ctx.store.load_bots(c.bots_file.empty() ? c.data_dir + "/bots.txt" : c.bots_file);
   std::ifstream gs(c.gamesettings_path, std::ios::binary);
   if (gs) {
     ctx.gamesettings.assign(std::istreambuf_iterator<char>(gs), {});

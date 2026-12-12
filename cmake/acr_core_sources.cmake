@@ -14,11 +14,13 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/rmc/stream.cpp
   ${ACR_ROOT}/src/rmc/message.cpp
   ${ACR_ROOT}/src/store/store.cpp
+  ${ACR_ROOT}/src/store/bots.cpp
   ${ACR_ROOT}/src/services/registry.cpp
   ${ACR_ROOT}/src/services/auth.cpp
   ${ACR_ROOT}/src/services/secure.cpp
   ${ACR_ROOT}/src/services/game_services.cpp
   ${ACR_ROOT}/src/services/game_session.cpp
+  ${ACR_ROOT}/src/services/bots_service.cpp
   ${ACR_ROOT}/src/http/online_config.cpp
   ${ACR_ROOT}/src/nat/nat_check.cpp
   ${ACR_ROOT}/src/nat/relay.cpp

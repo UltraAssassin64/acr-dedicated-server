@@ -17,6 +17,10 @@ def main():
         f.write("public_ip = 127.0.0.1\nhttp_port = 18080\nauth_port = 31056\nsecure_port = 35658\n"
                 "nat_port1 = 31058\nnat_port2 = 31059\nrelay_port_base = 33000\nrelay_slots = 4\ndata_dir = %s/data\ngamesettings_path = %s/gs.cxb\n"
                 % (work, work))
+    # Bot roster: one bot with its own (default) look, one showing Alice's look.
+    os.makedirs(os.path.join(work, "data"), exist_ok=True)
+    with open(os.path.join(work, "data", "bots.txt"), "w") as f:
+        f.write("# test roster\nEzioAuditore min=40 max=60\nMajorNelson look=Alice skill=hard\n")
     srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     time.sleep(0.5)
     ok = False
@@ -102,6 +106,45 @@ def main():
         assert r.u32() == 1 and r.u32() == a.pid and r.str() == "Alice"
         assert r.u32() == 1 and r.u32() == 1 and r.u64() == 0 and r.u32() == 2
         assert r.u8() == 1 and r.u32() == 6250
+        # Bots: readable like players, never loginable, look board 9 can come from another account
+        try:
+            Player("127.0.0.1", "EzioAuditore", "x", 18080); raise AssertionError("bot login accepted")
+        except RmcError:
+            pass
+        def look(name):
+            r = R(b.call(108, 3, u32(1, 9, 5, 1, 2, 3, 4, 5) + u32(1) + s_str(name)))
+            assert r.u32() == 1
+            r.u32(); assert r.str() == name
+            assert r.u32() == 1 and r.u32() == 9 and r.u64() == 0 and r.u32() == 5
+            vals = []
+            for _ in range(5):
+                r.u8(); vals.append(r.u32()); r.o += 16; r.str(); r.u8(); r.u8()
+                for _ in range(2): r.u32(); r.o += 16; r.str(); r.u8()
+            return vals
+        assert look("EzioAuditore") == [0xd2d2fdbe, 0x5fa1f0aa, 0xff000000, 0xca719372, 0xff000000], look("EzioAuditore")
+        a.call(108, 2, u32(1, 9, 1) + stat(1, 0x11223344, 2))
+        assert look("MajorNelson")[0] == 0x11223344
+        # Community protocol 250: hello, bot list with per-player ratings, match report
+        r = R(a.call(250, 1, u32(1)))
+        assert r.u32() == 1 and r.u32() & 1
+        def bots_for(*players):
+            r = R(a.call(250, 2, u32(len(players)) + b"".join(s_str(p) for p in players)))
+            fill = r.u32(); out = {}
+            for _ in range(r.u32()):
+                r.u32(); name = r.str(); look_acc = r.str(); out[name] = (look_acc, r.u32(), r.str())
+            return fill, out
+        fill, bots = bots_for("Alice")
+        assert fill == 0 and bots["EzioAuditore"] == ("EzioAuditore", 50, "adaptive"), bots
+        assert bots["MajorNelson"] == ("Alice", 75, "hard"), bots
+        def report(bot_score, alice_score):
+            r = R(a.call(250, 3, u32(1) + s_str("EzioAuditore") + u32(bot_score) + u32(1) + s_str("Alice") + u32(alice_score)))
+            assert r.u32() == 1 and r.str() == "EzioAuditore" and r.str() == "Alice"
+            return r.u32()
+        ratings = [report(500, 3000) for _ in range(10)]   # Alice keeps winning: the bot gets harder
+        assert ratings[0] == 51 and ratings[-1] == 60, ratings   # capped by max=60
+        assert bots_for("Alice")[1]["EzioAuditore"][1] == 60
+        assert bots_for("Bob")[1]["EzioAuditore"][1] == 50       # per player
+        assert bots_for("Alice", "Bob")[1]["EzioAuditore"][1] == 55
         # Store purchase
         r = R(a.call(7003, 10, u32(1, 684, 5)))
         assert r.u8() == 1 and r.u32() == 52

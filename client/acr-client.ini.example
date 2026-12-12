@@ -46,6 +46,29 @@ GameSettings=acr-offline\gamesettings_c16233.cxb
 ; Packet-level log in acr-offline\server.log (for troubleshooting).
 Verbose=false
 
+[Bots]
+; Experiment: when this machine hosts a match, one standing bot joins the other team and picks a
+; character. Only use it offline or on your own server. TestTeam overrides the team pick.
+; TestCharacter: -2 = no character pick (default), -1 = the host's character + 1, or a character number.
+Test=0
+TestTeam=-1
+TestCharacter=-2
+; TestJoin: 1 = the bot arrives the way another player's character does (default), 0 = player list only.
+TestJoin=1
+TestName=EzioAuditore
+; TestFollow: 1 = the bot follows the host through team select, character select, ready and in game.
+TestFollow=1
+
+[Debug]
+; Research logging for bot development. Logs when the game creates players, characters and NPCs,
+; and team/character picks, to acr-client.log. Leave off for normal play.
+; Probe=2 also logs the match loop: spawning, kills, scores, contracts and NPC hunters.
+Probe=0
+; Research console on 127.0.0.1 (read/write game memory, call game functions, add logging
+; hooks). Offline or our own server only. tools/acr-console.ps1 connects to it.
+Console=0
+ConsolePort=27999
+
 [Log]
 Enabled=true
 File=acr-client.log

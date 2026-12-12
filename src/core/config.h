@@ -18,6 +18,8 @@ struct Config {
   uint16_t relay_slots = 32;             // 0 disables the relay
   std::string access_key = "rsp8iTUt";   // PRUDP checksum key (PC); Xbox 360 build uses its own
   std::string data_dir = "data";         // accounts, profiles, wallets
+  std::string bots_file;                 // bot roster; default <data_dir>/bots.txt
+  uint32_t bots_fill_to = 0;             // fill matches with bots up to this many players (0 = off)
   std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped
   std::string gamesettings_name = "gamesettings_c16233.cxb";
   uint32_t start_credits = 15;
