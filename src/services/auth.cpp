@@ -27,7 +27,11 @@ static std::vector<uint8_t> make_ticket(ServerContext& ctx, uint32_t pid) {
   inner.u32(id).u32(pid).u32(Store::kSecureServerPid);
   rmc::Writer plain;
   plain.bytes(t.session_key.data(), t.session_key.size()).u32(Store::kSecureServerPid).buffer(inner.data());
-  auto key = crypto::derive_user_key(pid == Store::kTrackingPid ? crypto::kTrackingPassword : crypto::kDummyPassword, pid);
+  const char* pw = pid == Store::kTrackingPid ? crypto::kTrackingPassword : crypto::kDummyPassword;
+  if (const Account* a = ctx.store.by_pid(pid); a && !a->name.empty() &&
+      a->name.find_first_not_of("-0123456789") == std::string::npos)
+    pw = "LSP PASSWORD";  // Xbox 360 client (JobLSPLogin) derives its key from this
+  auto key = crypto::derive_user_key(pw, pid);
   return crypto::kerberos_encrypt(key.data(), key.size(), plain.data());
 }
 
@@ -40,6 +44,19 @@ void register_auth(Dispatcher& d) {
   // 10.1 Login(username) - used by the client only for the built-in "Tracking" account.
   d.add(10, 1, [](Call& c) {
     std::string name = c.in.string();
+    // Xbox 360: the client logs in with its XUID as a signed decimal (JobLSPLogin, LSP off).
+    // Experimental: one account per XUID, no password (the console identity is the credential).
+    bool xuid = !name.empty() && name.size() <= 20 &&
+                name.find_first_not_of("-0123456789") == std::string::npos;
+    if (xuid) {
+      auto pid = c.ctx.store.login(name, "x360");
+      if (!pid) { c.error = rmc::kErrInvalidUsername; return; }
+      LOGI("auth: Xbox 360 login for XUID %s -> pid %u", name.c_str(), *pid);
+      c.conn->pid = *pid;
+      c.conn->username = name;
+      login_response(c, *pid);
+      return;
+    }
     if (name != "Tracking") {
       LOGW("auth: plain Login for '%s' refused (only Tracking uses it)", name.c_str());
       c.error = rmc::kErrInvalidUsername;
