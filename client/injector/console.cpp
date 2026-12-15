@@ -413,9 +413,12 @@ void cmd_scan(const std::vector<std::string>& a, Out& o) {
   if (a.size() > 2 && !eval(a[2], max, o)) return;
   uint32_t found = 0;
   MEMORY_BASIC_INFORMATION mbi;
-  for (uintptr_t p = 0x10000; p < 0x7fff0000 && found < max;) {
-    if (!VirtualQuery(reinterpret_cast<void*>(p), &mbi, sizeof mbi)) break;
-    uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+  // Whole 32-bit space: ACRMP.exe is large-address-aware, so on 64-bit Windows its heap also
+  // lives above 0x80000000 (e7xxxxxx..efxxxxxx pointers are real objects).
+  for (uint64_t p = 0x10000; p < 0xffff0000ull && found < max;) {
+    if (!VirtualQuery(reinterpret_cast<void*>(static_cast<uintptr_t>(p)), &mbi, sizeof mbi)) break;
+    uint64_t next = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)) + mbi.RegionSize;
+    if (next <= p) break;
     if (mbi.State == MEM_COMMIT && (mbi.Type == MEM_PRIVATE || mbi.Type == MEM_MAPPED) &&
         (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mbi.Protect & PAGE_GUARD)) {
       const uint32_t* w = static_cast<const uint32_t*>(mbi.BaseAddress);
