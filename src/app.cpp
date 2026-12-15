@@ -1,4 +1,7 @@
 #include "app.h"
+#include <cctype>
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include "core/log.h"
@@ -37,10 +40,31 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
 
 App::~App() = default;
 
+static void load_overrides(ServerContext& ctx) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path dir = fs::path(ctx.cfg.data_dir) / "override";
+  if (!fs::is_directory(dir, ec)) return;
+  for (auto& e : fs::directory_iterator(dir, ec)) {
+    unsigned proto = 0, method = 0;
+    std::string name = e.path().filename().string();
+    if (std::sscanf(name.c_str(), "%u.%u.hex", &proto, &method) != 2) continue;
+    std::ifstream f(e.path());
+    std::string text((std::istreambuf_iterator<char>(f)), {}), digits;
+    for (char ch : text)
+      if (std::isxdigit((unsigned char)ch)) digits += ch;
+    std::vector<uint8_t> bytes;
+    for (size_t i = 0; i + 1 < digits.size(); i += 2) bytes.push_back((uint8_t)std::stoul(digits.substr(i, 2), nullptr, 16));
+    ctx.overrides[{proto, method}] = bytes;
+    LOGW("override active: %u.%u replies with %zu bytes from %s", proto, method, bytes.size(), name.c_str());
+  }
+}
+
 bool App::start() {
   if (!net::net_init()) return false;
   auto& ctx = d_->ctx;
   const Config& c = ctx.cfg;
+  LOGI("acr-dedicated %s", ACR_VERSION);
   if (!ctx.store.open(c.data_dir, c.start_credits)) return false;
   std::ifstream gs(c.gamesettings_path, std::ios::binary);
   if (gs) {
@@ -49,6 +73,7 @@ bool App::start() {
   } else {
     LOGW("game settings file %s missing: matches will not load. See README (Game settings).", c.gamesettings_path.c_str());
   }
+  load_overrides(ctx);
   bool ok = d_->auth->start(c.bind_ip, c.auth_port) && d_->secure->start(c.bind_ip, c.secure_port) &&
             d_->nat->start();
   if (!ok) return false;

@@ -4,9 +4,20 @@
 
 namespace acr::prudp {
 
-static constexpr size_t kFragmentPlain = 1000;   // plain bytes per fragment before compression
-static constexpr int kResendMs = 1500;
-static constexpr int kMaxTries = 8;
+// The game drops any packet over about 1000 bytes without acknowledging it (real-game test 2:
+// only the fragments that didn't compress, ~1010 bytes on the wire, were never acked). The
+// original server's largest packet was 989 bytes, so cap the plain chunk at 960: even when
+// it doesn't compress the packet is 1 + 960 payload + 14 header = 975 bytes.
+static constexpr size_t kFragmentPlain = 960;
+static constexpr size_t kMaxPacket = 989;
+// The game only buffers a few packets ahead of the next one it expects; anything further
+// ahead is dropped without an ACK. The original server kept about 8-14 fragments in flight
+// (session2 capture, 24.4 transfer), so we send at most kWindow unacked packets per stream
+// and release more as ACKs come in. Sending the 210 KB settings file in one burst made the
+// client fall behind and our old 8-try limit dropped it (first real-game test, 2026-12-11).
+static constexpr size_t kWindow = 8;
+static constexpr int kResendMs = 500;
+static constexpr int kMaxTries = 40;  // ~20 s without an ACK for one packet
 static constexpr int kIdleTimeoutS = 60;
 
 bool Server::start(const std::string& ip, uint16_t port) {
@@ -52,6 +63,26 @@ void Server::drop(const std::pair<net::Endpoint, uint8_t>& key) {
   LOGI("[%s] connection %s closed", name_.c_str(), c->id().c_str());
 }
 
+static size_t in_flight(const Connection& c, bool reliable_stream) {
+  size_t n = 0;
+  for (auto& o : c.unacked) n += (o.reliable_stream == reliable_stream);
+  return n;
+}
+
+void Server::pump(Connection& c) {
+  // Streams are independent; release from the queue in order, per stream.
+  size_t flight[2] = {in_flight(c, false), in_flight(c, true)};
+  for (auto it = c.queued.begin(); it != c.queued.end();) {
+    size_t& f = flight[it->reliable_stream ? 1 : 0];
+    if (f >= kWindow) { ++it; continue; }
+    sock_.send(c.endpoint, it->bytes.data(), it->bytes.size());
+    it->last_sent = Clock::now();
+    c.unacked.push_back(std::move(*it));
+    it = c.queued.erase(it);
+    f++;
+  }
+}
+
 void Server::poll() {
   uint8_t buf[2048];
   net::Endpoint from;
@@ -66,7 +97,11 @@ void Server::poll() {
     auto& c = *kv.second;
     for (auto& o : c.unacked) {
       if (now - o.last_sent > std::chrono::milliseconds(kResendMs)) {
-        if (++o.tries > kMaxTries) { dead.push_back(kv.first); break; }
+        if (++o.tries > kMaxTries) {
+          LOGW("[%s] %s stopped acknowledging (seq %u); dropping", name_.c_str(), c.id().c_str(), o.seq);
+          dead.push_back(kv.first);
+          break;
+        }
         sock_.send(c.endpoint, o.bytes.data(), o.bytes.size());
         o.last_sent = now;
       }
@@ -106,14 +141,22 @@ void Server::handle(const net::Endpoint& from, const uint8_t* data, size_t len) 
   c->last_recv = Clock::now();
 
   if (p.flags & F_ACK) {
-    bool rel = (p.flags & F_RELIABLE) != 0;
+    if (p.type != DATA) return;
+    // The client acks both server streams with plain ACK packets (flags 1) and echoes the
+    // fragment byte: non-zero means a fragment of the reliable stream. A zero byte is either a
+    // single-packet message or the last fragment; prefer the single stream, then the oldest.
     auto& u = c->unacked;
-    u.erase(std::remove_if(u.begin(), u.end(), [&](const Outgoing& o) {
-              return o.seq == p.seq && (o.reliable_stream == rel || p.type == DATA);
-            }),
-            u.end());
-    // Note: the client acks both server streams with plain ACK packets; matching on seq alone
-    // can ack the wrong stream if both counters collide, which only delays a resend.
+    auto match = [&](bool want_rel) {
+      return std::find_if(u.begin(), u.end(), [&](const Outgoing& o) {
+        return o.seq == p.seq && o.fragment == p.fragment && o.reliable_stream == want_rel;
+      });
+    };
+    auto m = p.fragment != 0 ? match(true) : match(false);
+    if (m == u.end() && p.fragment == 0) m = match(true);
+    if (m != u.end()) {
+      u.erase(m);
+      pump(*c);
+    }
     return;
   }
 
@@ -201,12 +244,16 @@ void Server::send_message(const ConnectionPtr& cp, const std::vector<uint8_t>& p
     p.session = c.session;
     p.signature = c.client_sig;
     p.seq = fragmented ? c.out_seq_frag++ : c.out_seq_single++;
-    p.fragment = (uint8_t)((i + 1 == nfrag) ? 0 : (i + 1));
+    // Fragment ids count 1,2,3... within a message and 0 marks the last (as in the captures).
+    // Skip 0 when wrapping so a message over 255 fragments is not cut short.
+    p.fragment = (uint8_t)((i + 1 == nfrag) ? 0 : (i % 255) + 1);
     p.payload = encode_payload(chunk, chunk.size() > 128);
     auto bytes = p.encode(key_);
-    sock_.send(c.endpoint, bytes.data(), bytes.size());
-    c.unacked.push_back({p.seq, fragmented, std::move(bytes), Clock::now(), 0});
+    if (bytes.size() > kMaxPacket)
+      LOGW("[%s] packet of %zu bytes to %s may be dropped by the game", name_.c_str(), bytes.size(), c.id().c_str());
+    c.queued.push_back({p.seq, fragmented, p.fragment, std::move(bytes), Clock::now(), 0});
   }
+  pump(c);
 }
 
 }  // namespace acr::prudp

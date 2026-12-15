@@ -51,8 +51,14 @@ static std::vector<std::string> urls_of(ServerContext& ctx, uint32_t pid) {
 // type, id, host pid, list<host url>, list<(attr, value)>
 static void write_session(ServerContext& ctx, rmc::Writer& w, const GameSession& s) {
   w.u32(s.type).u32(s.id).u32(s.host).string_list(urls_of(ctx, s.host));
-  w.u32((uint32_t)s.attrs.size());
-  for (auto& a : s.attrs) w.u32(a.first).u32(a.second);
+  // The original appends two server-kept attributes after the host's own: 5 = number of
+  // participants, 6 = 0 (seen in every 42.6/42.7/42.24 reply in the captures).
+  uint32_t n = 0;
+  for (auto& a : s.attrs) if (a.first != 5 && a.first != 6) n++;
+  w.u32(n + 2);
+  for (auto& a : s.attrs) if (a.first != 5 && a.first != 6) w.u32(a.first).u32(a.second);
+  w.u32(5).u32((uint32_t)s.participants.size());
+  w.u32(6).u32(0);
 }
 
 static std::vector<std::pair<uint32_t, uint32_t>> read_attrs(rmc::Reader& r) {
@@ -247,7 +253,7 @@ void register_game_session(Dispatcher& d) {
     uint32_t type = c.in.u32(), id = c.in.u32();
     leave(c.ctx, type, id, c.conn->pid);
   });
-  // 42.24 GetSessionsOfParticipants(type, pids) -> list<session>. Polled; with an empty list the
+  // 42.24 GetSessionsOfParticipants(type, pids) -> list<(session, participants)>. Polled; with an empty list the
   // original returned the caller's own sessions.
   d.add(42, 24, [](Call& c) {
     uint32_t type = c.in.u32();
@@ -261,7 +267,13 @@ void register_game_session(Dispatcher& d) {
         if (s.host == p || s.participants.count(p)) { v.push_back(&s); break; }
     }
     c.out.u32((uint32_t)v.size());
-    for (auto* s : v) write_session(c.ctx, c.out, *s);
+    for (auto* s : v) {
+      // Unlike 42.6/42.7, each session here is followed by its participant list. Leaving it out
+      // made the real game freeze as soon as it polled while still in a session.
+      write_session(c.ctx, c.out, *s);
+      c.out.u32((uint32_t)s->participants.size());
+      for (auto p : s->participants) c.out.u32(p);
+    }
   });
 
   // 3.1 RequestProbeInitiation(list<target urls>): ask each target to probe the caller.

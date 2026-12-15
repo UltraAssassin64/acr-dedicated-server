@@ -20,7 +20,12 @@ void NatCheckServer::handle(net::UdpSocket& s, int which) {
     if (n <= 0) return;
     if (n != 16) continue;
     uint32_t type = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
-    if (!((type == 1 && which == 1) || (type == 4 && which == 2))) continue;
+    if (!((type == 1 && which == 1) || (type == 4 && which == 2))) {
+      // Types 2 and 3 ask for a reply from another address/port; the original server never
+      // answered them either. Log them so a stalled NAT test shows how far it got.
+      LOGD("[nat] type %u on port %u from %s (no reply, as the original)", type, which == 1 ? cfg_.nat_port1 : cfg_.nat_port2, from.str().c_str());
+      continue;
+    }
     uint8_t r[16] = {0};
     r[3] = (uint8_t)type;
     r[6] = (uint8_t)(from.port >> 8);
