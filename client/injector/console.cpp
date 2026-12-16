@@ -709,7 +709,11 @@ struct BotDrv {
   bool go = false, run = false;
   float cam = 0;          // world angle of stick +x (= camera forward yaw - 90 deg = C+90 yaw + 90 deg)
   bool cam_init = false;
-  uint32_t camst = 0;     // camera state (arg0 of camera update @1461ab0): +90 look dir xyz, +d4 yaw
+  uint32_t camst = 0;
+  uint32_t follow = 0;    // hunt: entity to chase (target = its position every tick)
+  uint32_t atk_off = 0x21;  // pad button pressed when close (default LMB)
+  float atk_range = 1.6f;
+  uint32_t atk_frame = 0;     // camera state (arg0 of camera update @1461ab0): +90 look dir xyz, +d4 yaw
   float px = 0, py = 0;   // position 0.25 s ago
   uint32_t pframe = 0;
   float last_stick = 0, speed = 0;
@@ -761,6 +765,28 @@ void bot_tick() {
     }
     g_bot.px = x; g_bot.py = y; g_bot.pframe = f;
   }
+  if (g_bot.follow) {
+    if (readable_bytes(reinterpret_cast<const void*>(g_bot.follow)) < 0x50) { g_bot.follow = 0; g_bot.go = false; bot_pad_write(0, 0, false); return; }
+    const float* tp = reinterpret_cast<const float*>(g_bot.follow + 0x40);
+    g_bot.tx = tp[0];
+    g_bot.ty = tp[1];
+    float hx = g_bot.tx - x, hy = g_bot.ty - y;
+    float hd = sqrtf(hx * hx + hy * hy);
+    uint8_t* btn = reinterpret_cast<uint8_t*>(g_bot.pad + g_bot.atk_off);
+    if (hd < g_bot.atk_range) {
+      // tap the button: 6 frames down, 6 up, while steering into the target
+      *btn = ((f - g_bot.atk_frame) % 12) < 6 ? 1 : 0;
+      float stick = wrap_pi(atan2f(hy, hx) - g_bot.cam);
+      bot_pad_write(0.5f * cosf(stick), 0.5f * sinf(stick), false);
+      return;
+    }
+    *btn = 0;
+    g_bot.atk_frame = f;
+    float stick = wrap_pi(atan2f(hy, hx) - g_bot.cam);
+    g_bot.last_stick = stick;
+    bot_pad_write(cosf(stick), sinf(stick), g_bot.run && hd > 4.0f);
+    return;
+  }
   float ddx = g_bot.tx - x, ddy = g_bot.ty - y;
   if (ddx * ddx + ddy * ddy < g_bot.radius * g_bot.radius) {
     bot_pad_write(0, 0, false);
@@ -779,6 +805,7 @@ void bot_tick() {
 // bot pad <task> <Q>        give the task its own pad (copy of the live pad Q, inputs zeroed)
 // bot ent <bot ent> <player ent>
 // bot cam <C>              camera state (arg0 of @1461ab0): read the real camera yaw from C+90
+// bot hunt <ent> [btn 20..3f] [range]  chase an entity, tap the button (default +21 LMB) when close
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
 // bot stop | bot            status
 void cmd_bot(const std::vector<std::string>& a, Out& o) {
@@ -811,7 +838,20 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     } else {
       o.f("camera state off (learning from motion)\n");
     }
+  } else if (a.size() >= 3 && a[1] == "hunt") {
+    uint32_t e;
+    if (!eval(a[2], e, o)) return;
+    if (!readable(e + 0x40, 12)) { o.f("error: target not readable\n"); return; }
+    g_bot.follow = e;
+    g_bot.run = true;
+    if (a.size() >= 4) { uint32_t b; if (eval(a[3], b, o) && b >= 0x20 && b < 0x40) g_bot.atk_off = b; }
+    if (a.size() >= 5) g_bot.atk_range = strtof(a[4].c_str(), nullptr);
+    g_bot.pframe = 0;
+    g_bot.atk_frame = g_frames.load();
+    g_bot.go = true;
+    o.f("hunt %08x (button +%x within %.1f m)\n", e, g_bot.atk_off, g_bot.atk_range);
   } else if (a.size() >= 4 && a[1] == "goto") {
+    g_bot.follow = 0;
     g_bot.tx = strtof(a[2].c_str(), nullptr);
     g_bot.ty = strtof(a[3].c_str(), nullptr);
     g_bot.run = a.size() > 4 && a[4] == "run";
@@ -820,6 +860,8 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     o.f("goto %.2f %.2f%s\n", g_bot.tx, g_bot.ty, g_bot.run ? " run" : "");
   } else if (a.size() >= 2 && a[1] == "stop") {
     g_bot.go = false;
+    g_bot.follow = 0;
+    if (g_bot.pad) *reinterpret_cast<uint8_t*>(g_bot.pad + g_bot.atk_off) = 0;
     bot_pad_write(0, 0, false);
     o.f("stopped\n");
   } else {
@@ -847,7 +889,7 @@ const char kHelp[] =
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
-    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot cam <C> | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
+    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
