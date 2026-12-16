@@ -48,7 +48,8 @@ static int g_fail = 0;
 struct Pending { bool busy = true; };
 struct LoginL : Pending { virtual void TC Done(unsigned, const char* a, const wchar_t* p, const char* k) { acct = a; pw = p; key = k; busy = false; } std::string acct, key; std::wstring pw; };
 struct ListL : Pending { virtual void TC Done(unsigned, void* l, unsigned n) { list = (char*)l; count = n; busy = false; } char* list = nullptr; unsigned count = 0; };
-struct ObjL : Pending { virtual void TC Done(unsigned, unsigned id, void* o) { save = id; obj = o; busy = false; } unsigned save = 0; void* obj = nullptr; };
+// Like ACRMP.exe: the reader/writer listener gets a status (0 = success) and the object.
+struct ObjL : Pending { virtual void TC Done(unsigned, unsigned st, void* o) { status = st; obj = o; busy = false; } unsigned status = 99; void* obj = nullptr; };
 struct NL : Pending { virtual void TC Done(unsigned, unsigned n) { bytes = n; busy = false; } unsigned bytes = 0; };
 struct BL : Pending { virtual void TC Done(unsigned, bool ok) { result = ok; busy = false; } bool result = false; };
 
@@ -78,7 +79,7 @@ int main() {
   }
   ObjL w;
   call<void>(i_writer, client, 2u, (void*)&w, 40u, 2u, true);
-  CHECK(!w.busy && w.save == 2 && w.obj);
+  CHECK(!w.busy && w.status == 0 && w.obj);
   wchar_t nm[] = L"AC2[-1]-tm_new";
   CHECK(call<bool>(i_setname, w.obj, nm));
   NL wr;
@@ -91,7 +92,7 @@ int main() {
   CHECK(list2.count == 2);
   ObjL rd;
   call<void>(i_reader, client, 5u, (void*)&rd, 40u, 2u);
-  CHECK(!rd.busy && rd.save == 2 && rd.obj);
+  CHECK(!rd.busy && rd.status == 0 && rd.obj);
   char buf[32] = {};
   NL rn;
   call<void>(i_read, rd.obj, 6u, (void*)&rn, 6u, (void*)buf, 32u);

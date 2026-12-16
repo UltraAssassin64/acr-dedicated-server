@@ -245,14 +245,19 @@ class OrbitClient {
     CLOG_I("GetSavegameReader(product %u, save %u)", product, id);
     // Readers and writers are tiny and the game opens a handful per session; they are kept
     // for the life of the process so a late Close() can never touch freed memory.
+    if (GetFileAttributesW(save_path(product, id, L".sav").c_str()) == INVALID_FILE_ATTRIBUTES) {
+      CLOG_W("GetSavegameReader: save %u does not exist", id);
+      if (l) l->Done(requestId, 1, nullptr);
+      return;
+    }
     auto* r = new SavegameReader(product, id);
-    if (l) l->Done(requestId, id, r);
+    if (l) l->Done(requestId, 0, r);  // 0 = success (this used to pass the save id, so the game ignored the save)
   }
   void ACR_THISCALL GetSavegameWriter(unsigned requestId, IGetSavegameWriterListener* l, unsigned product, unsigned id, bool open) {
     CLOG_I("GetSavegameWriter(product %u, save %u, open %d)", product, id, open ? 1 : 0);
     CreateDirectoryW(save_root().c_str(), nullptr);
     auto* w = new SavegameWriter(product, id);
-    if (l) l->Done(requestId, id, w);
+    if (l) l->Done(requestId, 0, w);  // 0 = success (a non-zero value made the game skip saving)
   }
   void ACR_THISCALL RemoveSavegame(unsigned requestId, IRemoveSavegameListener* l, unsigned product, unsigned id) {
     bool ok = DeleteFileW(save_path(product, id, L".sav").c_str()) != 0;

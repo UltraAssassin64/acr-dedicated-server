@@ -10,6 +10,9 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <tlhelp32.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 #include <atomic>
 #include <csetjmp>
@@ -948,9 +951,15 @@ std::atomic<uint32_t> g_kf_hits{0}, g_kf_seen{0};
 uint8_t g_kf_save[5];
 const uint32_t kKillSitesPref[] = {0xf6ab58, 0xf6b8d5, 0xf6bbea, 0xf6beac, 0x793f80};
 typedef uint32_t(__cdecl* Fn0)();
+#ifdef _MSC_VER
+typedef uint32_t(__thiscall* FnThis0)(uint32_t);
+#define KF_RET_ADDR() _ReturnAddress()
+#else
 typedef uint32_t(__attribute__((thiscall)) * FnThis0)(uint32_t);
+#define KF_RET_ADDR() __builtin_return_address(0)
+#endif
 extern "C" uint32_t __cdecl kf_de5220() {
-  uint32_t ret = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+  uint32_t ret = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(KF_RET_ADDR()));
   if (g_kf_on.load(std::memory_order_relaxed) && g_kf_tls != TLS_OUT_OF_INDEXES) {
     for (uint32_t site : kKillSitesPref)
       if (ret == rel(site)) {
