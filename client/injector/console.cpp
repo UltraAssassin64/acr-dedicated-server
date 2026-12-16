@@ -19,6 +19,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -214,10 +215,12 @@ std::atomic<uint32_t> g_frames{0};
 
 void vpad_restore();
 void bot_tick();
+void bb_tick();
 
 void on_frame(void*, const uint32_t*) {
   g_frames.fetch_add(1);
   vpad_restore();
+  bb_tick();
   bot_tick();
   EnterCriticalSection(&g_qlock);
   CallReq* r = g_pending;
@@ -802,9 +805,233 @@ void bot_tick() {
   bot_pad_write(mag * cosf(stick), mag * sinf(stick), run);
 }
 
+// ---- one-command bot build (game thread state machine) ----
+// bot build [name] [skin]: creates a bot NetPlayer that joins the match player list (name, OnCreated,
+// states 1..6), builds a locally simulated body for it (bc patch held until the body exists, and the
+// "local player entity" store @1746500 NOPed so the bot never becomes "you"), places it 3 m beside
+// the player, finds its character task + the live pad Q and the camera state, then gives it its own
+// pad. Progress/results: `bot` status.
+uint32_t rel(uint32_t pref) { return game_addr(pref); }
+uint32_t rd(uint32_t a) { return readable(a, 4) ? *reinterpret_cast<const uint32_t*>(a) : 0; }
+uint8_t rdb(uint32_t a) { return readable(a, 1) ? *reinterpret_cast<const uint8_t*>(a) : 0; }
+void code_write(uint32_t a, const void* b, size_t n) {
+  DWORD old;
+  VirtualProtect(reinterpret_cast<void*>(a), n, PAGE_EXECUTE_READWRITE, &old);
+  memcpy(reinterpret_cast<void*>(a), b, n);
+  VirtualProtect(reinterpret_cast<void*>(a), n, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(a), n);
+}
+bool gcall(int conv, uint32_t fn_pref, uint32_t ecx, std::initializer_list<uint32_t> args, uint32_t& res) {
+  CallReq r;
+  r.conv = conv;
+  r.fn = rel(fn_pref);
+  r.ecx = ecx;
+  for (uint32_t v : args) r.args[r.nargs++] = v;
+  do_call(r);
+  res = r.result;
+  return !r.faulted;
+}
+
+struct BotBuild {
+  int state = 0;  // 0 idle, 1 start requested, 2 waiting for body, 3 finding task, 4 finding camera, 5 done, -1 failed
+  char name[20] = "UltAss";
+  int skin = -1;
+  uint32_t np = 0, ent = 0, bhv = 0, pent = 0, ref0 = 0, frame0 = 0, task = 0, q = 0;
+  uint8_t hud_before = 0;
+  bool patched = false;
+  uint8_t save1746500[6] = {};
+  char msg[200] = "idle";
+  std::atomic<uint32_t> want_task{0}, want_cam{0};
+  std::atomic<uint32_t> got_bot_task{0}, got_player_q{0}, got_cam{0};
+};
+BotBuild g_bb;
+HookSite g_task_site, g_cam_site;
+bool g_bb_hooks = false;
+
+void bb_task_cb(void*, const uint32_t* regs) {
+  if (!g_bb.want_task.load(std::memory_order_relaxed)) return;
+  uint32_t t = regs[7];
+  if (!readable(t + 0xc, 4) || !readable(t + 0xd0, 4)) return;
+  uint32_t e = *reinterpret_cast<const uint32_t*>(t + 0xc);
+  if (e == g_bb.ent) g_bb.got_bot_task.store(t);
+  else if (e == g_bb.pent) g_bb.got_player_q.store(*reinterpret_cast<const uint32_t*>(t + 0xd0));
+}
+void bb_cam_cb(void*, const uint32_t* regs) {
+  if (!g_bb.want_cam.load(std::memory_order_relaxed)) return;
+  const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
+  g_bb.got_cam.store(sp[1]);
+}
+bool bb_install_hooks() {
+  if (g_bb_hooks) return true;
+  g_task_site.name = "bb_task";
+  g_task_site.addr = 0x135a110;
+  g_task_site.steal = 6;
+  memcpy(g_task_site.orig, reinterpret_cast<const void*>(rel(0x135a110)), 6);
+  g_task_site.reloc = -1;
+  g_cam_site.name = "bb_cam";
+  g_cam_site.addr = 0x1461ab0;
+  g_cam_site.steal = 6;
+  static const unsigned char cam_orig[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x38};
+  if (memcmp(reinterpret_cast<const void*>(rel(0x1461ab0)), cam_orig, 6) != 0) return false;
+  memcpy(g_cam_site.orig, cam_orig, 6);
+  g_cam_site.reloc = -1;
+  if (!hook_add(g_task_site, &bb_task_cb, nullptr)) return false;
+  if (!hook_add(g_cam_site, &bb_cam_cb, nullptr)) return false;
+  g_bb_hooks = true;
+  return true;
+}
+
+void bb_fail(const char* why) {
+  if (g_bb.patched) {
+    uint8_t one = 1;
+    code_write(rel(0xaacf4e), &one, 1);
+    code_write(rel(0x1746500), g_bb.save1746500, 6);
+    g_bb.patched = false;
+  }
+  g_bb.want_task = 0;
+  g_bb.want_cam = 0;
+  snprintf(g_bb.msg, sizeof g_bb.msg, "FAILED: %s", why);
+  g_bb.state = -1;
+}
+
+void bb_start() {
+  uint32_t res;
+  uint32_t dom = rd(rel(0x26a7f98));
+  uint32_t pent = rd(rel(0x2778d0c));
+  if (!dom || !pent) return bb_fail("not in a match (no DOM or player entity)");
+  g_bb.pent = pent;
+  uint32_t pdo = rd(pent + 0xb8);
+  uint32_t pnp = pdo ? pdo - 0x30 : 0;
+  // sanity: the two code sites we patch
+  static const unsigned char bc_ok[] = {0xc6, 0x81, 0xbc, 0x00, 0x00, 0x00, 0x01};
+  if (!readable(rel(0xaacf48), 7) || memcmp(reinterpret_cast<const void*>(rel(0xaacf48)), bc_ok, 7) != 0)
+    return bb_fail("bytes at @aacf48 unexpected");
+  const unsigned char* st = reinterpret_cast<const unsigned char*>(rel(0x1746500));
+  if (st[0] != 0x89 || st[1] != 0x35 || *reinterpret_cast<const uint32_t*>(st + 2) != rel(0x2778d0c))
+    return bb_fail("bytes at @1746500 unexpected");
+  // 1. NetPlayer
+  static uint32_t holder[4];
+  holder[0] = 0;
+  if (!gcall(0, 0xd61090, 0, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(holder))}, res) || !holder[0])
+    return bb_fail("NetPlayer factory");
+  uint32_t np = holder[0], dobj = np + 0x30;
+  g_bb.np = np;
+  if (!gcall(2, 0x8c0580, dom, {dobj}, res) || res != dobj) return bb_fail("publish");
+  if (!gcall(2, 0x836d40, dom, {dobj}, res)) return bb_fail("activate");
+  uint8_t skin = g_bb.skin >= 0 ? static_cast<uint8_t>(g_bb.skin) : (pnp ? rdb(pnp + 0xb8b8) : 0x48);
+  *reinterpret_cast<uint8_t*>(np + 0xb8b8) = skin;
+  *reinterpret_cast<uint8_t*>(np + 0xb3a2) = 1;
+  // 2. join like a peer: name, OnCreated, states 1..6
+  if (!gcall(2, 0xd03200, np, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bb.name))}, res)) return bb_fail("SetName");
+  if (!gcall(2, 0xd14450, dobj, {}, res)) return bb_fail("OnCreated");
+  for (uint32_t s = 1; s <= 6; ++s)
+    if (!gcall(2, 0xd5a7b0, np, {s}, res)) return bb_fail("state setter");
+  // 3. body: patch the remote flag to 0 and keep the "local player entity" store from firing
+  uint32_t hud = rd(rd(rel(0x26a78d8)) + 0xc);
+  g_bb.hud_before = hud ? rdb(hud + 0x99) : 0;
+  memcpy(g_bb.save1746500, st, 6);
+  uint8_t zero = 0;
+  static const uint8_t nops[6] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+  code_write(rel(0xaacf4e), &zero, 1);
+  code_write(rel(0x1746500), nops, 6);
+  g_bb.patched = true;
+  g_bb.ref0 = rd(np + 0x44);
+  if (!gcall(2, 0xd66c70, np, {}, res)) return bb_fail("body build @d66c70 faulted");
+  g_bb.frame0 = g_frames.load();
+  snprintf(g_bb.msg, sizeof g_bb.msg, "np %08x joined, waiting for the body", np);
+  g_bb.state = 2;
+}
+
+void bb_body_ready() {
+  uint32_t res;
+  uint8_t one = 1;
+  code_write(rel(0xaacf4e), &one, 1);
+  code_write(rel(0x1746500), g_bb.save1746500, 6);
+  g_bb.patched = false;
+  uint32_t ref = rd(g_bb.np + 0x44);
+  uint32_t e = rd(ref);
+  if (!e || rd(e) != rel(0x2290b00)) return bb_fail("no body entity after the build");
+  g_bb.ent = e;
+  if (rd(rel(0x2778d0c)) != g_bb.pent) {  // shouldn't happen with the NOP, but keep the player "local"
+    uint32_t pe = g_bb.pent;
+    code_write(rel(0x2778d0c), &pe, 4);
+  }
+  g_bb.bhv = rd(rd(e + 0x74) + 0x58);
+  // place it 3 m along the player's x row
+  float m[16];
+  memcpy(m, reinterpret_cast<const void*>(g_bb.pent + 0x10), 64);
+  m[12] += 3 * m[0];
+  m[13] += 3 * m[1];
+  m[14] += 0.05f;
+  alignas(16) static float mat[16];
+  memcpy(mat, m, 64);
+  gcall(2, 0x1762d70, e, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mat)), 1}, res);
+  // fallback: if the build still hid the compass/lock HUD, show it again
+  uint32_t hud = rd(rd(rel(0x26a78d8)) + 0xc);
+  if (hud && !g_bb.hud_before && rdb(hud + 0x99) == 1) {
+    gcall(2, 0xfee700, hud, {0}, res);
+    uint32_t gm = rd(rel(0x26b52a8));
+    if (gm) *reinterpret_cast<uint8_t*>(gm + 0x2ac) = 1;
+  }
+  if (!bb_install_hooks()) return bb_fail("task/camera hooks");
+  g_bb.got_bot_task = 0;
+  g_bb.got_player_q = 0;
+  g_bb.got_cam = 0;
+  g_bb.want_task = 1;
+  g_bb.want_cam = 1;
+  g_bb.frame0 = g_frames.load();
+  snprintf(g_bb.msg, sizeof g_bb.msg, "body %08x (bc %u, Bhv %08x), finding task", e, rdb(e + 0xbc), g_bb.bhv);
+  g_bb.state = 3;
+}
+
+void bb_finish() {
+  uint32_t T = g_bb.got_bot_task.load(), Q = g_bb.got_player_q.load(), C = g_bb.got_cam.load();
+  g_bb.want_task = 0;
+  g_bb.want_cam = 0;
+  if (!T || !Q || !readable(Q, 0x700)) return bb_fail("bot task or pad not found");
+  void* k = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (!k) return bb_fail("alloc");
+  uint32_t K = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(k));
+  memcpy(k, reinterpret_cast<void*>(Q), 0x700);
+  memset(reinterpret_cast<void*>(K + 0x20), 0, 0x17);
+  memset(reinterpret_cast<void*>(K + 0x230), 0, 0x20);
+  *reinterpret_cast<uint32_t*>(T + 0xd0) = K;
+  g_bot.go = false;
+  g_bot.follow = 0;
+  g_bot.task = T;
+  g_bot.pad = K;
+  g_bot.ent = g_bb.ent;
+  g_bot.player = g_bb.pent;
+  g_bot.cam_init = false;
+  g_bot.camst = C && readable(C + 0x90, 0x48) ? C : 0;
+  g_bb.task = T;
+  g_bb.q = Q;
+  snprintf(g_bb.msg, sizeof g_bb.msg, "READY np %08x ent %08x bhv %08x task %08x pad %08x cam %08x", g_bb.np, g_bb.ent,
+           g_bb.bhv, T, K, g_bot.camst);
+  g_bb.state = 5;
+}
+
+void bb_tick() {
+  switch (g_bb.state) {
+    case 1: bb_start(); break;
+    case 2: {
+      uint32_t ref = rd(g_bb.np + 0x44);
+      if (ref != g_bb.ref0 && ref && rd(ref)) bb_body_ready();
+      else if (g_frames.load() - g_bb.frame0 > 300) bb_fail("body did not appear within ~5 s");
+      break;
+    }
+    case 3: case 4:
+      if (g_bb.got_bot_task.load() && g_bb.got_player_q.load() && g_bb.got_cam.load()) bb_finish();
+      else if (g_frames.load() - g_bb.frame0 > 180) bb_finish();
+      break;
+    default: break;
+  }
+}
+
 // bot pad <task> <Q>        give the task its own pad (copy of the live pad Q, inputs zeroed)
 // bot ent <bot ent> <player ent>
 // bot cam <C>              camera state (arg0 of @1461ab0): read the real camera yaw from C+90
+// bot build [name] [skin]  one-command bot: joins the match, builds its body beside you, own pad + camera
 // bot hunt <ent> [btn 20..3f] [range]  chase an entity, tap the button (default +21 LMB) when close
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
 // bot stop | bot            status
@@ -838,6 +1065,15 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     } else {
       o.f("camera state off (learning from motion)\n");
     }
+  } else if (a.size() >= 2 && a[1] == "build") {
+    if (g_bb.state >= 1 && g_bb.state <= 4) { o.f("a build is running: %s\n", g_bb.msg); return; }
+    snprintf(g_bb.name, sizeof g_bb.name, "%s", a.size() > 2 ? a[2].c_str() : "UltAss");
+    g_bb.skin = -1;
+    if (a.size() > 3) { uint32_t sk; if (!eval(a[3], sk, o)) return; g_bb.skin = static_cast<int>(sk & 0xff); }
+    g_bb.np = g_bb.ent = g_bb.bhv = 0;
+    snprintf(g_bb.msg, sizeof g_bb.msg, "starting");
+    g_bb.state = 1;
+    o.f("building bot '%s' (check progress with: bot)\n", g_bb.name);
   } else if (a.size() >= 3 && a[1] == "hunt") {
     uint32_t e;
     if (!eval(a[2], e, o)) return;
@@ -870,6 +1106,7 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
       x = reinterpret_cast<const float*>(g_bot.ent + 0x40)[0];
       y = reinterpret_cast<const float*>(g_bot.ent + 0x40)[1];
     }
+    o.f("build: %s\n", g_bb.msg);
     o.f("pad %08x ent %08x pos %.2f %.2f target %.2f %.2f go %d cam %.0f deg (%s) speed %.2f ticks %u\n", g_bot.pad,
         g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.camst ? "live" : "learned", g_bot.speed, g_bot.ticks.load());
   }
@@ -889,7 +1126,7 @@ const char kHelp[] =
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
-    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
+    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot build [name] [skin] | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
