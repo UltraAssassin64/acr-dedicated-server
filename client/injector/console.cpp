@@ -707,7 +707,7 @@ struct BotDrv {
   uint32_t task = 0, ent = 0, player = 0, pad = 0;
   float tx = 0, ty = 0, radius = 0.8f;
   bool go = false, run = false;
-  float cam = 0;          // world angle of stick +x (= camera look yaw - 90 deg)
+  float cam = 0;          // world angle of stick +x (= camera forward yaw - 90 deg = C+90 yaw + 90 deg)
   bool cam_init = false;
   uint32_t camst = 0;     // camera state (arg0 of camera update @1461ab0): +90 look dir xyz, +d4 yaw
   float px = 0, py = 0;   // position 0.25 s ago
@@ -746,7 +746,7 @@ void bot_tick() {
   if (g_bot.camst && readable(g_bot.camst + 0x90, 8)) {
     const float* look = reinterpret_cast<const float*>(g_bot.camst + 0x90);
     if (look[0] * look[0] + look[1] * look[1] > 0.01f) {
-      g_bot.cam = wrap_pi(atan2f(look[1], look[0]) - 1.5707963f);
+      g_bot.cam = wrap_pi(atan2f(look[1], look[0]) + 1.5707963f);  // C+90 points from the target back to the camera
       cam_live = true;
     }
   }
