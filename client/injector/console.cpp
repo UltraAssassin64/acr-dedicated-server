@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -212,10 +213,12 @@ HANDLE g_done = nullptr;
 std::atomic<uint32_t> g_frames{0};
 
 void vpad_restore();
+void bot_tick();
 
 void on_frame(void*, const uint32_t*) {
   g_frames.fetch_add(1);
   vpad_restore();
+  bot_tick();
   EnterCriticalSection(&g_qlock);
   CallReq* r = g_pending;
   g_pending = nullptr;
@@ -695,6 +698,117 @@ void cmd_vpad(const std::vector<std::string>& a, Out& o) {
   }
 }
 
+
+// ---- bot driver (research): give a character task its own pad and steer it to a point ----
+// The stick is camera-relative (the local camera): world angle = camera angle + stick angle.
+// The camera angle starts as the player's facing (player ent row0 = stick +x) and is then
+// corrected from the bot's observed motion.
+struct BotDrv {
+  uint32_t task = 0, ent = 0, player = 0, pad = 0;
+  float tx = 0, ty = 0, radius = 0.8f;
+  bool go = false, run = false;
+  float cam = 0;          // estimated world angle of stick +x
+  bool cam_init = false;
+  float px = 0, py = 0;   // position 0.25 s ago
+  uint32_t pframe = 0;
+  float last_stick = 0, speed = 0;
+  std::atomic<uint32_t> ticks{0};
+};
+BotDrv g_bot;
+
+float wrap_pi(float a) {
+  while (a > 3.14159265f) a -= 6.2831853f;
+  while (a < -3.14159265f) a += 6.2831853f;
+  return a;
+}
+
+void bot_pad_write(float x, float y, bool run) {
+  if (!g_bot.pad) return;
+  float* ax = reinterpret_cast<float*>(g_bot.pad + 0x230);
+  ax[0] = x;
+  ax[1] = y;
+  *reinterpret_cast<uint8_t*>(g_bot.pad + 0x2c) = run ? 1 : 0;
+}
+
+void bot_tick() {
+  if (!g_bot.go || !g_bot.pad || !g_bot.ent) return;
+  if (readable_bytes(reinterpret_cast<const void*>(g_bot.ent)) < 0x50) { g_bot.go = false; return; }
+  g_bot.ticks++;
+  const float* pos = reinterpret_cast<const float*>(g_bot.ent + 0x40);
+  float x = pos[0], y = pos[1];
+  if (!g_bot.cam_init && g_bot.player && readable_bytes(reinterpret_cast<const void*>(g_bot.player)) >= 0x50) {
+    const float* row0 = reinterpret_cast<const float*>(g_bot.player + 0x10);
+    g_bot.cam = atan2f(row0[1], row0[0]);
+    g_bot.cam_init = true;
+  }
+  uint32_t f = g_frames.load();
+  if (f - g_bot.pframe >= 15) {  // ~0.25 s: learn the camera angle from the actual motion
+    float dx = x - g_bot.px, dy = y - g_bot.py;
+    float d = sqrtf(dx * dx + dy * dy);
+    g_bot.speed = d / ((f - g_bot.pframe) / 60.0f);
+    if (g_bot.speed > 0.8f && g_bot.pframe) {
+      float err = wrap_pi(atan2f(dy, dx) - (g_bot.cam + g_bot.last_stick));
+      g_bot.cam = wrap_pi(g_bot.cam + 0.3f * err);
+    }
+    g_bot.px = x; g_bot.py = y; g_bot.pframe = f;
+  }
+  float ddx = g_bot.tx - x, ddy = g_bot.ty - y;
+  if (ddx * ddx + ddy * ddy < g_bot.radius * g_bot.radius) {
+    bot_pad_write(0, 0, false);
+    g_bot.go = false;
+    return;
+  }
+  float stick = wrap_pi(atan2f(ddy, ddx) - g_bot.cam);
+  g_bot.last_stick = stick;
+  bot_pad_write(cosf(stick), sinf(stick), g_bot.run);
+}
+
+// bot pad <task> <Q>        give the task its own pad (copy of the live pad Q, inputs zeroed)
+// bot ent <bot ent> <player ent>
+// bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
+// bot stop | bot            status
+void cmd_bot(const std::vector<std::string>& a, Out& o) {
+  if (a.size() >= 4 && a[1] == "pad") {
+    uint32_t task, q;
+    if (!eval(a[2], task, o) || !eval(a[3], q, o)) return;
+    if (!readable(q, 0x700) || !readable(task + 0xd0, 4)) { o.f("error: task or Q not readable\n"); return; }
+    void* k = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!k) { o.f("error: alloc\n"); return; }
+    uint32_t K = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(k));
+    memcpy(k, reinterpret_cast<void*>(q), 0x700);
+    memset(reinterpret_cast<void*>(K + 0x20), 0, 0x17);
+    memset(reinterpret_cast<void*>(K + 0x230), 0, 0x20);
+    uint32_t old = *reinterpret_cast<uint32_t*>(task + 0xd0);
+    g_bot.task = task;
+    g_bot.pad = K;
+    *reinterpret_cast<uint32_t*>(task + 0xd0) = K;
+    o.f("pad %08x (task+d0 was %08x, +640 %08x)\n", K, old, *reinterpret_cast<uint32_t*>(K + 0x640));
+  } else if (a.size() >= 4 && a[1] == "ent") {
+    if (!eval(a[2], g_bot.ent, o) || !eval(a[3], g_bot.player, o)) return;
+    g_bot.cam_init = false;
+    o.f("bot ent %08x player ent %08x\n", g_bot.ent, g_bot.player);
+  } else if (a.size() >= 4 && a[1] == "goto") {
+    g_bot.tx = strtof(a[2].c_str(), nullptr);
+    g_bot.ty = strtof(a[3].c_str(), nullptr);
+    g_bot.run = a.size() > 4 && a[4] == "run";
+    g_bot.pframe = 0;
+    g_bot.go = true;
+    o.f("goto %.2f %.2f%s\n", g_bot.tx, g_bot.ty, g_bot.run ? " run" : "");
+  } else if (a.size() >= 2 && a[1] == "stop") {
+    g_bot.go = false;
+    bot_pad_write(0, 0, false);
+    o.f("stopped\n");
+  } else {
+    float x = 0, y = 0;
+    if (g_bot.ent && readable(g_bot.ent + 0x40, 8)) {
+      x = reinterpret_cast<const float*>(g_bot.ent + 0x40)[0];
+      y = reinterpret_cast<const float*>(g_bot.ent + 0x40)[1];
+    }
+    o.f("pad %08x ent %08x pos %.2f %.2f target %.2f %.2f go %d cam %.0f deg speed %.2f ticks %u\n", g_bot.pad,
+        g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.speed, g_bot.ticks.load());
+  }
+}
+
 const char kHelp[] =
     "addresses: hex (running), @hex (exe preferred base), $ (last result), [x] (dword at x), a+b, a-b\n"
     "base                      module base and ASLR delta\n"
@@ -709,6 +823,7 @@ const char kHelp[] =
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
+    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
@@ -736,6 +851,7 @@ std::string run(const std::string& line) {
   else if (c == "hoff") cmd_hset(a, o, false);
   else if (c == "watch") cmd_watch(a, o);
   else if (c == "vpad") cmd_vpad(a, o);
+  else if (c == "bot") cmd_bot(a, o);
   else if (c == "wlog") cmd_wlog(o);
   else if (c == "wclear") cmd_wclear(o);
   else if (c == "frames") o.f("%u\n", g_frames.load());
