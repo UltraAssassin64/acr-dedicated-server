@@ -843,6 +843,8 @@ struct BotBuild {
   char msg[200] = "idle";
   std::atomic<uint32_t> want_task{0}, want_cam{0};
   std::atomic<uint32_t> got_bot_task{0}, got_player_q{0}, got_cam{0};
+  std::atomic<uint32_t> contract_req{0};  // 0 none, 0xffffffff = copy the user's targets, else a target handle
+  char cmsg[200] = "none";
 };
 BotBuild g_bb;
 HookSite g_task_site, g_cam_site;
@@ -1011,7 +1013,70 @@ void bb_finish() {
   g_bb.state = 5;
 }
 
+// ---- contracts: who may kill whom ----
+// Global table [@26af3d0] (array object: +0 records, word +6 & 0x3fff = count), 0x30-byte records
+// {+0 hunter handle, +4 target handle, +8 kind (0 normal), +c state (0 active, 1 pending), +28 flag}.
+// The kill search (@e725a0) only offers targets of records whose hunter is the character's player
+// handle (via @5259f0 -> @c25740), so a bot without a record never starts a kill.
+// AddContract = stdcall @653b60(hunter, target, float delay 0, char flag 0) (what Training uses, @b7f019).
+uint32_t vcall0(uint32_t obj, uint32_t vt_off) {  // thiscall obj->vf[vt_off]() with no args
+  if (!readable(obj, 4) || !readable(rd(obj) + vt_off, 4)) return 0;
+  CallReq r;
+  r.conv = 2;
+  r.fn = rd(rd(obj) + vt_off);
+  r.ecx = obj;
+  if (!game_code_address(r.fn)) return 0;
+  do_call(r);
+  return r.faulted ? 0 : r.result;
+}
+uint32_t np_handle(uint32_t np) { return np ? vcall0(np + 0x30, 0x10) : 0; }
+uint32_t user_np() {
+  uint32_t pe = rd(rel(0x2778d0c));
+  uint32_t pdo = pe ? rd(pe + 0xb8) : 0;
+  return pdo ? pdo - 0x30 : 0;
+}
+
+void bb_contract_tick() {
+  uint32_t req = g_bb.contract_req.exchange(0);
+  if (!req) return;
+  uint32_t res;
+  uint32_t bh = np_handle(g_bb.np), uh = np_handle(user_np());
+  if (!bh) { snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "FAILED: no bot (run bot build first)"); return; }
+  uint32_t targets[8], n = 0;
+  if (req != 0xffffffff) {
+    targets[n++] = req;
+  } else {
+    uint32_t arr = rd(rel(0x26af3d0));
+    uint32_t recs = arr ? rd(arr) : 0, cnt = arr && readable(arr + 6, 2) ? (*reinterpret_cast<const uint16_t*>(arr + 6) & 0x3fff) : 0;
+    for (uint32_t i = 0; i < cnt && n < 8 && readable(recs + i * 0x30, 0x30); ++i) {
+      const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
+      if (r[0] == uh && r[3] == 0) targets[n++] = r[1];
+    }
+    if (!n) { snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "FAILED: you (%08x) have no active contract to copy", uh); return; }
+  }
+  int ok = 0;
+  for (uint32_t i = 0; i < n; ++i)
+    if (gcall(1, 0x653b60, 0, {bh, targets[i], 0, 0}, res)) ++ok;
+  snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "bot %08x: %d of %u contract(s) added (first target %08x); see: contracts", bh, ok, n,
+           targets[0]);
+}
+
+void cmd_contracts(Out& o) {
+  uint32_t arr = rd(rel(0x26af3d0));
+  if (!arr || !readable(arr, 8)) { o.f("no contract table\n"); return; }
+  uint32_t recs = rd(arr), cnt = *reinterpret_cast<const uint16_t*>(arr + 6) & 0x3fff;
+  uint32_t uh = np_handle(user_np()), bh = np_handle(g_bb.np);
+  o.f("%u contract(s); you %08x, bot %08x\n", cnt, uh, bh);
+  for (uint32_t i = 0; i < cnt && i < 64; ++i) {
+    if (!readable(recs + i * 0x30, 0x30)) break;
+    const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
+    o.f("  hunter %08x%s target %08x%s kind %u state %u flag %u\n", r[0], r[0] == uh ? " (you)" : r[0] == bh ? " (bot)" : "",
+        r[1], r[1] == uh ? " (you)" : r[1] == bh ? " (bot)" : "", r[2], r[3], rdb(recs + i * 0x30 + 0x28));
+  }
+}
+
 void bb_tick() {
+  bb_contract_tick();
   switch (g_bb.state) {
     case 1: bb_start(); break;
     case 2: {
@@ -1034,6 +1099,8 @@ void bb_tick() {
 // bot build [name] [skin]  one-command bot: joins the match, builds its body beside you, own pad + camera
 // bot hunt <ent> [btn 20..3f] [range]  chase an entity, tap the button (default +21 LMB) when close
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
+// bot contract [target]     give the bot a contract (default: copy your active targets)
+// bot who                  show the "local player" slots (global + world table) vs user/bot
 // bot stop | bot            status
 void cmd_bot(const std::vector<std::string>& a, Out& o) {
   if (a.size() >= 4 && a[1] == "pad") {
@@ -1094,6 +1161,22 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     g_bot.pframe = 0;
     g_bot.go = true;
     o.f("goto %.2f %.2f%s\n", g_bot.tx, g_bot.ty, g_bot.run ? " run" : "");
+  } else if (a.size() >= 2 && a[1] == "contract") {
+    uint32_t t = 0xffffffff;
+    if (a.size() >= 3 && !eval(a[2], t, o)) return;
+    snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "queued");
+    g_bb.contract_req = t;
+    o.f("contract request queued (%s); check with: bot\n", t == 0xffffffff ? "copy your targets" : "given target");
+  } else if (a.size() >= 2 && a[1] == "who") {
+    // "local player" slots: the global @2778d0c and the world's per-pad table [[W+5bc]+4][pad index]
+    // (read by @de5220/@1740fb0, used by the kill action @f6bbc0 and local-only Bhv updates).
+    uint32_t w = 0;
+    gcall(0, 0x139e430, 0, {}, w);
+    uint32_t idx = rd(rd(rel(0x2795cb8)) + 0x24);
+    uint32_t tbl = w ? rd(rd(w + 0x5bc) + 4) : 0;
+    o.f("@2778d0c %08x  world %08x pad index %u  table %08x:", rd(rel(0x2778d0c)), w, idx, tbl);
+    for (uint32_t i = 0; i < 4 && tbl; ++i) o.f(" %08x", rd(tbl + i * 4));
+    o.f("\nuser ent %08x  bot ent %08x\n", g_bb.pent, g_bb.ent);
   } else if (a.size() >= 2 && a[1] == "stop") {
     g_bot.go = false;
     g_bot.follow = 0;
@@ -1106,7 +1189,7 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
       x = reinterpret_cast<const float*>(g_bot.ent + 0x40)[0];
       y = reinterpret_cast<const float*>(g_bot.ent + 0x40)[1];
     }
-    o.f("build: %s\n", g_bb.msg);
+    o.f("build: %s\ncontract: %s\n", g_bb.msg, g_bb.cmsg);
     o.f("pad %08x ent %08x pos %.2f %.2f target %.2f %.2f go %d cam %.0f deg (%s) speed %.2f ticks %u\n", g_bot.pad,
         g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.camst ? "live" : "learned", g_bot.speed, g_bot.ticks.load());
   }
@@ -1155,6 +1238,7 @@ std::string run(const std::string& line) {
   else if (c == "watch") cmd_watch(a, o);
   else if (c == "vpad") cmd_vpad(a, o);
   else if (c == "bot") cmd_bot(a, o);
+  else if (c == "contracts") cmd_contracts(o);
   else if (c == "wlog") cmd_wlog(o);
   else if (c == "wclear") cmd_wclear(o);
   else if (c == "frames") o.f("%u\n", g_frames.load());
