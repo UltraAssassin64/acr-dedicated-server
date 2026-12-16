@@ -707,8 +707,9 @@ struct BotDrv {
   uint32_t task = 0, ent = 0, player = 0, pad = 0;
   float tx = 0, ty = 0, radius = 0.8f;
   bool go = false, run = false;
-  float cam = 0;          // estimated world angle of stick +x
+  float cam = 0;          // world angle of stick +x (= camera look yaw - 90 deg)
   bool cam_init = false;
+  uint32_t camst = 0;     // camera state (arg0 of camera update @1461ab0): +90 look dir xyz, +d4 yaw
   float px = 0, py = 0;   // position 0.25 s ago
   uint32_t pframe = 0;
   float last_stick = 0, speed = 0;
@@ -741,12 +742,20 @@ void bot_tick() {
     g_bot.cam = atan2f(row0[1], row0[0]);
     g_bot.cam_init = true;
   }
+  bool cam_live = false;
+  if (g_bot.camst && readable(g_bot.camst + 0x90, 8)) {
+    const float* look = reinterpret_cast<const float*>(g_bot.camst + 0x90);
+    if (look[0] * look[0] + look[1] * look[1] > 0.01f) {
+      g_bot.cam = wrap_pi(atan2f(look[1], look[0]) - 1.5707963f);
+      cam_live = true;
+    }
+  }
   uint32_t f = g_frames.load();
   if (f - g_bot.pframe >= 15) {  // ~0.25 s: learn the camera angle from the actual motion
     float dx = x - g_bot.px, dy = y - g_bot.py;
     float d = sqrtf(dx * dx + dy * dy);
     g_bot.speed = d / ((f - g_bot.pframe) / 60.0f);
-    if (g_bot.speed > 0.8f && g_bot.pframe) {
+    if (!cam_live && g_bot.speed > 0.8f && g_bot.pframe) {
       float err = wrap_pi(atan2f(dy, dx) - (g_bot.cam + g_bot.last_stick));
       g_bot.cam = wrap_pi(g_bot.cam + 0.3f * err);
     }
@@ -760,11 +769,16 @@ void bot_tick() {
   }
   float stick = wrap_pi(atan2f(ddy, ddx) - g_bot.cam);
   g_bot.last_stick = stick;
-  bot_pad_write(cosf(stick), sinf(stick), g_bot.run);
+  // slow down over the last 2 m so it doesn't overshoot
+  float dist = sqrtf(ddx * ddx + ddy * ddy);
+  float mag = dist < 2.0f ? 0.45f + 0.55f * (dist / 2.0f) : 1.0f;
+  bool run = g_bot.run && dist > 2.0f;
+  bot_pad_write(mag * cosf(stick), mag * sinf(stick), run);
 }
 
 // bot pad <task> <Q>        give the task its own pad (copy of the live pad Q, inputs zeroed)
 // bot ent <bot ent> <player ent>
+// bot cam <C>              camera state (arg0 of @1461ab0): read the real camera yaw from C+90
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
 // bot stop | bot            status
 void cmd_bot(const std::vector<std::string>& a, Out& o) {
@@ -787,6 +801,16 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     if (!eval(a[2], g_bot.ent, o) || !eval(a[3], g_bot.player, o)) return;
     g_bot.cam_init = false;
     o.f("bot ent %08x player ent %08x\n", g_bot.ent, g_bot.player);
+  } else if (a.size() >= 3 && a[1] == "cam") {
+    if (!eval(a[2], g_bot.camst, o)) return;
+    if (g_bot.camst && !readable(g_bot.camst + 0x90, 0x48)) { o.f("error: not readable\n"); g_bot.camst = 0; return; }
+    if (g_bot.camst) {
+      const float* c = reinterpret_cast<const float*>(g_bot.camst + 0x90);
+      o.f("camera state %08x look %.3f %.3f %.3f yaw %.1f deg\n", g_bot.camst, c[0], c[1], c[2],
+          atan2f(c[1], c[0]) * 57.2958f);
+    } else {
+      o.f("camera state off (learning from motion)\n");
+    }
   } else if (a.size() >= 4 && a[1] == "goto") {
     g_bot.tx = strtof(a[2].c_str(), nullptr);
     g_bot.ty = strtof(a[3].c_str(), nullptr);
@@ -804,8 +828,8 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
       x = reinterpret_cast<const float*>(g_bot.ent + 0x40)[0];
       y = reinterpret_cast<const float*>(g_bot.ent + 0x40)[1];
     }
-    o.f("pad %08x ent %08x pos %.2f %.2f target %.2f %.2f go %d cam %.0f deg speed %.2f ticks %u\n", g_bot.pad,
-        g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.speed, g_bot.ticks.load());
+    o.f("pad %08x ent %08x pos %.2f %.2f target %.2f %.2f go %d cam %.0f deg (%s) speed %.2f ticks %u\n", g_bot.pad,
+        g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.camst ? "live" : "learned", g_bot.speed, g_bot.ticks.load());
   }
 }
 
@@ -823,7 +847,7 @@ const char kHelp[] =
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
-    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
+    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot cam <C> | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
