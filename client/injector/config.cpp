@@ -35,6 +35,8 @@ bool InjectorConfig::load(const std::wstring& path) {
   save_dir = ini_get(path, L"Game", L"SaveDir", save_dir.c_str());
   import_animus_saves = ini_get_bool(path, L"Game", L"ImportAnimusSaves", import_animus_saves);
   cpu_affinity = ini_get_bool(path, L"Fixes", L"CpuAffinity", cpu_affinity);
+  input_hot_swap = ini_get_bool(path, L"Input", L"HotSwap", input_hot_swap);
+  input_log_pads = ini_get_bool(path, L"Input", L"LogPads", input_log_pads);
   offline_mode = narrow(ini_get(path, L"Offline", L"Mode", widen(offline_mode).c_str()));
   offline_probe_ms = (unsigned)_wtoi(ini_get(path, L"Offline", L"ProbeTimeoutMs", L"2000").c_str());
   offline_dir = ini_get(path, L"Offline", L"DataDir", offline_dir.c_str());

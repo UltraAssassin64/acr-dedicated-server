@@ -20,6 +20,9 @@ struct InjectorConfig {
   bool import_animus_saves = true;                                  // copy orbit\saves on first run
   // [Fixes]
   bool cpu_affinity = true;                                         // keep the game off CPU 0
+  // [Input]  controller hot-plug (input.cpp)
+  bool input_hot_swap = true;                                       // turn on the exe module's HotSwapping
+  bool input_log_pads = true;                                       // log XInput pad connects/disconnects
   // [Offline]  built-in server used when [Server] Host does not answer
   std::string offline_mode = "auto";                                // auto | always | off
   unsigned offline_probe_ms = 2000;                                 // how long to wait for Host

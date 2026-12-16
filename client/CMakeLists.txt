@@ -64,6 +64,7 @@ add_library(acr_injector SHARED
   injector/uplay_r1.cpp
   injector/dinput8_proxy.cpp
   injector/offline.cpp
+  injector/input.cpp
   ${DINPUT8_DEF}
 )
 set_target_properties(acr_injector PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

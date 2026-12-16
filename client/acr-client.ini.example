@@ -30,6 +30,16 @@ ImportAnimusSaves=true
 ; Keep the game off CPU 0 (the same fix the Animus injector applies by default).
 CpuAffinity=true
 
+[Input]
+; Controller hot-plug. The game's controller module (part of the ACRMP.exe the Animus launcher
+; installs) picks up a pad connected after the game started (Moonlight/Sunshine, Steam Input, a pad
+; switched on late), but only switches to it when its HotSwapping setting is on, which is off by
+; default. HotSwap=true turns it on in ACRMP_AdvancedSettings.ini at every start, so pressing a
+; button on any controller (or a key) makes it the active one. false = leave the game's setting alone.
+HotSwap=true
+; Log XInput pads connecting and disconnecting (slot 1-4) to the log file below.
+LogPads=true
+
 [Offline]
 ; Offline mode: if [Server] Host does not answer, the injector runs the community server inside the
 ; game on 127.0.0.1 and sends the game there, so multiplayer works with no server or internet.
