@@ -937,7 +937,73 @@ BotBuild g_bb;
 HookSite g_task_site, g_cam_site;
 bool g_bb_hooks = false;
 
+// ---- kill fix: the kill code takes "the local player" (@de5220) as the killer ----
+// @f6bbc0 (kill request) and @f6ab30 (kill info) and @793f40 (can-kill check) call @de5220, which returns the
+// world's local-player slot, so a kill started by the bot was executed by the user's body. With `bot killfix on`,
+// @de5220 is replaced: when called from those kill sites on a thread that is running the bot's character task
+// (flag set at every task-update entry @135a110), it returns the bot's entity instead.
+DWORD g_kf_tls = TLS_OUT_OF_INDEXES;
+std::atomic<bool> g_kf_on{false};
+std::atomic<uint32_t> g_kf_hits{0}, g_kf_seen{0};
+uint8_t g_kf_save[5];
+const uint32_t kKillSitesPref[] = {0xf6ab58, 0xf6b8d5, 0xf6bbea, 0xf6beac, 0x793f80};
+typedef uint32_t(__cdecl* Fn0)();
+typedef uint32_t(__attribute__((thiscall)) * FnThis0)(uint32_t);
+extern "C" uint32_t __cdecl kf_de5220() {
+  uint32_t ret = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+  if (g_kf_on.load(std::memory_order_relaxed) && g_kf_tls != TLS_OUT_OF_INDEXES) {
+    for (uint32_t site : kKillSitesPref)
+      if (ret == rel(site)) {
+        g_kf_seen.fetch_add(1);
+        if (TlsGetValue(g_kf_tls) == reinterpret_cast<void*>(1) && g_bb.ent) {
+          g_kf_hits.fetch_add(1);
+          return g_bb.ent;
+        }
+        break;
+      }
+  }
+  uint32_t w = reinterpret_cast<Fn0>(rel(0x139e430))();
+  if (!w) return 0;
+  return reinterpret_cast<FnThis0>(rel(0x1740fb0))(w);
+}
+// other threads call @de5220 all the time: swap its first 5 bytes with one locked 8-byte write (it is 16-aligned)
+void kf_write8(uint32_t a, const uint8_t* five) {
+  DWORD old;
+  VirtualProtect(reinterpret_cast<void*>(a), 8, PAGE_EXECUTE_READWRITE, &old);
+  volatile LONG64* p = reinterpret_cast<volatile LONG64*>(a);
+  LONG64 cur = *p, want;
+  do {
+    want = cur;
+    memcpy(&want, five, 5);
+  } while (InterlockedCompareExchange64(p, want, cur) != cur && ((cur = *p), true));
+  VirtualProtect(reinterpret_cast<void*>(a), 8, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(a), 8);
+}
+bool kf_set(bool on, Out& o) {
+  uint32_t a = rel(0xde5220);
+  static const uint8_t orig[] = {0xe8};  // call @139e430
+  if (on) {
+    if (g_kf_on) return true;
+    if (!g_bot.task) { o.f("error: no bot task (bot build first)\n"); return false; }
+    if (rdb(a) != orig[0]) { o.f("error: bytes at @de5220 unexpected\n"); return false; }
+    if (g_kf_tls == TLS_OUT_OF_INDEXES) g_kf_tls = TlsAlloc();
+    memcpy(g_kf_save, reinterpret_cast<const void*>(a), 5);
+    uint8_t j[5] = {0xe9};
+    int32_t d = static_cast<int32_t>(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&kf_de5220)) - (a + 5));
+    memcpy(j + 1, &d, 4);
+    g_kf_on = true;
+    kf_write8(a, j);
+  } else {
+    if (!g_kf_on) return true;
+    kf_write8(a, g_kf_save);
+    g_kf_on = false;
+  }
+  return true;
+}
+
 void bb_task_cb(void*, const uint32_t* regs) {
+  if (g_kf_on.load(std::memory_order_relaxed))
+    TlsSetValue(g_kf_tls, reinterpret_cast<void*>(regs[7] == g_bot.task && g_bot.task ? 1 : 0));
   if (!g_bb.want_task.load(std::memory_order_relaxed)) return;
   uint32_t t = regs[7];
   if (!readable(t + 0xc, 4) || !readable(t + 0xd0, 4)) return;
@@ -1187,6 +1253,7 @@ void bb_tick() {
 // bot hunt <ent> [btn 20..3f] [range]  chase an entity, tap the button (default +21 LMB) when close
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
 // bot contract [target]     give the bot a contract (default: copy your active targets)
+// bot killfix on|off       the bot's kills use the bot as killer (not the user's body)
 // bot who                  show the "local player" slots (global + world table) vs user/bot
 // bot stop | bot            status
 void cmd_bot(const std::vector<std::string>& a, Out& o) {
@@ -1254,6 +1321,10 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "queued");
     g_bb.contract_req = t;
     o.f("contract request queued (%s); check with: bot\n", t == 0xffffffff ? "copy your targets" : "given target");
+  } else if (a.size() >= 3 && a[1] == "killfix") {
+    if (kf_set(a[2] == "on", o))
+      o.f("killfix %s (kill-site calls seen %u, returned the bot %u)\n", g_kf_on ? "on" : "off", g_kf_seen.load(),
+          g_kf_hits.load());
   } else if (a.size() >= 2 && a[1] == "who") {
     // "local player" slots: the global @2778d0c and the world's per-pad table [[W+5bc]+4][pad index]
     // (read by @de5220/@1740fb0, used by the kill action @f6bbc0 and local-only Bhv updates).
