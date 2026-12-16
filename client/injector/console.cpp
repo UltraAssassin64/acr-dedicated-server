@@ -211,8 +211,11 @@ CallReq* g_pending = nullptr;
 HANDLE g_done = nullptr;
 std::atomic<uint32_t> g_frames{0};
 
+void vpad_restore();
+
 void on_frame(void*, const uint32_t*) {
   g_frames.fetch_add(1);
+  vpad_restore();
   EnterCriticalSection(&g_qlock);
   CallReq* r = g_pending;
   g_pending = nullptr;
@@ -242,9 +245,45 @@ const int kRing = 512;
 Rec g_ring[kRing];
 std::atomic<uint32_t> g_seq{0};
 
+
+// ---- virtual pad: one character task reads its own stick/buttons from the shared pad Q ----
+// vpad bind <hook name> <task> <Q>: around calls of that hook whose ecx == task, Q's axes
+// (+230..+24f) and buttons (+20..+36) are swapped for the virtual values; the player's are put
+// back at the next call of that hook or the next game frame.
+struct VPad {
+  DynHook* hook = nullptr;
+  uint32_t task = 0, q = 0;
+  float axes[8] = {};
+  uint8_t btn[0x17] = {};
+  bool swapped = false;
+  uint8_t save_axes[0x20], save_btn[0x17];
+  std::atomic<uint32_t> uses{0};
+};
+VPad g_vp;
+
+void vpad_restore() {
+  if (!g_vp.swapped) return;
+  memcpy(reinterpret_cast<void*>(g_vp.q + 0x230), g_vp.save_axes, 0x20);
+  memcpy(reinterpret_cast<void*>(g_vp.q + 0x20), g_vp.save_btn, 0x17);
+  g_vp.swapped = false;
+}
+
+void vpad_on_call(uint32_t ecx) {
+  if (!g_vp.q) return;
+  vpad_restore();
+  if (ecx != g_vp.task) return;
+  memcpy(g_vp.save_axes, reinterpret_cast<void*>(g_vp.q + 0x230), 0x20);
+  memcpy(g_vp.save_btn, reinterpret_cast<void*>(g_vp.q + 0x20), 0x17);
+  memcpy(reinterpret_cast<void*>(g_vp.q + 0x230), g_vp.axes, 0x20);
+  memcpy(reinterpret_cast<void*>(g_vp.q + 0x20), g_vp.btn, 0x17);
+  g_vp.swapped = true;
+  g_vp.uses++;
+}
+
 void on_dyn(void* ctx, const uint32_t* regs) {
   DynHook* h = static_cast<DynHook*>(ctx);
   h->count.fetch_add(1);
+  if (h == g_vp.hook) vpad_on_call(regs[7]);
   if (!h->on.load(std::memory_order_relaxed)) return;
   uint32_t s = g_seq.fetch_add(1);
   Rec& r = g_ring[s % kRing];
@@ -500,7 +539,7 @@ void cmd_hlog(const std::vector<std::string>& a, Out& o) {
 // watch <slot 0-3> <addr> <1|2|4> <w|rw>  traps every write (or read/write) of that memory in any
 // thread that exists now; the handler records who did it (eip + frame-pointer callers + regs).
 struct WatchHit {
-  uint32_t eip, c1, c2, c3, ecx, esi, edi, eax;
+  uint32_t eip, c1, c2, c3, ecx, esi, edi, eax, sp0;
   uint32_t count;
   uint8_t slot;
 };
@@ -529,6 +568,8 @@ LONG CALLBACK watch_handler(EXCEPTION_POINTERS* ep) {
   uint32_t ebp = c->Ebp;
   uint32_t c1 = frame_caller(ebp), c2 = frame_caller(ebp), c3 = frame_caller(ebp);
   uint8_t slot = static_cast<uint8_t>(hit & 1 ? 0 : hit & 2 ? 1 : hit & 4 ? 2 : 3);
+  // top of stack: the return address when the trapping code is a leaf without a frame
+  uint32_t sp0 = readable_bytes(reinterpret_cast<const void*>(c->Esp)) >= 4 ? *reinterpret_cast<const uint32_t*>(c->Esp) : 0;
   g_wtotal++;
   EnterCriticalSection(&g_wlock);
   int n = g_nwhit.load(), i = 0;
@@ -540,7 +581,7 @@ LONG CALLBACK watch_handler(EXCEPTION_POINTERS* ep) {
   } else if (n < kWatchHits) {
     g_whit[n] = WatchHit{static_cast<uint32_t>(c->Eip), c1, c2, c3, static_cast<uint32_t>(c->Ecx),
                          static_cast<uint32_t>(c->Esi), static_cast<uint32_t>(c->Edi),
-                         static_cast<uint32_t>(c->Eax), 1, slot};
+                         static_cast<uint32_t>(c->Eax), sp0, 1, slot};
     g_nwhit = n + 1;
   }
   LeaveCriticalSection(&g_wlock);
@@ -606,9 +647,9 @@ void cmd_wlog(Out& o) {
   o.f("total traps %u, unique %d\n", g_wtotal.load(), n);
   for (int i = 0; i < n; ++i) {
     const WatchHit& h = g_whit[i];
-    o.f("s%u x%u @%x <%x <%x <%x ecx=%08x esi=%08x edi=%08x eax=%08x\n", h.slot, h.count,
-        game_unrelocate(h.eip), game_unrelocate(h.c1), game_unrelocate(h.c2), game_unrelocate(h.c3), h.ecx,
-        h.esi, h.edi, h.eax);
+    o.f("s%u x%u @%x <%x <%x <%x sp0=%x ecx=%08x esi=%08x edi=%08x eax=%08x\n", h.slot, h.count,
+        game_unrelocate(h.eip), game_unrelocate(h.c1), game_unrelocate(h.c2), game_unrelocate(h.c3),
+        game_unrelocate(h.sp0), h.ecx, h.esi, h.edi, h.eax);
   }
   LeaveCriticalSection(&g_wlock);
 }
@@ -619,6 +660,39 @@ void cmd_wclear(Out& o) {
   g_wtotal = 0;
   LeaveCriticalSection(&g_wlock);
   o.f("cleared\n");
+}
+
+
+// vpad bind <hook name> <task> <Q> | vpad axes <x> <y> [cam x] [cam y] | vpad btn <offset 0-16> <0|1> | vpad off | vpad
+void cmd_vpad(const std::vector<std::string>& a, Out& o) {
+  if (a.size() >= 5 && a[1] == "bind") {
+    DynHook* h = nullptr;
+    for (int i = 0; i < g_ndyn; ++i)
+      if (a[2] == g_dyn[i].name) h = &g_dyn[i];
+    if (!h) { o.f("error: no hook named %s (add one with 'hook <fn> <steal> <name>')\n", a[2].c_str()); return; }
+    uint32_t task, q;
+    if (!eval(a[3], task, o) || !eval(a[4], q, o)) return;
+    if (!readable(q + 0x20, 0x250)) { o.f("error: Q not readable\n"); return; }
+    g_vp.q = 0;
+    g_vp.task = task;
+    g_vp.hook = h;
+    g_vp.q = q;
+    o.f("vpad bound: hook %s task %08x Q %08x\n", h->name, task, q);
+  } else if (a.size() >= 4 && a[1] == "axes") {
+    for (size_t i = 2; i < a.size() && i < 6; ++i) g_vp.axes[i == 2 ? 0 : i == 3 ? 1 : i == 4 ? 4 : 5] = strtof(a[i].c_str(), nullptr);
+    o.f("axes move %g %g cam %g %g\n", g_vp.axes[0], g_vp.axes[1], g_vp.axes[4], g_vp.axes[5]);
+  } else if (a.size() >= 4 && a[1] == "btn") {
+    int i = atoi(a[2].c_str());
+    if (i < 0 || i >= 0x17) { o.f("error: offset 0..16 (hex 0..0x16 from Q+20)\n"); return; }
+    g_vp.btn[i] = static_cast<uint8_t>(atoi(a[3].c_str()) != 0);
+    o.f("btn Q+%x = %u\n", 0x20 + i, g_vp.btn[i]);
+  } else if (a.size() >= 2 && a[1] == "off") {
+    g_vp.q = 0;
+    o.f("vpad off (player values come back at the next frame)\n");
+  } else {
+    o.f("hook %s task %08x Q %08x uses %u axes %g %g\n", g_vp.hook ? g_vp.hook->name : "-", g_vp.task, g_vp.q,
+        g_vp.uses.load(), g_vp.axes[0], g_vp.axes[1]);
+  }
 }
 
 const char kHelp[] =
@@ -634,6 +708,7 @@ const char kHelp[] =
     "scan <dword> [max]        find a value (e.g. a vtable) in heap memory\n"
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
+    "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
@@ -660,6 +735,7 @@ std::string run(const std::string& line) {
   else if (c == "hon") cmd_hset(a, o, true);
   else if (c == "hoff") cmd_hset(a, o, false);
   else if (c == "watch") cmd_watch(a, o);
+  else if (c == "vpad") cmd_vpad(a, o);
   else if (c == "wlog") cmd_wlog(o);
   else if (c == "wclear") cmd_wclear(o);
   else if (c == "frames") o.f("%u\n", g_frames.load());
