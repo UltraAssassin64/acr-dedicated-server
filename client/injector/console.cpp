@@ -239,15 +239,20 @@ struct DynHook {
   std::atomic<uint32_t> count{0};
   std::atomic<bool> on{true};
   int nargs = 4;
+  int dump_src = -1;      // hdump: -1 off, 0..11 = stack arg index, 12 = ecx; the record keeps bytes at that pointer
+  uint32_t dump_off = 0;  // optional: dump at [src]+off... (0 = at src itself)
+  uint32_t dump_len = 0;  // up to 64
 };
 const int kMaxDyn = 24;
 DynHook g_dyn[kMaxDyn];
 int g_ndyn = 0;
 
 struct Rec {
-  uint32_t seq, hook, ret, ecx, edx, args[6], tid, callers[3];
+  uint32_t seq, hook, ret, ecx, edx, args[12], tid, callers[3], ms;
+  uint8_t dlen;
+  uint8_t dump[64];
 };
-const int kRing = 512;
+const int kRing = 4096;
 Rec g_ring[kRing];
 std::atomic<uint32_t> g_seq{0};
 
@@ -298,8 +303,20 @@ void on_dyn(void* ctx, const uint32_t* regs) {
   r.ret = sp[0];
   r.ecx = regs[7];
   r.edx = regs[6];
-  for (int i = 0; i < 6; ++i) r.args[i] = sp[1 + i];
+  uint32_t nst = readable_bytes(sp) / 4;
+  for (int i = 0; i < 12; ++i) r.args[i] = 1u + i < nst ? sp[1 + i] : 0;
   r.tid = GetCurrentThreadId();
+  r.ms = GetTickCount();
+  r.dlen = 0;
+  if (h->dump_src >= 0 && h->dump_len) {
+    uint32_t p = h->dump_src == 12 ? regs[7] : r.args[h->dump_src];
+    if (h->dump_off && readable(p, 4)) p = *reinterpret_cast<const uint32_t*>(p) + h->dump_off - 1;
+    uint32_t n = h->dump_len > 64 ? 64 : h->dump_len;
+    if (p && readable_bytes(reinterpret_cast<const void*>(p)) >= n) {
+      memcpy(r.dump, reinterpret_cast<const void*>(p), n);
+      r.dlen = static_cast<uint8_t>(n);
+    }
+  }
   // the next few likely return addresses further up the stack (callers of the caller)
   int found = 0;
   uint32_t avail = readable_bytes(sp) / 4;
@@ -518,6 +535,20 @@ void cmd_hset(const std::vector<std::string>& a, Out& o, bool on) {
 }
 
 // hlog [n] [name]: last n records (of that hook only, if named)
+void format_rec(const Rec& r, char* b, size_t n) {
+  int k = snprintf(b, n,
+                   "#%u t=%u %s ret=%x <%x <%x <%x ecx=%08x edx=%08x args=%08x %08x %08x %08x %08x %08x | %08x %08x %08x "
+                   "%08x %08x %08x tid=%u",
+                   r.seq, r.ms, g_dyn[r.hook].name, game_unrelocate(r.ret), game_unrelocate(r.callers[0]),
+                   game_unrelocate(r.callers[1]), game_unrelocate(r.callers[2]), r.ecx, r.edx, r.args[0], r.args[1],
+                   r.args[2], r.args[3], r.args[4], r.args[5], r.args[6], r.args[7], r.args[8], r.args[9], r.args[10],
+                   r.args[11], r.tid);
+  if (r.dlen && k > 0 && static_cast<size_t>(k) + 8 + r.dlen * 2 < n) {
+    k += snprintf(b + k, n - k, " dump=");
+    for (int i = 0; i < r.dlen; ++i) k += snprintf(b + k, n - k, "%02x", r.dump[i]);
+  }
+}
+
 void cmd_hlog(const std::vector<std::string>& a, Out& o) {
   uint32_t n = 20;
   if (a.size() > 1 && !eval(a[1], n, o)) return;
@@ -532,12 +563,68 @@ void cmd_hlog(const std::vector<std::string>& a, Out& o) {
     pick.push_back(s - 1);
   }
   for (size_t k = pick.size(); k-- > 0;) {
-    const Rec& r = g_ring[pick[k] % kRing];
-    o.f("#%u %s ret=%x <%x <%x <%x ecx=%08x edx=%08x args=%08x %08x %08x %08x %08x %08x tid=%u\n", r.seq,
-        g_dyn[r.hook].name, game_unrelocate(r.ret), game_unrelocate(r.callers[0]), game_unrelocate(r.callers[1]),
-        game_unrelocate(r.callers[2]), r.ecx, r.edx, r.args[0], r.args[1], r.args[2], r.args[3], r.args[4],
-        r.args[5], r.tid);
+    char line[700];
+    format_rec(g_ring[pick[k] % kRing], line, sizeof line);
+    o.f("%s\n", line);
   }
+}
+
+// hdump <index|name> <arg 0-11|ecx|off> [bytes<=64] [deref off]: each record of that hook also keeps the bytes at the
+// pointer in that argument (or at [arg]+off when a deref offset is given).
+void cmd_hdump(const std::vector<std::string>& a, Out& o) {
+  if (a.size() < 3) { o.f("usage: hdump <index|name> <arg 0-11|ecx|off> [bytes] [deref off]\n"); return; }
+  int src = a[2] == "off" ? -1 : a[2] == "ecx" ? 12 : atoi(a[2].c_str());
+  if (src < -1 || src > 12) { o.f("error: arg index 0-11 or ecx\n"); return; }
+  uint32_t len = a.size() > 3 ? strtoul(a[3].c_str(), nullptr, 16) : 0x40;
+  uint32_t off = a.size() > 4 ? strtoul(a[4].c_str(), nullptr, 16) + 1 : 0;
+  int n = 0;
+  for (int i = 0; i < g_ndyn; ++i)
+    if (a[1] == g_dyn[i].name || (isdigit((unsigned char)a[1][0]) && atoi(a[1].c_str()) == i)) {
+      g_dyn[i].dump_src = src;
+      g_dyn[i].dump_len = len > 64 ? 64 : len;
+      g_dyn[i].dump_off = off;
+      ++n;
+    }
+  o.f("%d hook(s) set\n", n);
+}
+
+// hcap <path> | hcap off: a background thread appends every hook record to the file as it happens
+// (the ring holds 4096; a fast hook can still outrun it, the file then says how many were lost).
+std::atomic<bool> g_cap_on{false};
+char g_cap_path[260];
+DWORD WINAPI cap_thread(void*) {
+  FILE* f = fopen(g_cap_path, "a");
+  if (!f) { g_cap_on = false; return 0; }
+  uint32_t next = g_seq.load();
+  fprintf(f, "# capture start, tick %lu, seq %u\n", GetTickCount(), next);
+  while (g_cap_on.load()) {
+    uint32_t end = g_seq.load();
+    if (end - next > kRing - 64) {
+      fprintf(f, "# lost %u records\n", end - next - (kRing - 64));
+      next = end - (kRing - 64);
+    }
+    for (; next != end; ++next) {
+      const Rec& r = g_ring[next % kRing];
+      if (r.seq != next + 1) continue;  // not written yet / overwritten
+      char line[700];
+      format_rec(r, line, sizeof line);
+      fprintf(f, "%s\n", line);
+    }
+    fflush(f);
+    Sleep(50);
+  }
+  fprintf(f, "# capture stop, tick %lu\n", GetTickCount());
+  fclose(f);
+  return 0;
+}
+void cmd_hcap(const std::vector<std::string>& a, Out& o) {
+  if (a.size() < 2) { o.f("capture %s %s\n", g_cap_on ? "on" : "off", g_cap_on ? g_cap_path : ""); return; }
+  if (a[1] == "off") { g_cap_on = false; o.f("capture off\n"); return; }
+  if (g_cap_on) { o.f("error: already capturing to %s\n", g_cap_path); return; }
+  snprintf(g_cap_path, sizeof g_cap_path, "%s", a[1].c_str());
+  g_cap_on = true;
+  CreateThread(nullptr, 0, &cap_thread, nullptr, 0, nullptr);
+  o.f("capturing to %s\n", g_cap_path);
 }
 
 
@@ -1233,6 +1320,8 @@ std::string run(const std::string& line) {
   else if (c == "hook") cmd_hook(a, o);
   else if (c == "hooks") cmd_hooks(o);
   else if (c == "hlog") cmd_hlog(a, o);
+  else if (c == "hdump") cmd_hdump(a, o);
+  else if (c == "hcap") cmd_hcap(a, o);
   else if (c == "hon") cmd_hset(a, o, true);
   else if (c == "hoff") cmd_hset(a, o, false);
   else if (c == "watch") cmd_watch(a, o);
