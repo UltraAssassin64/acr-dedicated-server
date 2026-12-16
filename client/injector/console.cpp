@@ -9,6 +9,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <atomic>
 #include <csetjmp>
@@ -494,6 +495,132 @@ void cmd_hlog(const std::vector<std::string>& a, Out& o) {
   }
 }
 
+
+// ---- hardware data watchpoints (DR0-DR3) ----
+// watch <slot 0-3> <addr> <1|2|4> <w|rw>  traps every write (or read/write) of that memory in any
+// thread that exists now; the handler records who did it (eip + frame-pointer callers + regs).
+struct WatchHit {
+  uint32_t eip, c1, c2, c3, ecx, esi, edi, eax;
+  uint32_t count;
+  uint8_t slot;
+};
+constexpr int kWatchHits = 64;
+WatchHit g_whit[kWatchHits];
+std::atomic<int> g_nwhit{0};
+CRITICAL_SECTION g_wlock;
+uint32_t g_waddr[4];
+uint32_t g_wdr7 = 0;
+std::atomic<uint32_t> g_wtotal{0};
+
+uint32_t frame_caller(uint32_t& ebp) {
+  if (!ebp || readable_bytes(reinterpret_cast<const void*>(ebp)) < 8) { ebp = 0; return 0; }
+  const uint32_t* f = reinterpret_cast<const uint32_t*>(ebp);
+  uint32_t ret = f[1];
+  uint32_t next = f[0];
+  ebp = next > ebp ? next : 0;
+  return ret;
+}
+
+LONG CALLBACK watch_handler(EXCEPTION_POINTERS* ep) {
+  if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+  CONTEXT* c = ep->ContextRecord;
+  DWORD hit = c->Dr6 & 0xf;
+  if (!hit) return EXCEPTION_CONTINUE_SEARCH;
+  uint32_t ebp = c->Ebp;
+  uint32_t c1 = frame_caller(ebp), c2 = frame_caller(ebp), c3 = frame_caller(ebp);
+  uint8_t slot = static_cast<uint8_t>(hit & 1 ? 0 : hit & 2 ? 1 : hit & 4 ? 2 : 3);
+  g_wtotal++;
+  EnterCriticalSection(&g_wlock);
+  int n = g_nwhit.load(), i = 0;
+  for (; i < n; ++i)
+    if (g_whit[i].eip == c->Eip && g_whit[i].c1 == c1 && g_whit[i].slot == slot) break;
+  if (i < n) {
+    g_whit[i].count++;
+    g_whit[i].ecx = c->Ecx; g_whit[i].esi = c->Esi; g_whit[i].edi = c->Edi; g_whit[i].eax = c->Eax;
+  } else if (n < kWatchHits) {
+    g_whit[n] = WatchHit{static_cast<uint32_t>(c->Eip), c1, c2, c3, static_cast<uint32_t>(c->Ecx),
+                         static_cast<uint32_t>(c->Esi), static_cast<uint32_t>(c->Edi),
+                         static_cast<uint32_t>(c->Eax), 1, slot};
+    g_nwhit = n + 1;
+  }
+  LeaveCriticalSection(&g_wlock);
+  c->Dr6 = 0;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// Applies DR0-3/DR7 to every thread of the process except the calling one (which never runs game code).
+int apply_watch() {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snap == INVALID_HANDLE_VALUE) return -1;
+  THREADENTRY32 te = {};
+  te.dwSize = sizeof te;
+  DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+  int n = 0;
+  for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+    if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+    HANDLE t = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+    if (!t) continue;
+    if (SuspendThread(t) != static_cast<DWORD>(-1)) {
+      CONTEXT ctx = {};
+      ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+      if (GetThreadContext(t, &ctx)) {
+        ctx.Dr0 = g_waddr[0]; ctx.Dr1 = g_waddr[1]; ctx.Dr2 = g_waddr[2]; ctx.Dr3 = g_waddr[3];
+        ctx.Dr7 = g_wdr7;
+        ctx.Dr6 = 0;
+        if (SetThreadContext(t, &ctx)) ++n;
+      }
+      ResumeThread(t);
+    }
+    CloseHandle(t);
+  }
+  CloseHandle(snap);
+  return n;
+}
+
+void cmd_watch(const std::vector<std::string>& a, Out& o) {
+  if (a.size() == 3 && a[2] == "off") {
+    int s = atoi(a[1].c_str()) & 3;
+    g_waddr[s] = 0;
+    g_wdr7 &= ~((3u << (2 * s)) | (0xfu << (16 + 4 * s)));
+    o.f("slot %d off, %d threads updated\n", s, apply_watch());
+    return;
+  }
+  if (a.size() < 5) { o.f("usage: watch <slot 0-3> <addr> <1|2|4> <w|rw>   watch <slot> off\n"); return; }
+  int s = atoi(a[1].c_str()) & 3;
+  uint32_t addr, len;
+  if (!eval(a[2], addr, o) || !eval(a[3], len, o)) return;
+  uint32_t lenbits = len == 1 ? 0 : len == 2 ? 1 : 3;
+  if (len != 1 && len != 2 && len != 4) { o.f("error: len must be 1, 2 or 4\n"); return; }
+  if (addr % len) { o.f("error: addr must be aligned to len\n"); return; }
+  uint32_t rw = a[4] == "rw" ? 3 : 1;
+  g_waddr[s] = addr;
+  g_wdr7 &= ~((3u << (2 * s)) | (0xfu << (16 + 4 * s)));
+  g_wdr7 |= (1u << (2 * s)) | (((lenbits << 2) | rw) << (16 + 4 * s));
+  o.f("slot %d = %08x len %u %s, %d threads armed\n", s, addr, len, rw == 3 ? "rw" : "w", apply_watch());
+}
+
+// wlog: unique (slot, eip, caller) hits with counts and the last registers.  wclear: forget them.
+void cmd_wlog(Out& o) {
+  EnterCriticalSection(&g_wlock);
+  int n = g_nwhit.load();
+  o.f("total traps %u, unique %d\n", g_wtotal.load(), n);
+  for (int i = 0; i < n; ++i) {
+    const WatchHit& h = g_whit[i];
+    o.f("s%u x%u @%x <%x <%x <%x ecx=%08x esi=%08x edi=%08x eax=%08x\n", h.slot, h.count,
+        game_unrelocate(h.eip), game_unrelocate(h.c1), game_unrelocate(h.c2), game_unrelocate(h.c3), h.ecx,
+        h.esi, h.edi, h.eax);
+  }
+  LeaveCriticalSection(&g_wlock);
+}
+
+void cmd_wclear(Out& o) {
+  EnterCriticalSection(&g_wlock);
+  g_nwhit = 0;
+  g_wtotal = 0;
+  LeaveCriticalSection(&g_wlock);
+  o.f("cleared\n");
+}
+
 const char kHelp[] =
     "addresses: hex (running), @hex (exe preferred base), $ (last result), [x] (dword at x), a+b, a-b\n"
     "base                      module base and ASLR delta\n"
@@ -506,6 +633,7 @@ const char kHelp[] =
     "alloc [n]                 zeroed scratch memory\n"
     "scan <dword> [max]        find a value (e.g. a vtable) in heap memory\n"
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
+    "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
@@ -531,6 +659,9 @@ std::string run(const std::string& line) {
   else if (c == "hlog") cmd_hlog(a, o);
   else if (c == "hon") cmd_hset(a, o, true);
   else if (c == "hoff") cmd_hset(a, o, false);
+  else if (c == "watch") cmd_watch(a, o);
+  else if (c == "wlog") cmd_wlog(o);
+  else if (c == "wclear") cmd_wclear(o);
   else if (c == "frames") o.f("%u\n", g_frames.load());
   else o.f("error: unknown command '%s' (try help)\n", c.c_str());
   return o.s;
@@ -600,6 +731,8 @@ void console_install() {
   InitializeCriticalSection(&g_qlock);
   g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   AddVectoredExceptionHandler(1, &guard_handler);
+  InitializeCriticalSection(&g_wlock);
+  AddVectoredExceptionHandler(1, &watch_handler);
   if (!hook_add(site::kGameModeUpdate, &on_frame, nullptr)) CLOG_W("console: no frame hook; only 'call now' works");
   CreateThread(nullptr, 0, &server_thread, nullptr, 0, nullptr);
 }
