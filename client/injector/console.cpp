@@ -1001,6 +1001,106 @@ bool kf_set(bool on, Out& o) {
   return true;
 }
 
+// ---- per-call bisect: skip one call site for the bot only ----
+// bot skip <call site> <ecx|arg0> <offset> <bhv|ent> [ret bytes]: the `call rel32` at the site goes through a thunk
+// that returns 0 without calling when (ecx or the first stack arg) - offset == the bot's Bhv (or entity);
+// everyone else gets the original call. bot skip off <site> | bot skip list.
+struct SkipSite {
+  uint32_t site = 0, orig_target = 0, thunk = 0;
+  int32_t orig_rel = 0;
+};
+SkipSite g_skips[32];
+uint8_t* g_skip_mem = nullptr;
+uint32_t g_skip_bhv = 0, g_skip_ent = 0;  // what the thunks compare with (copied from the bot)
+void skip_write_rel(uint32_t site, int32_t rel) {
+  uint32_t a = site + 1, q = a & ~7u;
+  DWORD old;
+  VirtualProtect(reinterpret_cast<void*>(q), 16, PAGE_EXECUTE_READWRITE, &old);
+  if (a + 4 <= q + 8) {  // fits in one aligned qword: one locked write
+    volatile LONG64* p = reinterpret_cast<volatile LONG64*>(q);
+    LONG64 cur = *p, want;
+    do {
+      want = cur;
+      memcpy(reinterpret_cast<uint8_t*>(&want) + (a - q), &rel, 4);
+    } while (InterlockedCompareExchange64(p, want, cur) != cur && ((cur = *p), true));
+  } else {
+    memcpy(reinterpret_cast<void*>(a), &rel, 4);
+  }
+  VirtualProtect(reinterpret_cast<void*>(q), 16, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site), 5);
+}
+void cmd_skip(const std::vector<std::string>& a, Out& o) {
+  if (a.size() >= 3 && a[2] == "list") {
+    for (const SkipSite& k : g_skips)
+      if (k.site) o.f("  @%x -> @%x (thunk %08x)\n", game_unrelocate(k.site), game_unrelocate(k.orig_target), k.thunk);
+    o.f("compare bhv %08x ent %08x\n", g_skip_bhv, g_skip_ent);
+    return;
+  }
+  if (a.size() >= 4 && a[2] == "off") {
+    uint32_t site;
+    if (!eval(a[3], site, o)) return;
+    for (SkipSite& k : g_skips)
+      if (k.site == site) {
+        skip_write_rel(site, k.orig_rel);
+        k.site = 0;
+        o.f("restored\n");
+        return;
+      }
+    o.f("error: not skipped\n");
+    return;
+  }
+  if (a.size() < 6) { o.f("usage: bot skip <site> <ecx|arg0> <off> <bhv|ent> [ret bytes] | off <site> | list\n"); return; }
+  uint32_t site, off, retn = 0;
+  if (!eval(a[2], site, o) || !eval(a[4], off, o)) return;
+  if (a.size() > 6 && !eval(a[6], retn, o)) return;
+  bool use_ecx = a[3] == "ecx", use_ent = a[5] == "ent";
+  if (!game_code_address(site) || rdb(site) != 0xe8) { o.f("error: no call rel32 at %08x\n", site); return; }
+  g_skip_bhv = g_bb.bhv ? g_bb.bhv : g_skip_bhv;
+  g_skip_ent = g_bb.ent ? g_bb.ent : g_skip_ent;
+  if (!g_skip_bhv || !g_skip_ent) { o.f("error: no bot (bot build first)\n"); return; }
+  if (!g_skip_mem) {
+    g_skip_mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!g_skip_mem) { o.f("error: alloc\n"); return; }
+  }
+  int slot = -1;
+  for (int i = 0; i < 32; ++i) {
+    if (g_skips[i].site == site) { o.f("error: already skipped\n"); return; }
+    if (!g_skips[i].site && slot < 0) slot = i;
+  }
+  if (slot < 0) { o.f("error: too many\n"); return; }
+  SkipSite& k = g_skips[slot];
+  int32_t rel;
+  memcpy(&rel, reinterpret_cast<const void*>(site + 1), 4);
+  uint32_t target = site + 5 + rel;
+  uint8_t* t = g_skip_mem + slot * 0x40;
+  uint32_t tb = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(t));
+  int n = 0;
+  if (use_ecx) {  // lea eax,[ecx-off]
+    t[n++] = 0x8d; t[n++] = 0x81;
+  } else {        // mov eax,[esp+4]; sub eax,off  -> lea eax,[eax-off]
+    t[n++] = 0x8b; t[n++] = 0x44; t[n++] = 0x24; t[n++] = 0x04;
+    t[n++] = 0x8d; t[n++] = 0x80;
+  }
+  int32_t neg = -static_cast<int32_t>(off);
+  memcpy(t + n, &neg, 4); n += 4;
+  uint32_t cmpaddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(use_ent ? &g_skip_ent : &g_skip_bhv));
+  t[n++] = 0x3b; t[n++] = 0x05; memcpy(t + n, &cmpaddr, 4); n += 4;  // cmp eax,[cmpaddr]
+  t[n++] = 0x74; t[n++] = 0x05;                                     // je skip
+  t[n++] = 0xe9;                                                    // jmp target
+  int32_t jr = static_cast<int32_t>(target - (tb + n + 4));
+  memcpy(t + n, &jr, 4); n += 4;
+  t[n++] = 0x31; t[n++] = 0xc0;                                     // skip: xor eax,eax
+  if (retn) { t[n++] = 0xc2; t[n++] = retn & 0xff; t[n++] = retn >> 8; } else t[n++] = 0xc3;
+  FlushInstructionCache(GetCurrentProcess(), t, n);
+  k.site = site;
+  k.orig_rel = rel;
+  k.orig_target = target;
+  k.thunk = tb;
+  skip_write_rel(site, static_cast<int32_t>(tb - (site + 5)));
+  o.f("skipping @%x -> @%x for the bot (%s-%x == %s), ret %u\n", game_unrelocate(site), game_unrelocate(target),
+      use_ecx ? "ecx" : "arg0", off, use_ent ? "ent" : "bhv", retn);
+}
+
 void bb_task_cb(void*, const uint32_t* regs) {
   if (g_kf_on.load(std::memory_order_relaxed))
     TlsSetValue(g_kf_tls, reinterpret_cast<void*>(regs[7] == g_bot.task && g_bot.task ? 1 : 0));
@@ -1253,6 +1353,7 @@ void bb_tick() {
 // bot hunt <ent> [btn 20..3f] [range]  chase an entity, tap the button (default +21 LMB) when close
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
 // bot contract [target]     give the bot a contract (default: copy your active targets)
+// bot skip <site> <ecx|arg0> <off> <bhv|ent> [ret]  skip one call for the bot only (bisect) | off <site> | list
 // bot killfix on|off       the bot's kills use the bot as killer (not the user's body)
 // bot who                  show the "local player" slots (global + world table) vs user/bot
 // bot stop | bot            status
@@ -1321,6 +1422,8 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "queued");
     g_bb.contract_req = t;
     o.f("contract request queued (%s); check with: bot\n", t == 0xffffffff ? "copy your targets" : "given target");
+  } else if (a.size() >= 3 && a[1] == "skip") {
+    cmd_skip(a, o);
   } else if (a.size() >= 3 && a[1] == "killfix") {
     if (kf_set(a[2] == "on", o))
       o.f("killfix %s (kill-site calls seen %u, returned the bot %u)\n", g_kf_on ? "on" : "off", g_kf_seen.load(),
