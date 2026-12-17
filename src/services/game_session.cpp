@@ -36,21 +36,21 @@ uint64_t quazal_now() {
 
 // URLs other players use to reach `pid`: what the client registered, plus our relay as the last
 // resort (the game tries them in order).
-static std::vector<std::string> urls_of(ServerContext& ctx, uint32_t pid) {
+static std::vector<std::string> urls_of(ServerContext& ctx, uint32_t pid, uint32_t viewer_ip) {
   std::vector<std::string> v;
   auto& m = ctx.sessions->urls;
   auto it = m.find(pid);
   if (it != m.end() && !it->second.empty()) v = it->second;
   else if (auto o = ctx.online.find(pid); o != ctx.online.end()) v = o->second->station_urls;
-  std::string relay = ctx.relay_url(pid);
+  std::string relay = ctx.relay_url(pid, viewer_ip);
   if (!relay.empty() && std::find(v.begin(), v.end(), relay) == v.end()) v.push_back(relay);
   return v;
 }
 
 // Session record as returned by GetSession / SearchSessions:
 // type, id, host pid, list<host url>, list<(attr, value)>
-static void write_session(ServerContext& ctx, rmc::Writer& w, const GameSession& s) {
-  w.u32(s.type).u32(s.id).u32(s.host).string_list(urls_of(ctx, s.host));
+static void write_session(ServerContext& ctx, rmc::Writer& w, const GameSession& s, uint32_t viewer_ip) {
+  w.u32(s.type).u32(s.id).u32(s.host).string_list(urls_of(ctx, s.host, viewer_ip));
   // The original appends two server-kept attributes after the host's own: 5 = number of
   // participants, 6 = 0 (seen in every 42.6/42.7/42.24 reply in the captures).
   uint32_t n = 0;
@@ -162,7 +162,7 @@ void register_game_session(Dispatcher& d) {
     uint32_t type = c.in.u32(), id = c.in.u32();
     auto* s = find(c.ctx, type, id);
     if (!s) { c.error = 0x80060001; return; }  // session not found
-    write_session(c.ctx, c.out, *s);
+    write_session(c.ctx, c.out, *s, c.conn->endpoint.ip);
   });
   // 42.7 SearchSessions(type, query id, attrs) -> list<session>
   d.add(42, 7, [](Call& c) {
@@ -175,7 +175,7 @@ void register_game_session(Dispatcher& d) {
       if (s.type == type && s.host != c.conn->pid && c.ctx.is_online(s.host) && matches(s, q)) found.push_back(&s);
     }
     c.out.u32((uint32_t)found.size());
-    for (auto* s : found) write_session(c.ctx, c.out, *s);
+    for (auto* s : found) write_session(c.ctx, c.out, *s, c.conn->endpoint.ip);
   });
   // 42.8 AddParticipants(type, id, public pids, private pids)
   d.add(42, 8, [](Call& c) {
@@ -270,7 +270,7 @@ void register_game_session(Dispatcher& d) {
     for (auto* s : v) {
       // Unlike 42.6/42.7, each session here is followed by its participant list. Leaving it out
       // made the real game freeze as soon as it polled while still in a session.
-      write_session(c.ctx, c.out, *s);
+      write_session(c.ctx, c.out, *s, c.conn->endpoint.ip);
       c.out.u32((uint32_t)s->participants.size());
       for (auto p : s->participants) c.out.u32(p);
     }
@@ -285,13 +285,13 @@ void register_game_session(Dispatcher& d) {
       if (pos != std::string::npos) pids.insert((uint32_t)std::strtoul(u.c_str() + pos + 4, nullptr, 10));
     }
     // Ask each target to probe the caller's public address and, as a fallback, its relay address.
-    std::vector<std::string> mine;
-    for (auto& u : c.conn->station_urls)
-      if (u.find("type=3") != std::string::npos) mine.push_back(u);
-    std::string relay = c.ctx.relay_url(c.conn->pid);
-    if (!relay.empty() && std::find(mine.begin(), mine.end(), relay) == mine.end()) mine.push_back(relay);
     for (auto p : pids) {
       if (p == c.conn->pid) continue;
+      std::vector<std::string> mine;
+      for (auto& u : c.conn->station_urls)
+        if (u.find("type=3") != std::string::npos) mine.push_back(u);
+      std::string relay = c.ctx.relay_url(c.conn->pid, c.ctx.ip_of(p));
+      if (!relay.empty() && std::find(mine.begin(), mine.end(), relay) == mine.end()) mine.push_back(relay);
       for (auto& url : mine) {
         rmc::Writer w;
         w.string(url);

@@ -1,8 +1,22 @@
 # acr-dedicated configuration. Every key is optional; defaults shown.
 
 # Address players connect to. Set this to your public IP (or LAN IP for a LAN-only server).
+# auto = ask the router (needs upnp = true). Players on the server's own network are handed
+# lan_ip instead (empty = this PC's address on that network), so a server at home works for
+# players at home and outside at the same time.
 public_ip = 127.0.0.1
+lan_ip =
 bind_ip = 0.0.0.0
+
+# Internet play from home: open the ports below on the router while the server runs (UPnP), and
+# close them again when it stops. upnp_extra_udp = more UDP ports for this PC: 7959 is the game's
+# own port, for when you also play on the PC that runs the server.
+upnp = false
+upnp_extra_udp = 7959
+
+# Who may log in (comma separated user names). Empty = anyone, and new names become accounts.
+# Set this before opening the server to the internet.
+allowed_users =
 
 # Ports. The game asks the HTTP service where everything else is, so only http_port is fixed by
 # the client (it requests http://onlineconfigservice.ubi.com/ on port 80).

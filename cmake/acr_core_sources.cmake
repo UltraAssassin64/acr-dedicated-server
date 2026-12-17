@@ -24,5 +24,6 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/http/online_config.cpp
   ${ACR_ROOT}/src/nat/nat_check.cpp
   ${ACR_ROOT}/src/nat/relay.cpp
+  ${ACR_ROOT}/src/nat/upnp.cpp
   ${ACR_ROOT}/src/app.cpp
 )

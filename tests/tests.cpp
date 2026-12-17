@@ -9,6 +9,8 @@
 #include "crypto/sha256.h"
 #include "dist/client_manifest.h"
 #include "http/online_config.h"
+#include "nat/upnp.h"
+#include "net/socket.h"
 #include <filesystem>
 #include <fstream>
 #include "prudp/packet.h"
@@ -197,7 +199,48 @@ static void test_client_file_server() {
   fs::remove_all(dir);
 }
 
+// Internet play: players on the server's own network get its LAN address, everyone else public_ip.
+static void test_internet_addresses() {
+  using acr::net::parse_ipv4;
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("192.168.1.90")));
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("10.0.0.5")));
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("172.20.1.1")));
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("127.0.0.1")));
+  CHECK(!acr::net::is_lan_ipv4(parse_ipv4("172.32.0.1")));
+  CHECK(!acr::net::is_lan_ipv4(parse_ipv4("25.19.211.95")));
+  CHECK(!acr::net::is_lan_ipv4(parse_ipv4("203.0.113.7")));
+
+  acr::Config c;
+  c.public_ip = "203.0.113.7";
+  c.lan_ip = "192.168.1.90";
+  CHECK(c.address_for(parse_ipv4("198.51.100.4")) == "203.0.113.7");
+  CHECK(c.address_for(parse_ipv4("192.168.1.20")) == "192.168.1.90");
+  CHECK(c.address_for(parse_ipv4("127.0.0.1")) == "127.0.0.1");
+  CHECK(c.address_for(0) == "203.0.113.7");
+  CHECK(c.behind_same_router(parse_ipv4("192.168.1.20")));
+  CHECK(!c.behind_same_router(parse_ipv4("198.51.100.4")));
+  acr::OnlineConfigServer http(c);
+  CHECK(http.config_json(parse_ipv4("198.51.100.4")).find("address=203.0.113.7;") != std::string::npos);
+  CHECK(http.config_json(parse_ipv4("192.168.1.20")).find("address=192.168.1.90;") != std::string::npos);
+
+  // A LAN-only server (public_ip private) hands everyone the same address, as before.
+  acr::Config l;
+  l.public_ip = "192.168.1.90";
+  CHECK(l.address_for(parse_ipv4("192.168.1.20")) == "192.168.1.90");
+  CHECK(!l.behind_same_router(parse_ipv4("192.168.1.20")));
+
+  CHECK(c.user_allowed("anyone") == true);
+  c.allowed_users = "M, PlayerTwo";
+  CHECK(c.user_allowed("m"));
+  CHECK(c.user_allowed("PlayerTwo"));
+  CHECK(!c.user_allowed("stranger"));
+
+  auto ports = acr::parse_port_list("7959, 9100,x,70000");
+  CHECK(ports.size() == 2 && ports[0] == 7959 && ports[1] == 9100);
+}
+
 int main() {
+  test_internet_addresses();
   test_sha256();
   test_client_manifest();
   test_client_file_server();

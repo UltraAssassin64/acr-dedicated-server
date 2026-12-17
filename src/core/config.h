@@ -35,6 +35,20 @@ struct Config {
   std::string client_manifest_extra;     // optional file appended to the manifest (game_file lines)
   std::string log_file;
   bool verbose = false;
+  // Internet play. public_ip is what players outside your network use (your router's public
+  // address, or "auto" = ask the router via UPnP). Players on the server's own network are handed
+  // lan_ip instead (empty = this PC's address on that network), so they don't depend on the
+  // router looping traffic back.
+  std::string lan_ip;
+  bool upnp = false;                     // open the server's ports on the router while it runs
+  std::string upnp_extra_udp = "7959";   // more UDP ports for this PC (7959 = the game's own port)
+  std::string allowed_users;             // comma separated user names; empty = anyone can log in
+
+  // Address to hand a client that connects from client_ip (host byte order, 0 = unknown).
+  std::string address_for(uint32_t client_ip) const;
+  // public_ip is a real internet address and client_ip is on the server's own network.
+  bool behind_same_router(uint32_t client_ip) const;
+  bool user_allowed(const std::string& name) const;
 
   bool load(const std::string& path);
   static Config from_map(const std::map<std::string, std::string>& kv);
