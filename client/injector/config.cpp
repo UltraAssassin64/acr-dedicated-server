@@ -23,6 +23,8 @@ bool InjectorConfig::load(const std::wstring& path) {
   host = narrow(ini_get(path, L"Server", L"Host", widen(host).c_str()));
   std::string hosts = narrow(ini_get(path, L"Server", L"RedirectHosts", L""));
   if (!hosts.empty()) redirect_hosts = split_list(hosts);
+  http_port = (unsigned)_wtoi(ini_get(path, L"Server", L"HttpPort", L"80").c_str());
+  if (!http_port || http_port > 65535) http_port = 80;
   username = narrow(ini_get(path, L"Account", L"Username", L""));
   password = ini_get(path, L"Account", L"Password", L"");
   cd_key = narrow(ini_get(path, L"Account", L"CdKey", widen(cd_key).c_str()));
@@ -52,6 +54,9 @@ bool InjectorConfig::load(const std::wstring& path) {
   probe = probe_level > 0;
   console = _wtoi(ini_get(path, L"Debug", L"Console", L"0").c_str()) != 0;
   console_port = (unsigned)_wtoi(ini_get(path, L"Debug", L"ConsolePort", L"27999").c_str());
+  autorun = ini_get(path, L"Debug", L"Autorun", L"");
+  net_log = narrow(ini_get(path, L"Debug", L"NetLog", L""));
+  net_log_skip = narrow(ini_get(path, L"Debug", L"NetLogSkip", L""));
   log = ini_get_bool(path, L"Log", L"Enabled", log);
   log_file = ini_get(path, L"Log", L"File", log_file.c_str());
   return true;

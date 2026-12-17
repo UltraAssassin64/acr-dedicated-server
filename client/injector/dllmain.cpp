@@ -61,10 +61,11 @@ void init(HMODULE self) {
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
   input_install();
-  if (g_cfg.bot_test || g_cfg.probe || g_cfg.console) crash_log_install();
+  const bool research = g_cfg.console || !g_cfg.autorun.empty() || !g_cfg.net_log.empty();
+  if (g_cfg.bot_test || g_cfg.probe || research) crash_log_install();
   if (g_cfg.bot_test) bot_test_install();
   if (g_cfg.probe) probe_install();
-  if (g_cfg.console) console_install();
+  if (research) console_install();  // the TCP console itself only listens with Console=1
   CLOG_I("initialization complete");
 }
 }  // namespace

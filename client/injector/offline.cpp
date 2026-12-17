@@ -40,7 +40,8 @@ bool server_answers(const std::string& host, unsigned timeout_ms) {
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
   bool ok = false;
-  if (getaddrinfo(host.c_str(), "80", &hints, &res) == 0 && res) {
+  std::string port = std::to_string(g_cfg.http_port);
+  if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) == 0 && res) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s != INVALID_SOCKET) {
       DWORD t = timeout_ms;
@@ -70,7 +71,7 @@ bool server_answers(const std::string& host, unsigned timeout_ms) {
             reply.append(buf, (size_t)n);
         }
         ok = reply.find("SandboxUrl") != std::string::npos;
-        if (!ok) CLOG_W("offline: %s:80 accepted a connection but did not answer like an ACR server", host.c_str());
+        if (!ok) CLOG_W("offline: %s:%u accepted a connection but did not answer like an ACR server", host.c_str(), g_cfg.http_port);
       }
       closesocket(s);
     }

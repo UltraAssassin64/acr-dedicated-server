@@ -7,6 +7,9 @@ Host=127.0.0.1
 ; Host names sent to Host, comma separated. "*.example.com" matches any subdomain.
 ; The game only looks up onlineconfigservice.ubi.com; the server's answer lists everything else.
 RedirectHosts=onlineconfigservice.ubi.com
+; Port of the server's online-config (HTTP) service. The game always asks port 80; set this when
+; the server runs on another port (its http_port), for example because port 80 is taken.
+HttpPort=80
 
 [Account]
 ; Your account on the community server; it is created the first time you log in.
@@ -78,6 +81,14 @@ Probe=0
 ; hooks). Offline or our own server only. tools/acr-console.ps1 connects to it.
 Console=0
 ConsolePort=27999
+; Console commands run once when the game starts (a text file, one command per line, # comments).
+; Output goes to acr-client.log. Works without Console=1.
+Autorun=
+; Log every game message this PC sends and receives (names and contents) to this file, from the
+; start. For mapping how players join and play. Offline or our own server only.
+NetLog=
+; Message names NetLog leaves out, comma separated (default O2O_SendPunkBusterData; none = all).
+NetLogSkip=
 
 [Log]
 Enabled=true

@@ -259,6 +259,35 @@ const int kRing = 4096;
 Rec g_ring[kRing];
 std::atomic<uint32_t> g_seq{0};
 
+// ---- game message names: every message descriptor is registered with its name by @14b5ed0(owner, desc, name) ----
+struct MsgName {
+  uint32_t desc, owner;
+  const char* name;
+};
+const int kMaxNames = 512;
+MsgName g_names[kMaxNames];
+std::atomic<int> g_nnames{0};
+const char* msg_name(uint32_t desc) {
+  int n = g_nnames.load();
+  for (int i = 0; i < n; ++i)
+    if (g_names[i].desc == desc) return g_names[i].name;
+  return nullptr;
+}
+void on_msgreg(void*, const uint32_t* regs) {
+  const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
+  uint32_t owner = sp[1], desc = sp[2], name = sp[3];
+  if (!desc || !name || readable_bytes(reinterpret_cast<const void*>(name)) < 2) return;
+  int n = g_nnames.load();
+  for (int i = 0; i < n; ++i)
+    if (g_names[i].desc == desc) { g_names[i].owner = owner; return; }
+  if (n >= kMaxNames) return;
+  g_names[n] = {desc, owner, reinterpret_cast<const char*>(name)};  // names are static strings in .rdata
+  g_nnames.store(n + 1);
+}
+int g_recv_tag = -1;  // index of the pseudo hook "recv" in g_dyn (delivered messages)
+int g_send_tag = -1;  // index of the "netsend" hook (@1502790) set up by netlog
+bool nr_skipped(uint32_t desc);
+
 
 // ---- virtual pad: one character task reads its own stick/buttons from the shared pad Q ----
 // vpad bind <hook name> <task> <Q>: around calls of that hook whose ecx == task, Q's axes
@@ -299,6 +328,7 @@ void on_dyn(void* ctx, const uint32_t* regs) {
   h->count.fetch_add(1);
   if (h == g_vp.hook) vpad_on_call(regs[7]);
   if (!h->on.load(std::memory_order_relaxed)) return;
+  if (static_cast<int>(h - g_dyn) == g_send_tag && nr_skipped(reinterpret_cast<const uint32_t*>(regs[4])[2])) return;
   uint32_t s = g_seq.fetch_add(1);
   Rec& r = g_ring[s % kRing];
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
@@ -546,6 +576,11 @@ void format_rec(const Rec& r, char* b, size_t n) {
                    game_unrelocate(r.callers[1]), game_unrelocate(r.callers[2]), r.ecx, r.edx, r.args[0], r.args[1],
                    r.args[2], r.args[3], r.args[4], r.args[5], r.args[6], r.args[7], r.args[8], r.args[9], r.args[10],
                    r.args[11], r.tid);
+  uint32_t desc = static_cast<int>(r.hook) == g_recv_tag ? r.ecx : strcmp(g_dyn[r.hook].name, "netsend") == 0 ? r.args[1] : 0;
+  if (desc && k > 0 && static_cast<size_t>(k) + 80 < n) {
+    const char* mn = msg_name(desc);
+    k += snprintf(b + k, n - k, " msg=%s@%x", mn ? mn : "?", desc - game_delta());
+  }
   if (r.dlen && k > 0 && static_cast<size_t>(k) + 8 + r.dlen * 2 < n) {
     k += snprintf(b + k, n - k, " dump=");
     for (int i = 0; i < r.dlen; ++i) k += snprintf(b + k, n - k, "%02x", r.dump[i]);
@@ -630,6 +665,167 @@ void cmd_hcap(const std::vector<std::string>& a, Out& o) {
   o.f("capturing to %s\n", g_cap_path);
 }
 
+
+// ---- network message log: sends (@1502790) and deliveries (slot 1 of every message descriptor vtable) ----
+// Each message descriptor (vtable = 6 slots, [2] == [5] == @6ddea0) delivers a message with slot 1, a thunk
+// thiscall(desc; receiver, payload) -> cdecl [desc+0x14](desc, receiver, payload), which unpacks the payload
+// fields (from payload+0x14) and calls the receiver's handler. netrecv swaps slot 1 of all of them for
+// nr_deliver, which logs the delivery and calls the original thunk. Fastcall(ecx, edx, a, b) matches a thiscall
+// with two stack arguments on both compilers.
+struct DescVt {
+  uint32_t slot;  // address of the vtable's slot 1
+  uint32_t orig;
+};
+DescVt g_dvt[160];
+int g_ndvt = 0;
+std::atomic<bool> g_nr_on{false};
+std::atomic<uint32_t> g_nr_count{0};
+std::string g_nr_skip = ",O2O_SendPunkBusterData,";
+typedef uint32_t(__fastcall* FnTC2)(uint32_t, uint32_t, uint32_t, uint32_t);
+typedef uint32_t(__cdecl* FnInvoke)(uint32_t, uint32_t, uint32_t);
+#ifdef _MSC_VER
+#define NR_RET_ADDR() _ReturnAddress()
+#else
+#define NR_RET_ADDR() __builtin_return_address(0)
+#endif
+
+bool nr_skipped(uint32_t desc) {
+  const char* n = msg_name(desc);
+  if (!n) return false;
+  std::string k = std::string(",") + n + ",";
+  return g_nr_skip.find(k) != std::string::npos;
+}
+
+uint32_t __fastcall nr_deliver(uint32_t desc, uint32_t, uint32_t recv, uint32_t payload) {
+  uint32_t ret = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(NR_RET_ADDR()));
+  uint32_t slot = *reinterpret_cast<const uint32_t*>(desc) + 4, orig = 0;
+  for (int i = 0; i < g_ndvt; ++i)
+    if (g_dvt[i].slot == slot) { orig = g_dvt[i].orig; break; }
+  g_nr_count.fetch_add(1);
+  if (g_nr_on.load(std::memory_order_relaxed) && g_recv_tag >= 0 && !nr_skipped(desc)) {
+    uint32_t sq = g_seq.fetch_add(1);
+    Rec& r = g_ring[sq % kRing];
+    r.hook = static_cast<uint32_t>(g_recv_tag);
+    r.ret = ret;
+    r.ecx = desc;
+    r.edx = 0;
+    for (int i = 0; i < 12; ++i) r.args[i] = 0;
+    r.args[0] = recv;
+    r.args[1] = payload;
+    r.tid = GetCurrentThreadId();
+    r.ms = GetTickCount();
+    r.callers[0] = r.callers[1] = r.callers[2] = 0;
+    r.dlen = 0;
+    if (payload && readable_bytes(reinterpret_cast<const void*>(payload)) >= 64) {
+      memcpy(r.dump, reinterpret_cast<const void*>(payload), 64);
+      r.dlen = 64;
+    }
+    r.seq = sq + 1;
+  }
+  if (orig) return reinterpret_cast<FnTC2>(orig)(desc, 0, recv, payload);
+  return reinterpret_cast<FnInvoke>(*reinterpret_cast<const uint32_t*>(desc + 0x14))(desc, recv, payload);
+}
+
+void put_ptr(uint32_t a, uint32_t v) {
+  DWORD old;
+  VirtualProtect(reinterpret_cast<void*>(a), 4, PAGE_READWRITE, &old);
+  InterlockedExchange(reinterpret_cast<volatile LONG*>(a), static_cast<LONG>(v));
+  VirtualProtect(reinterpret_cast<void*>(a), 4, old, &old);
+}
+
+// Finds the descriptor vtables in the exe's .rdata (done once).
+int nr_find_vtables() {
+  if (g_ndvt) return g_ndvt;
+  uint32_t base = game_delta() + 0x400000;
+  auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+  uint32_t lo = 0, hi = 0;
+  for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+    if (memcmp(sec[i].Name, ".rdata", 6) == 0) { lo = base + sec[i].VirtualAddress; hi = lo + sec[i].Misc.VirtualSize; }
+  if (!lo) return 0;
+  const uint32_t common = game_addr(0x6ddea0);
+  static const unsigned char thunk[] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x0c, 0x8b, 0x55, 0x08, 0x50, 0x8b, 0x41, 0x14, 0x52};
+  for (uint32_t a = lo; a + 24 <= hi && g_ndvt < 160; a += 4) {
+    const uint32_t* v = reinterpret_cast<const uint32_t*>(a);
+    if (v[2] != common || v[5] != common) continue;
+    if (!game_code_address(v[1]) || readable_bytes(reinterpret_cast<const void*>(v[1])) < sizeof thunk) continue;
+    if (memcmp(reinterpret_cast<const void*>(v[1]), thunk, sizeof thunk) != 0) continue;
+    g_dvt[g_ndvt++] = {a + 4, v[1]};
+  }
+  return g_ndvt;
+}
+
+void nr_set(bool on) {
+  if (on) nr_find_vtables();
+  uint32_t mine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&nr_deliver));
+  for (int i = 0; i < g_ndvt; ++i) put_ptr(g_dvt[i].slot, on ? mine : g_dvt[i].orig);
+  g_nr_on = on;
+}
+
+int find_dyn(const char* name) {
+  for (int i = 0; i < g_ndyn; ++i)
+    if (strcmp(g_dyn[i].name, name) == 0) return i;
+  return -1;
+}
+
+// A named entry in g_dyn that is not a code hook (records made by our own code).
+int tag_dyn(const char* name) {
+  int i = find_dyn(name);
+  if (i >= 0 || g_ndyn >= kMaxDyn) return i;
+  DynHook& h = g_dyn[g_ndyn];
+  snprintf(h.name, sizeof h.name, "%s", name);
+  h.site.addr = 0;
+  return g_ndyn++;
+}
+
+// netlog <file> [skip list] | netlog off | netlog: log every game message sent (netsend, with the payload) and
+// delivered (recv), with names, to the file. The skip list is comma-separated message names (default skips
+// O2O_SendPunkBusterData; "none" logs everything).
+void cmd_netlog(const std::vector<std::string>& a, Out& o) {
+  if (a.size() < 2) {
+    o.f("netlog %s, %d message names known, %d descriptor vtables, %u deliveries, capture %s\n", g_nr_on ? "on" : "off",
+        g_nnames.load(), g_ndvt, g_nr_count.load(), g_cap_on ? g_cap_path : "off");
+    return;
+  }
+  if (a[1] == "off") {
+    nr_set(false);
+    int i = find_dyn("netsend");
+    if (i >= 0) g_dyn[i].on = false;
+    g_cap_on = false;
+    o.f("netlog off\n");
+    return;
+  }
+  if (a.size() > 2) g_nr_skip = a[2] == "none" ? std::string(",") : "," + a[2] + ",";
+  if (find_dyn("netsend") < 0) {
+    std::vector<std::string> h = {"hook", "@1502790", "6", "netsend"};
+    cmd_hook(h, o);
+  }
+  int si = find_dyn("netsend");
+  g_send_tag = si;
+  if (si >= 0) {
+    g_dyn[si].on = true;
+    g_dyn[si].dump_src = 2;  // payload object
+    g_dyn[si].dump_len = 64;
+    g_dyn[si].dump_off = 0;
+  }
+  g_recv_tag = tag_dyn("recv");
+  nr_set(true);
+  o.f("netlog: send hook %s, %d descriptor vtables patched, %d names known\n", si >= 0 ? "on" : "MISSING", g_ndvt, g_nnames.load());
+  if (!g_cap_on) {
+    std::vector<std::string> c = {"hcap", a[1]};
+    cmd_hcap(c, o);
+  } else {
+    o.f("already capturing to %s\n", g_cap_path);
+  }
+}
+
+// msgs: the message names registered so far (desc, owner, name)
+void cmd_msgs(Out& o) {
+  int n = g_nnames.load();
+  for (int i = 0; i < n; ++i) o.f("@%x owner=%08x %s\n", g_names[i].desc - game_delta(), g_names[i].owner, g_names[i].name);
+  o.f("%d names\n", n);
+}
 
 // ---- hardware data watchpoints (DR0-DR3) ----
 // watch <slot 0-3> <addr> <1|2|4> <w|rw>  traps every write (or read/write) of that memory in any
@@ -1480,6 +1676,10 @@ const char kHelp[] =
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
     "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot build [name] [skin] | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
+    "hdump <i|name> <arg|ecx|off> [bytes] [deref off]   keep payload bytes   hcap <file>|off   stream records to a file\n"
+    "netlog <file> [skip,names|none] | netlog off | netlog   log every game message sent and delivered (names + payload)\n"
+    "msgs                      message names registered so far\n"
+    "contracts                 the contract table   bot contract [target]   bot who   bot killfix on|off   bot skip ...\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
@@ -1511,6 +1711,8 @@ std::string run(const std::string& line) {
   else if (c == "vpad") cmd_vpad(a, o);
   else if (c == "bot") cmd_bot(a, o);
   else if (c == "contracts") cmd_contracts(o);
+  else if (c == "netlog") cmd_netlog(a, o);
+  else if (c == "msgs") cmd_msgs(o);
   else if (c == "wlog") cmd_wlog(o);
   else if (c == "wclear") cmd_wclear(o);
   else if (c == "frames") o.f("%u\n", g_frames.load());
@@ -1576,6 +1778,31 @@ DWORD WINAPI server_thread(void*) {
   }
 }
 
+// [Debug] Autorun: console commands run once at start (one per line, # comments), output to acr-client.log.
+// [Debug] NetLog: start the message log (netlog) at start, so a PC without a console session still captures.
+void autorun() {
+  if (!g_cfg.autorun.empty()) {
+    std::wstring p = g_cfg.autorun;
+    if (p.size() < 2 || p[1] != L':') p = g_game_dir + p;
+    FILE* f = _wfopen(p.c_str(), L"r");
+    if (!f) CLOG_W("console: autorun file not found");
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+      std::string l = line;
+      while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) l.pop_back();
+      if (l.empty() || l[0] == '#') continue;
+      std::string out = run_guarded(l);
+      CLOG_I("autorun> %s\n%s", l.c_str(), out.c_str());
+    }
+    if (f) fclose(f);
+  }
+  if (!g_cfg.net_log.empty()) {
+    std::string cmd = "netlog " + g_cfg.net_log + (g_cfg.net_log_skip.empty() ? "" : " " + g_cfg.net_log_skip);
+    std::string out = run_guarded(cmd);
+    CLOG_I("%s\n%s", cmd.c_str(), out.c_str());
+  }
+}
+
 }  // namespace
 
 void console_install() {
@@ -1585,7 +1812,10 @@ void console_install() {
   InitializeCriticalSection(&g_wlock);
   AddVectoredExceptionHandler(1, &watch_handler);
   if (!hook_add(site::kGameModeUpdate, &on_frame, nullptr)) CLOG_W("console: no frame hook; only 'call now' works");
-  CreateThread(nullptr, 0, &server_thread, nullptr, 0, nullptr);
+  static const HookSite kMsgReg = {"msgreg", 0x14b5ed0, 6, {0x55, 0x8b, 0xec, 0x8b, 0x4d, 0x08}, -1};
+  if (!hook_add(kMsgReg, &on_msgreg, nullptr)) CLOG_W("console: no message-name hook");
+  autorun();
+  if (g_cfg.console) CreateThread(nullptr, 0, &server_thread, nullptr, 0, nullptr);
 }
 
 }  // namespace acrc

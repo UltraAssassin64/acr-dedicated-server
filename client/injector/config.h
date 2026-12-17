@@ -9,6 +9,7 @@ struct InjectorConfig {
   // [Server]
   std::string host = "127.0.0.1";                                   // where redirected hosts go
   std::vector<std::string> redirect_hosts = {"onlineconfigservice.ubi.com"};
+  unsigned http_port = 80;                                          // the server's online-config (HTTP) port
   // [Account]
   std::string username;
   std::wstring password;
@@ -41,6 +42,9 @@ struct InjectorConfig {
   bool probe = false;                                               // research logging hooks (probe.cpp)
   bool console = false;                                             // research console (console.cpp)
   unsigned console_port = 27999;                                    // on 127.0.0.1 only
+  std::wstring autorun;                                             // console commands run at start
+  std::string net_log;                                              // message log file (netlog) started at start
+  std::string net_log_skip;                                         // message names it leaves out (empty = default)
   // [Log]
   bool log = true;
   std::wstring log_file = L"acr-client.log";
