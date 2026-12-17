@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../common/log.h"
+#include "../common/text.h"
 #include "config.h"
 #include "game_sites.h"
 #include "hook.h"
@@ -120,10 +121,12 @@ std::vector<std::string> split(const std::string& line) {
   std::vector<std::string> out;
   std::string cur;
   int depth = 0;
+  bool quoted = false;  // "a path with spaces" is one argument
   for (char c : line) {
+    if (c == '"') { quoted = !quoted; continue; }
     if (c == '[') ++depth;
     if (c == ']') --depth;
-    if ((c == ' ' || c == '\t') && depth == 0) {
+    if ((c == ' ' || c == '\t') && depth == 0 && !quoted) {
       if (!cur.empty()) out.push_back(cur), cur.clear();
     } else cur += c;
   }
@@ -1797,7 +1800,9 @@ void autorun() {
     if (f) fclose(f);
   }
   if (!g_cfg.net_log.empty()) {
-    std::string cmd = "netlog " + g_cfg.net_log + (g_cfg.net_log_skip.empty() ? "" : " " + g_cfg.net_log_skip);
+    std::string path = g_cfg.net_log;
+    if (path.size() < 2 || path[1] != ':') path = narrow(g_game_dir) + path;  // relative = in the game folder
+    std::string cmd = "netlog \"" + path + "\"" + (g_cfg.net_log_skip.empty() ? "" : " " + g_cfg.net_log_skip);
     std::string out = run_guarded(cmd);
     CLOG_I("%s\n%s", cmd.c_str(), out.c_str());
   }
