@@ -10,6 +10,8 @@
 #include "nat/relay.h"
 #include "nat/upnp.h"
 #include <chrono>
+#include <mutex>
+#include <thread>
 #include "net/socket.h"
 #include "prudp/server.h"
 #include "services/registry.h"
@@ -24,14 +26,30 @@ struct App::Impl {
   std::unique_ptr<OnlineConfigServer> http;
   std::unique_ptr<NatCheckServer> nat;
   Relay relay;
-  // Router port mappings (upnp = true), renewed before their lease runs out, removed at shutdown.
+  // Router port mappings (upnp = true). A router can take ~0.5 s per mapping, so mapping and
+  // renewing run on their own thread and never stall the server; removed at shutdown.
   Upnp upnp;
+  bool upnp_found = false;
+  std::mutex upnp_mu;  // guards mapped
   std::vector<std::pair<const char*, uint16_t>> mapped;
+  std::thread upnp_thread;
+  std::atomic<bool> upnp_busy{false};
   std::chrono::steady_clock::time_point renew_at;
   static constexpr uint32_t kLease = 4 * 3600;
 
   void map_ports(bool log);
+  void map_async(bool log) {
+    if (upnp_busy.exchange(true)) return;
+    if (upnp_thread.joinable()) upnp_thread.join();
+    renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(kLease / 2);
+    upnp_thread = std::thread([this, log] {
+      map_ports(log);
+      upnp_busy = false;
+    });
+  }
   ~Impl() {
+    if (upnp_thread.joinable()) upnp_thread.join();
+    std::lock_guard<std::mutex> lk(upnp_mu);
     for (auto& m : mapped) upnp.remove(m.first, m.second);
     if (!mapped.empty()) LOGI("[upnp] removed %zu port mappings from the router", mapped.size());
   }
@@ -52,8 +70,8 @@ void App::Impl::map_ports(bool log) {
   for (auto& w : wanted_ports(ctx.cfg))
     if (upnp.add(w.first, w.second, kLease, "acr-dedicated")) ok.push_back(w);
   if (log) LOGI("[upnp] router %s: %zu port mappings to this PC (%s)", upnp.router().c_str(), ok.size(), upnp.internal_ip().c_str());
+  std::lock_guard<std::mutex> lk(upnp_mu);
   mapped = ok;
-  renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(kLease / 2);
 }
 
 App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
@@ -117,7 +135,7 @@ bool App::start() {
   }
   if (c.upnp) {
     if (d_->upnp.discover()) {
-      d_->map_ports(true);
+      d_->upnp_found = true;
       std::string ext = d_->upnp.external_ip();
       if (ctx.cfg.public_ip == "auto" && !ext.empty()) ctx.cfg.public_ip = ext;
       if (!ext.empty() && net::is_lan_ipv4(net::parse_ipv4(ext)))
@@ -137,7 +155,10 @@ bool App::start() {
   LOGI("public address handed to clients: %s", c.public_ip.c_str());
   if (ctx.cfg.behind_same_router(net::local_ip_towards(0x08080808)) || ctx.cfg.upnp) {
     LOGI("internet play: players outside your network use %s; players on it get this PC's own address", c.public_ip.c_str());
-    if (d_->mapped.empty()) {
+    if (d_->upnp_found) {
+      LOGI("[upnp] asking the router %s to open the ports (in the background)", d_->upnp.router().c_str());
+      d_->map_async(true);
+    } else {
       std::string list;
       for (auto& w : wanted_ports(c)) {
         if (w.second >= c.relay_port_base && w.second < c.relay_port_base + c.relay_slots && w.second != c.relay_port_base) continue;
@@ -166,7 +187,7 @@ void App::poll(int timeout_ms) {
   d_->nat->poll();
   d_->relay.poll();
   if (d_->http->fd() >= 0) d_->http->poll();
-  if (!d_->mapped.empty() && std::chrono::steady_clock::now() >= d_->renew_at) d_->map_ports(false);
+  if (d_->upnp_found && std::chrono::steady_clock::now() >= d_->renew_at) d_->map_async(false);
 }
 
 void App::run(const std::atomic<bool>& stop) {
