@@ -16,6 +16,7 @@
 #include "prudp/packet.h"
 #include "rmc/message.h"
 #include "rmc/stream.h"
+#include "services/registry.h"
 #include "store/store.h"
 
 static int g_fail = 0;
@@ -239,7 +240,80 @@ static void test_internet_addresses() {
   CHECK(ports.size() == 2 && ports[0] == 7959 && ports[1] == 9100);
 }
 
+// Friend requests: the game lists requests sent TO it with GetDetailedList(2, reversed = true)
+// (TaskRDV_GetFriendshipInvites) and the ones it sent with (2, false).
+static void test_friend_requests() {
+  acr::ServerContext ctx;
+  ctx.store.open("acr_test_data", 15);
+  auto a = ctx.store.login("friend_a_" + std::to_string(std::rand()), "pw");
+  auto b = ctx.store.login("friend_b_" + std::to_string(std::rand()), "pw");
+  auto c3 = ctx.store.login("friend_c_" + std::to_string(std::rand()), "pw");
+  CHECK(a && b && c3);
+  if (!a || !b || !c3) return;
+  acr::Dispatcher d;
+  acr::register_game_services(d);
+  auto conn = [](uint32_t pid) { auto c = std::make_shared<acr::prudp::Connection>(); c->pid = pid; return c; };
+  auto ca = conn(*a), cb = conn(*b), cc = conn(*c3);
+  auto call = [&](const acr::prudp::ConnectionPtr& c, uint32_t method, const std::vector<uint8_t>& body) {
+    acr::rmc::Message m;
+    m.proto = 20;
+    m.method = method;
+    m.call_id = 1;
+    m.body = body;
+    auto resp = acr::rmc::parse(d.dispatch(c, ctx, m, "test"));
+    return resp ? resp->body : std::vector<uint8_t>{};
+  };
+  auto list = [&](const acr::prudp::ConnectionPtr& c, uint8_t rel, bool reversed) {
+    acr::rmc::Writer w;
+    w.u8(rel).boolean(reversed);
+    auto body = call(c, 12, w.take());  // Reader keeps a reference
+    acr::rmc::Reader r(body);
+    std::vector<uint32_t> pids;
+    for (uint32_t n = r.u32(); n--;) {
+      pids.push_back(r.u32());
+      r.string(); r.u8(); r.u32(); r.string();
+    }
+    return pids;
+  };
+  auto u32 = [](uint32_t v) { acr::rmc::Writer w; w.u32(v); return w.take(); };
+  // A sends B a request (20.3 AddFriendWithDetails(pid, details, message)).
+  {
+    acr::rmc::Writer w;
+    w.u32(*b).u32(0).string("hi");
+    auto body = call(ca, 3, w.take());
+    acr::rmc::Reader r(body);
+    CHECK(r.u32() == *b);
+    r.string();
+    CHECK(r.u8() == 2);  // pending
+  }
+  CHECK(list(cb, 2, true) == std::vector<uint32_t>{*a});   // B sees the request it received
+  CHECK(list(cb, 2, false).empty());
+  CHECK(list(ca, 2, false) == std::vector<uint32_t>{*b});  // A sees the request it sent
+  CHECK(list(ca, 2, true).empty());
+  // A cannot accept its own request; B can.
+  CHECK(call(ca, 5, u32(*b)) == std::vector<uint8_t>{0});
+  CHECK(call(cb, 5, u32(*a)) == std::vector<uint8_t>{1});
+  CHECK(list(ca, 1, false) == std::vector<uint32_t>{*b});
+  CHECK(list(cb, 1, false) == std::vector<uint32_t>{*a});
+  CHECK(list(ca, 2, false).empty() && list(cb, 2, true).empty());
+  // Two requests crossing: C asks A, then A adds C back -> friends without an accept.
+  {
+    acr::rmc::Writer w;
+    w.u32(*a).u32(0).string("");
+    call(cc, 3, w.take());
+    acr::rmc::Writer w2;
+    w2.u32(*c3).u32(0).string("");
+    auto body = call(ca, 3, w2.take());
+    acr::rmc::Reader r(body);
+    r.u32(); r.string();
+    CHECK(r.u8() == 1);
+  }
+  CHECK(ctx.store.by_pid(*a)->friends.count(*c3) && ctx.store.by_pid(*c3)->friends.count(*a));
+  CHECK(list(cc, 2, false).empty() && list(ca, 2, true).empty());
+}
+
 int main() {
+  test_friend_requests();
   test_internet_addresses();
   test_sha256();
   test_client_manifest();

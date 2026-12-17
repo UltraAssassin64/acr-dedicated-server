@@ -48,15 +48,36 @@ void presence_changed(ServerContext& ctx, uint32_t pid, bool online) {
 
 void register_game_services(Dispatcher& d) {
   // ---- Friends (20) -------------------------------------------------------------------------
+  // A pending request from A to B is stored as A in B's friend_requests_in.
+  // Both become friends; tells the other side (1001 accepted) and swaps presence.
+  static auto make_friends = [](Call& c, Account* me, Account* them) {
+    me->friends.insert(them->pid);
+    them->friends.insert(me->pid);
+    me->friend_requests_in.erase(them->pid);
+    them->friend_requests_in.erase(me->pid);
+    c.ctx.store.save(me->pid);
+    c.ctx.store.save(them->pid);
+    c.ctx.notify(them->pid, me->pid, kNotifyFriendRequest, me->pid, 1, me->name, 0);
+    if (c.ctx.is_online(them->pid)) c.ctx.notify(me->pid, them->pid, kNotifyPresence, them->pid, 1, them->name, 0);
+    c.ctx.notify(them->pid, me->pid, kNotifyPresence, me->pid, 1, me->name, 0);
+  };
   auto add_friend = [](Call& c, Account* target) {
     auto* me = c.ctx.store.by_pid(c.conn->pid);
     if (!me || !target || target->pid == me->pid) { c.error = rmc::kErrInvalidUsername; return; }
-    if (!me->friends.count(target->pid)) {
+    uint8_t rel = 2;  // pending
+    if (me->friends.count(target->pid)) {
+      rel = 1;
+    } else if (me->friend_requests_in.erase(target->pid)) {
+      // They already asked me: adding them back is the same as accepting.
+      make_friends(c, me, target);
+      rel = 1;
+    } else {
       target->friend_requests_in.insert(me->pid);
       c.ctx.store.save(target->pid);
       c.ctx.notify(target->pid, me->pid, kNotifyFriendRequest, me->pid, 2, me->name, 0);
     }
-    c.out.u32(target->pid).string(target->name).u8(1).u32(0);
+    LOGI("[friends] %s -> %s: %s", me->name.c_str(), target->name.c_str(), rel == 1 ? "friends" : "request sent");
+    c.out.u32(target->pid).string(target->name).u8(rel).u32(0);
   };
   // 20.3 AddFriendWithDetails(pid, details, message)
   d.add(20, 3, [add_friend](Call& c) { add_friend(c, c.ctx.store.by_pid(c.in.u32())); });
@@ -67,17 +88,10 @@ void register_game_services(Dispatcher& d) {
     uint32_t other = c.in.u32();
     auto* me = c.ctx.store.by_pid(c.conn->pid);
     auto* them = c.ctx.store.by_pid(other);
-    bool ok = me && them && me->friend_requests_in.erase(other);
-    if (ok) {
-      me->friends.insert(other);
-      them->friends.insert(me->pid);
-      them->friend_requests_in.erase(me->pid);
-      c.ctx.store.save(me->pid);
-      c.ctx.store.save(other);
-      c.ctx.notify(other, me->pid, kNotifyFriendRequest, me->pid, 1, me->name, 0);
-      if (c.ctx.is_online(other)) c.ctx.notify(me->pid, other, kNotifyPresence, other, 1, them->name, 0);
-      c.ctx.notify(other, me->pid, kNotifyPresence, me->pid, 1, me->name, 0);
-    }
+    bool ok = me && them && me->friend_requests_in.count(other);
+    if (ok) make_friends(c, me, them);
+    if (me) LOGI("[friends] %s accepts %s: %s", me->name.c_str(), them ? them->name.c_str() : "?",
+                 ok ? "friends" : "no request from them");
     c.out.u8(ok ? 1 : 0);
   });
   // 20.6 DeclineFriendship(pid) -> bool
@@ -101,14 +115,17 @@ void register_game_services(Dispatcher& d) {
     c.out.u8(1);
   });
   // 20.12 GetDetailedList(relationship, reversed) -> list<(pid, name, relationship, details, status)>
+  // Not reversed = players I have that relationship with, reversed = players who have it with me.
+  // So (2, false) = requests I sent, (2, true) = requests sent to me: the game's
+  // TaskRDV_GetFriendshipInvites (@1ad9e60) asks for (2, true).
   d.add(20, 12, [](Call& c) {
     uint8_t rel = c.in.u8();
     bool reversed = c.in.remaining() ? c.in.boolean() : false;
     auto* me = c.ctx.store.by_pid(c.conn->pid);
     std::vector<uint32_t> pids;
     if (me && rel == 1) pids.assign(me->friends.begin(), me->friends.end());
-    if (me && rel == 2 && !reversed) pids.assign(me->friend_requests_in.begin(), me->friend_requests_in.end());
-    if (me && rel == 2 && reversed)
+    if (me && rel == 2 && reversed) pids.assign(me->friend_requests_in.begin(), me->friend_requests_in.end());
+    if (me && rel == 2 && !reversed)
       for (uint32_t p = Store::kFirstPid; auto* a = c.ctx.store.by_pid(p); p++)
         if (a->friend_requests_in.count(me->pid)) pids.push_back(p);
     c.out.u32((uint32_t)pids.size());
