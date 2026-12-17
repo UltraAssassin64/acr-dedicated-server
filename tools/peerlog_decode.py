@@ -61,12 +61,14 @@ def do_describe(m, depth=0):
                 out += do_describe(b[o + 4:o + 4 + n], depth + 1)
                 o += 4 + n
             return out
-        if t == 0:
-            s1, o = qstring(b, 0)
+        if t == 0:  # AuthenticationInfo (3 x u8, 4 x u32, @1c75110) + StationIdentification (2 strings, 2 x u32)
+            auth = "%d,%d,%d,%08x,%08x,%08x,%08x" % (b[0], b[1], b[2], u(b, 3, 4), u(b, 7, 4), u(b, 11, 4), u(b, 15, 4))
+            s1, o = qstring(b, 19)
             s2, o = qstring(b, o)
-            d = "JOIN_REQUEST %r %r %08x %08x rest %s" % (s1, s2, u(b, o, 4), u(b, o + 4, 4), b[o + 8:].hex())
-        elif t == 1:
-            d = "JOIN_RESPONSE %d rest %s" % (b[0], b[1:].hex())
+            d = "JOIN_REQUEST auth %s station %r %r %08x %08x rest %s" % (auth, s1, s2, u(b, o, 4), u(b, o + 4, 4),
+                                                                        b[o + 8:].hex())
+        elif t == 1:  # 1 = accepted + 2 x u32, 2 = refused + reason string, else u32 (@1cb1380)
+            d = "JOIN_RESPONSE %d: %s" % (b[0], ("%08x %08x" % (u(b, 1, 4), u(b, 5, 4))) if b[0] == 1 else b[1:].hex())
         elif t == 2:
             d = "UPDATE %s ds %d: %s" % (h(u(b, 0, 4)), b[4], b[5:].hex())
         elif t == 4:
