@@ -35,6 +35,7 @@
 #include "config.h"
 #include "game_sites.h"
 #include "hook.h"
+#include "navgraph.h"
 
 namespace acrc {
 namespace {
@@ -1001,15 +1002,7 @@ void cmd_vpad(const std::vector<std::string>& a, Out& o) {
 // sites for its duration); single-bot commands act on the selected slot (bot sel <i>).
 constexpr int kMaxBots = 7;
 
-struct NavGraph;
 const NavGraph* nav_current();  // null unless `bot routes on` and a navmesh graph exists
-struct NavAStar {  // search buffers (one per thread that plans)
-  std::vector<float> gs;
-  std::vector<int> came;
-  std::vector<uint32_t> stamp;
-  uint32_t cur = 0;
-};
-bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const float* e, std::vector<float>& out, int* expanded = nullptr);
 std::atomic<int> g_nav_busy{0};  // game thread is planning on the current graph
 NavAStar g_astar;                 // the game thread's
 
@@ -1040,6 +1033,8 @@ struct BotDrv {
   uint32_t unsticks = 0;
   // routes (bot routes on): navmesh waypoints to the goal, re-planned every second or when the goal moves 3 m
   std::vector<float> route;
+  std::vector<uint8_t> route_jump;  // per waypoint: 1 = freerun to reach it (climb, jump, drop)
+  bool wp_jump = false;             // the current waypoint is a freerun step
   size_t ri = 0;
   uint32_t route_ms = 0;
   float rg[3] = {0, 0, 0};
@@ -1131,6 +1126,7 @@ void bot_steer(BotDrv& b, float want, float dz, uint32_t now, float& ang, bool& 
 // The point to steer at for a goal: the next navmesh waypoint when routes are on and one exists, else the goal.
 void bot_route_point(BotDrv& b, const float* pos, const float* goal, uint32_t now, float* out) {
   memcpy(out, goal, 12);
+  b.wp_jump = false;
   const NavGraph* g = nav_current();
   if (!g) { b.route_state = 0; return; }
   float gx = goal[0] - b.rg[0], gy = goal[1] - b.rg[1], gz = goal[2] - b.rg[2];
@@ -1142,7 +1138,7 @@ void bot_route_point(BotDrv& b, const float* pos, const float* goal, uint32_t no
     ++b.plans;
     float p[3] = {pos[0], pos[1], pos[2]};
     g_nav_busy.fetch_add(1);
-    bool ok = nav_route(g, g_astar, p, goal, b.route);
+    bool ok = nav_route(g, g_astar, p, goal, b.route, nullptr, &b.route_jump);
     g_nav_busy.fetch_sub(1);
     if (ok) {
       b.route_state = 1;
@@ -1150,6 +1146,7 @@ void bot_route_point(BotDrv& b, const float* pos, const float* goal, uint32_t no
       b.route_state = 2;
       ++b.plan_fails;
       b.route.clear();
+      b.route_jump.clear();
     }
     n = b.route.size() / 3;
   }
@@ -1157,10 +1154,15 @@ void bot_route_point(BotDrv& b, const float* pos, const float* goal, uint32_t no
   while (b.ri + 1 < n) {  // passed close to this waypoint: take the next
     const float* w = &b.route[b.ri * 3];
     float dx = w[0] - pos[0], dy = w[1] - pos[1];
-    if (dx * dx + dy * dy > 1.44f) break;
+    float dz = w[2] - pos[2];
+    // a freerun step counts as reached only once we're up (or down) there too
+    if (dx * dx + dy * dy > 1.44f || (b.ri < b.route_jump.size() && b.route_jump[b.ri] && fabsf(dz) > 1.2f)) break;
     ++b.ri;
   }
-  if (b.ri < n) memcpy(out, &b.route[b.ri * 3], 12);
+  if (b.ri < n) {
+    memcpy(out, &b.route[b.ri * 3], 12);
+    b.wp_jump = b.ri < b.route_jump.size() && b.route_jump[b.ri];
+  }
 }
 
 void bot_tick_one(BotDrv& b) {
@@ -1220,7 +1222,7 @@ void bot_tick_one(BotDrv& b) {
     float sp[3], ang;
     bot_route_point(b, pos, tp, now, sp);
     float sx = sp[0] - x, sy = sp[1] - y;
-    bool run = b.run && hd > 4.0f;
+    bool run = (b.run && hd > 4.0f) || b.wp_jump;
     bot_steer(b, atan2f(sy, sx), b.route_state == 1 ? sp[2] - pos[2] : dz, now, ang, run);
     float stick = wrap_pi(ang - b.cam);
     b.last_stick = stick;
@@ -1239,6 +1241,7 @@ void bot_tick_one(BotDrv& b) {
   bool run = b.run && dist > 2.0f;
   float goal[3] = {b.tx, b.ty, pos[2]}, sp[3];
   bot_route_point(b, pos, goal, now, sp);
+  if (b.wp_jump) run = true;
   float ang = atan2f(sp[1] - y, sp[0] - x);
   if (b.route_state == 1 && (sp[0] != b.tx || sp[1] != b.ty)) mag = 1.0f;  // full speed between waypoints
   if (dist > 2.0f) bot_steer(b, ang, 0, now, ang, run);
@@ -1969,9 +1972,11 @@ void bb_tick() {
 // NavMesh (load @17e7870): +0 vertices (vec4), +4 count; +c triangles (0x14 each), +10 count; +18 u16 vertex
 //   indices (3 per triangle), +1c count; +24 u8 array, +28 count; +30 vec4; +40 bounds {min xyz, max xyz, f};
 //   +64 / +68 refs; +6c flags.
-// Triangle (load @1634050 + @162b810): +4 u16, +6 3 x u16 (neighbours?), +c u16* refs, +10..+13 u8 counts
-//   (their sum = number of refs).
-// MetaLink (load @163dd70): +0 ref, +4 / +6 packed element refs {2, 8, 6 bits}, +8 6-byte elements (count +e),
+// Triangle (load @1634050 + @162b810): +4 u16, +6 3 x s16 neighbour in the same mesh across edge q = vertex q ->
+//   q+1 (negative -28..-30 = open edge), +c u16* refs, +10..+13 u8 counts (their sum = number of refs).
+// MetaLink (load @163dd70): +0 ref, +4 / +6 packed element refs {2, 8, 6 bits}, +8 6-byte elements
+//   {u16 triangle, u16 mesh, u16 manager id (+70)} (count +c, +e = count | 0x4000); they join ground to ledges,
+//   so they are climbs / jumps / drops (first live dump: 1565 links join 186 walkable parts into 55),
 //   +10 12-byte elements (count +16), +18 u16 type bits {7, 5, 4}, +20 flags.
 // `nav` lists them, `nav at` finds the triangle under a point, `nav dump <file>` writes everything as text so
 // routes can be worked out offline before the bot code uses them.
@@ -2040,42 +2045,25 @@ bool nav_at(const uint32_t* mgrs, int nm, float x, float y, float z, NavTri& bes
   return any;
 }
 
-// ---- routes: A* over the navmesh triangles ----
+// ---- routes: A* over the navmesh triangles (graph code in navgraph.h) ----
 // The graph is built from the navmesh managers on the console thread (`nav build`, or `bot routes on`) and
-// published with one pointer swap; bots plan on the game thread. Triangles are linked where they share an edge
-// (vertex positions rounded to 5 cm, so meshes that meet at the same points connect too). Meta links (climbs,
-// jumps) aren't used yet: where the mesh has no route the bot steers straight and the unstick moves climb.
-struct NavGraph {
-  std::vector<float> tv;      // 9 floats per triangle: its 3 vertices
-  std::vector<float> c;       // 3 per triangle: centre
-  std::vector<int> ofs, nb;   // neighbours of t: nb[ofs[t] .. ofs[t + 1])
-  std::vector<float> portal;  // 3 per nb entry: middle of the shared edge
-  std::vector<int> comp;      // connected component of each triangle
-  float gx0 = 0, gy0 = 0, cell = 4.0f;
-  int gw = 0, gh = 0;
-  std::vector<int> gofs, gtri;  // grid cell -> triangles touching it
-  int tris = 0, links = 0, managers = 0, comps = 0;
-  uint32_t build_ms = 0;
-};
+// published with one pointer swap; bots plan on the game thread.
 std::atomic<NavGraph*> g_nav{nullptr};
 NavGraph* g_nav_old = nullptr;  // freed at the next build (a bot may still be using it this frame)
 std::atomic<bool> g_routes{false};
-
-uint64_t nav_vkey(const float* p) {
-  int64_t x = static_cast<int64_t>(floorf(p[0] * 20.0f + 0.5f)), y = static_cast<int64_t>(floorf(p[1] * 20.0f + 0.5f)),
-          z = static_cast<int64_t>(floorf(p[2] * 20.0f + 0.5f));
-  return (static_cast<uint64_t>(x) & 0x1fffff) | ((static_cast<uint64_t>(y) & 0x1fffff) << 21) |
-         ((static_cast<uint64_t>(z) & 0x1fffff) << 42);
-}
 
 NavGraph* nav_build(Out& o) {
   uint32_t t0 = GetTickCount();
   uint32_t mgrs[64];
   int nm = nav_find(mgrs, 64);
-  NavGraph* g = new NavGraph;
-  g->managers = nm;
+  NavInput in;
+  // graph triangle index of (manager id, mesh, triangle), for the meta link elements
+  std::unordered_map<uint64_t, int> tri_of;
+  auto tkey = [](uint32_t id, uint32_t mesh, uint32_t t) {
+    return (static_cast<uint64_t>(id & 0xffff) << 32) | (static_cast<uint64_t>(mesh & 0xffff) << 16) | (t & 0xffff);
+  };
   for (int m = 0; m < nm; ++m) {
-    uint32_t arr = rd(mgrs[m] + 0x20), meshes = rdw(mgrs[m] + 0x26) & 0x3fff;
+    uint32_t arr = rd(mgrs[m] + 0x20), meshes = rdw(mgrs[m] + 0x26) & 0x3fff, id = rdw(mgrs[m] + 0x70);
     for (uint32_t k = 0; k < meshes; ++k) {
       uint32_t ms = arr + k * 0xc0;
       uint32_t verts = rd(ms), nv = rd(ms + 4), nt = rd(ms + 0x10), idx = rd(ms + 0x18);
@@ -2084,107 +2072,38 @@ NavGraph* nav_build(Out& o) {
       for (uint32_t t = 0; t < nt; ++t) {
         uint16_t i[3] = {ix[t * 3], ix[t * 3 + 1], ix[t * 3 + 2]};
         if (i[0] >= nv || i[1] >= nv || i[2] >= nv) continue;
+        tri_of[tkey(id, k, t)] = static_cast<int>(in.tv.size() / 9);
         for (int j = 0; j < 3; ++j) {
           const float* v = reinterpret_cast<const float*>(verts + i[j] * 16);
-          g->tv.push_back(v[0]);
-          g->tv.push_back(v[1]);
-          g->tv.push_back(v[2]);
+          in.tv.push_back(v[0]);
+          in.tv.push_back(v[1]);
+          in.tv.push_back(v[2]);
         }
       }
     }
   }
-  int n = static_cast<int>(g->tv.size() / 9);
-  g->tris = n;
-  g->c.resize(n * 3);
-  float mn[2] = {1e9f, 1e9f}, mx[2] = {-1e9f, -1e9f};
-  for (int t = 0; t < n; ++t) {
-    const float* v = &g->tv[t * 9];
-    for (int a = 0; a < 3; ++a) g->c[t * 3 + a] = (v[a] + v[3 + a] + v[6 + a]) / 3;
-    for (int j = 0; j < 3; ++j) {
-      mn[0] = fminf(mn[0], v[j * 3]); mx[0] = fmaxf(mx[0], v[j * 3]);
-      mn[1] = fminf(mn[1], v[j * 3 + 1]); mx[1] = fmaxf(mx[1], v[j * 3 + 1]);
-    }
-  }
-  // shared edges
-  std::unordered_map<uint64_t, int> first;  // edge key -> triangle * 3 + edge
-  first.reserve(static_cast<size_t>(n) * 2);
-  std::vector<std::pair<int, int>> pairs;  // (a*3+ea, b*3+eb)
-  for (int t = 0; t < n; ++t)
-    for (int e = 0; e < 3; ++e) {
-      uint64_t k1 = nav_vkey(&g->tv[t * 9 + e * 3]), k2 = nav_vkey(&g->tv[t * 9 + ((e + 1) % 3) * 3]);
-      if (k1 == k2) continue;
-      if (k1 > k2) std::swap(k1, k2);
-      uint64_t key = k1 * 0x9E3779B97F4A7C15ull ^ (k2 + 0x7f4a7c15ull + (k1 << 6) + (k1 >> 2));
-      auto it = first.find(key);
-      if (it == first.end()) first.emplace(key, t * 3 + e);
-      else if (it->second / 3 != t) pairs.push_back({it->second, t * 3 + e});
-    }
-  g->ofs.assign(n + 1, 0);
-  for (auto& p : pairs) { g->ofs[p.first / 3 + 1]++; g->ofs[p.second / 3 + 1]++; }
-  for (int t = 0; t < n; ++t) g->ofs[t + 1] += g->ofs[t];
-  g->nb.resize(g->ofs[n]);
-  g->portal.resize(g->ofs[n] * 3);
-  std::vector<int> fill(g->ofs.begin(), g->ofs.end() - 1);
-  for (auto& p : pairs) {
-    int a = p.first / 3, ea = p.first % 3, b = p.second / 3;
-    const float* v0 = &g->tv[a * 9 + ea * 3];
-    const float* v1 = &g->tv[a * 9 + ((ea + 1) % 3) * 3];
-    float mid[3] = {(v0[0] + v1[0]) / 2, (v0[1] + v1[1]) / 2, (v0[2] + v1[2]) / 2};
-    int ia = fill[a]++, ib = fill[b]++;
-    g->nb[ia] = b;
-    g->nb[ib] = a;
-    memcpy(&g->portal[ia * 3], mid, 12);
-    memcpy(&g->portal[ib * 3], mid, 12);
-  }
-  g->links = static_cast<int>(pairs.size());
-  // components
-  g->comp.assign(n, -1);
-  std::vector<int> st;
-  for (int t = 0; t < n; ++t) {
-    if (g->comp[t] >= 0) continue;
-    int id = g->comps++;
-    st.push_back(t);
-    g->comp[t] = id;
-    while (!st.empty()) {
-      int u = st.back();
-      st.pop_back();
-      for (int j = g->ofs[u]; j < g->ofs[u + 1]; ++j)
-        if (g->comp[g->nb[j]] < 0) { g->comp[g->nb[j]] = id; st.push_back(g->nb[j]); }
-    }
-  }
-  // grid
-  if (n) {
-    g->gx0 = mn[0];
-    g->gy0 = mn[1];
-    g->cell = 4.0f;
-    while ((mx[0] - mn[0]) / g->cell > 1024 || (mx[1] - mn[1]) / g->cell > 1024) g->cell *= 2;
-    g->gw = static_cast<int>((mx[0] - mn[0]) / g->cell) + 1;
-    g->gh = static_cast<int>((mx[1] - mn[1]) / g->cell) + 1;
-    g->gofs.assign(g->gw * g->gh + 1, 0);
-    for (int pass = 0; pass < 2; ++pass) {
-      if (pass == 1) {
-        for (size_t i = 1; i < g->gofs.size(); ++i) g->gofs[i] += g->gofs[i - 1];
-        g->gtri.resize(g->gofs.back());
-        fill.assign(g->gofs.begin(), g->gofs.end() - 1);
+  // meta links (climbs, jumps, drops): +8 elements of 6 bytes {u16 triangle, u16 mesh, u16 manager id}, count +c
+  for (int m = 0; m < nm; ++m) {
+    uint32_t arr = rd(mgrs[m] + 0x28), nl = rdw(mgrs[m] + 0x2e) & 0x3fff;
+    if (nl > 20000 || !readable(arr, nl * 0x24)) continue;
+    for (uint32_t l = 0; l < nl; ++l) {
+      uint32_t lk = arr + l * 0x24, el = rd(lk + 8), ne = rdw(lk + 0xc);
+      if (!ne || ne > 1000 || !readable(el, ne * 6)) continue;
+      std::vector<int> v;
+      for (uint32_t e = 0; e < ne; ++e) {
+        auto it = tri_of.find(tkey(rdw(el + e * 6 + 4), rdw(el + e * 6 + 2), rdw(el + e * 6)));
+        if (it != tri_of.end()) v.push_back(it->second);
       }
-      for (int t = 0; t < n; ++t) {
-        const float* v = &g->tv[t * 9];
-        float x0 = fminf(v[0], fminf(v[3], v[6])), x1 = fmaxf(v[0], fmaxf(v[3], v[6]));
-        float y0 = fminf(v[1], fminf(v[4], v[7])), y1 = fmaxf(v[1], fmaxf(v[4], v[7]));
-        int cx0 = static_cast<int>((x0 - g->gx0) / g->cell), cx1 = static_cast<int>((x1 - g->gx0) / g->cell);
-        int cy0 = static_cast<int>((y0 - g->gy0) / g->cell), cy1 = static_cast<int>((y1 - g->gy0) / g->cell);
-        for (int cy = cy0; cy <= cy1 && cy < g->gh; ++cy)
-          for (int cx = cx0; cx <= cx1 && cx < g->gw; ++cx) {
-            int ci = cy * g->gw + cx;
-            if (pass == 0) g->gofs[ci + 1]++;
-            else g->gtri[fill[ci]++] = t;
-          }
-      }
+      if (v.size() >= 2) in.links.push_back(std::move(v));
     }
   }
+  NavGraph* g = nav_build_graph(in);
+  g->managers = nm;
   g->build_ms = GetTickCount() - t0;
-  o.f("navmesh graph: %d managers, %d triangles, %d links, %d connected parts, grid %dx%d of %.0f m, %u ms\n", nm, n,
-      g->links, g->comps, g->gw, g->gh, g->cell, g->build_ms);
+  o.f("navmesh graph: %d managers, %d triangles, %d walk links, %d seams, %d jumps (from %d meta links), %d parts "
+      "(%d on foot), grid %dx%d of %.0f m, %u ms\n",
+      nm, g->tris, g->links, g->seams, g->jumps, g->metalinks, g->comps, g->walk_comps, g->gw, g->gh, g->cell,
+      g->build_ms);
   return g;
 }
 
@@ -2193,131 +2112,6 @@ void nav_publish(NavGraph* g) {
   for (int i = 0; i < 50 && g_nav_busy.load(); ++i) Sleep(2);  // let a plan on the old graph finish
   delete g_nav_old;  // the one before: nobody can still hold it
   g_nav_old = old;
-}
-
-// Triangle under (x, y) nearest in height (within maxdz); else, if near, the closest triangle centre within 3 m.
-int nav_locate(const NavGraph* g, float x, float y, float z, float maxdz, bool near_ok) {
-  if (!g || !g->tris) return -1;
-  int cx = static_cast<int>((x - g->gx0) / g->cell), cy = static_cast<int>((y - g->gy0) / g->cell);
-  int best = -1;
-  float bestdz = maxdz;
-  for (int pass = 0; pass < 2 && best < 0; ++pass) {
-    float bestd2 = 9.0f;
-    int r = pass;
-    for (int yy = cy - r; yy <= cy + r; ++yy)
-      for (int xx = cx - r; xx <= cx + r; ++xx) {
-        if (xx < 0 || yy < 0 || xx >= g->gw || yy >= g->gh) continue;
-        int ci = yy * g->gw + xx;
-        for (int j = g->gofs[ci]; j < g->gofs[ci + 1]; ++j) {
-          int t = g->gtri[j];
-          const float* a = &g->tv[t * 9];
-          const float* b = a + 3;
-          const float* c = a + 6;
-          if (pass == 0) {
-            float d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
-            if (fabsf(d) < 1e-6f) continue;
-            float l0 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d;
-            float l1 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d;
-            float l2 = 1 - l0 - l1;
-            if (l0 < -1e-3f || l1 < -1e-3f || l2 < -1e-3f) continue;
-            float dz = fabsf(l0 * a[2] + l1 * b[2] + l2 * c[2] - z);
-            if (dz < bestdz) { bestdz = dz; best = t; }
-          } else if (near_ok) {
-            const float* m = &g->c[t * 3];
-            float dx = m[0] - x, dy = m[1] - y, dz = fabsf(m[2] - z);
-            if (dz < maxdz && dx * dx + dy * dy < bestd2) { bestd2 = dx * dx + dy * dy; best = t; }
-          }
-        }
-      }
-  }
-  return best;
-}
-
-// Is the straight line a -> b on the mesh with room for a body? Sampled every 0.4 m; each sample and the points
-// 0.3 m to either side must be over a triangle near the line's height (so routes don't cut wall corners).
-bool nav_walkable(const NavGraph* g, const float* a, const float* b) {
-  float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
-  float len = sqrtf(dx * dx + dy * dy);
-  if (len < 0.01f) return true;
-  float px = -dy / len * 0.3f, py = dx / len * 0.3f;
-  int steps = static_cast<int>(len / 0.4f) + 1;
-  for (int s = 1; s < steps; ++s) {
-    float f = static_cast<float>(s) / steps;
-    float x = a[0] + dx * f, y = a[1] + dy * f, z = a[2] + dz * f;
-    if (nav_locate(g, x, y, z, 1.2f, false) < 0 || nav_locate(g, x + px, y + py, z, 1.2f, false) < 0 ||
-        nav_locate(g, x - px, y - py, z, 1.2f, false) < 0)
-      return false;
-  }
-  return true;
-}
-
-// A* from (s) to (e); out = waypoints xyz (portal middles, shortened where the straight line stays on the mesh),
-// ending at e. Returns false when either end is off the mesh or they aren't connected.
-bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const float* e, std::vector<float>& out, int* expanded) {
-  out.clear();
-  int a = nav_locate(g, s[0], s[1], s[2], 2.5f, true), z = nav_locate(g, e[0], e[1], e[2], 2.5f, true);
-  if (a < 0 || z < 0 || g->comp[a] != g->comp[z]) return false;
-  if (a == z) { out.assign(e, e + 3); return true; }
-  int n = g->tris;
-  std::vector<float>& gs = w.gs;
-  std::vector<int>& came = w.came;
-  std::vector<uint32_t>& stamp = w.stamp;
-  if (static_cast<int>(gs.size()) < n) { gs.resize(n); came.resize(n); stamp.assign(n, 0); w.cur = 0; }
-  if (++w.cur == 0) { std::fill(stamp.begin(), stamp.end(), 0); w.cur = 1; }
-  uint32_t cur = w.cur;
-  auto h = [&](int t) {
-    const float* p = &g->c[t * 3];
-    return sqrtf((p[0] - e[0]) * (p[0] - e[0]) + (p[1] - e[1]) * (p[1] - e[1]) + (p[2] - e[2]) * (p[2] - e[2]));
-  };
-  typedef std::pair<float, int> QE;
-  std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
-  stamp[a] = cur; gs[a] = 0; came[a] = -1;
-  q.push({h(a), a});
-  int exp = 0;
-  bool found = false;
-  while (!q.empty() && exp < 80000) {
-    QE top = q.top();
-    q.pop();
-    int u = top.second;
-    if (top.first > gs[u] + h(u) + 1e-3f) continue;  // stale entry
-    ++exp;
-    if (u == z) { found = true; break; }
-    const float* pu = &g->c[u * 3];
-    for (int j = g->ofs[u]; j < g->ofs[u + 1]; ++j) {
-      int v = g->nb[j];
-      const float* pv = &g->c[v * 3];
-      float step = sqrtf((pv[0] - pu[0]) * (pv[0] - pu[0]) + (pv[1] - pu[1]) * (pv[1] - pu[1]) +
-                         (pv[2] - pu[2]) * (pv[2] - pu[2]));
-      float ng = gs[u] + step;
-      if (stamp[v] == cur && ng >= gs[v]) continue;
-      stamp[v] = cur; gs[v] = ng; came[v] = u;
-      q.push({ng + h(v), v});
-    }
-  }
-  if (expanded) *expanded = exp;
-  if (!found) return false;
-  std::vector<int> chain;
-  for (int t = z; t >= 0; t = came[t]) chain.push_back(t);
-  std::reverse(chain.begin(), chain.end());
-  std::vector<float> pts(s, s + 3);  // start, portals, end
-  for (size_t i = 0; i + 1 < chain.size(); ++i) {
-    int u = chain[i], v = chain[i + 1];
-    for (int j = g->ofs[u]; j < g->ofs[u + 1]; ++j)
-      if (g->nb[j] == v) { pts.insert(pts.end(), &g->portal[j * 3], &g->portal[j * 3] + 3); break; }
-  }
-  pts.insert(pts.end(), e, e + 3);
-  // shorten: from each kept point jump to the farthest point still reachable in a straight line (max 24 ahead)
-  size_t np = pts.size() / 3, i = 0;
-  while (i + 1 < np) {
-    size_t best = i + 1;
-    for (size_t k = np - 1; k > i + 1 && k > i; --k) {
-      if (k - i > 24) continue;
-      if (nav_walkable(g, &pts[i * 3], &pts[k * 3])) { best = k; break; }
-    }
-    out.insert(out.end(), &pts[best * 3], &pts[best * 3] + 3);
-    i = best;
-  }
-  return true;
 }
 
 const NavGraph* nav_current() { return g_routes.load(std::memory_order_relaxed) ? g_nav.load() : nullptr; }
@@ -2348,16 +2142,17 @@ void cmd_nav(const std::vector<std::string>& a, Out& o) {
     int sa = nav_locate(g, s[0], s[1], s[2], 2.5f, true), ea = nav_locate(g, e[0], e[1], e[2], 2.5f, true);
     NavAStar w;
     std::vector<float> r;
+    std::vector<uint8_t> jf;
     int exp = 0;
     uint32_t t0 = GetTickCount();
-    bool ok = nav_route(g, w, s, e, r, &exp);
+    bool ok = nav_route(g, w, s, e, r, &exp, &jf);
     o.f("from triangle %d (part %d) to %d (part %d): %s, %d expanded, %u ms\n", sa, sa >= 0 ? g->comp[sa] : -1, ea,
         ea >= 0 ? g->comp[ea] : -1, ok ? "route" : "NO ROUTE", exp, GetTickCount() - t0);
     float len = 0, prev[3] = {s[0], s[1], s[2]};
     for (size_t i = 0; i + 2 < r.size(); i += 3) {
       float dx = r[i] - prev[0], dy = r[i + 1] - prev[1], dz = r[i + 2] - prev[2];
       len += sqrtf(dx * dx + dy * dy + dz * dz);
-      if (i / 3 < 40) o.f("  %.1f %.1f %.1f\n", r[i], r[i + 1], r[i + 2]);
+      if (i / 3 < 40) o.f("  %.1f %.1f %.1f%s\n", r[i], r[i + 1], r[i + 2], i / 3 < jf.size() && jf[i / 3] ? "  freerun" : "");
       memcpy(prev, &r[i], 12);
     }
     if (ok) o.f("%zu waypoints, %.0f m\n", r.size() / 3, len);
