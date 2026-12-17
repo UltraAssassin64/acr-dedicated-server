@@ -991,27 +991,35 @@ void cmd_vpad(const std::vector<std::string>& a, Out& o) {
 }
 
 
-// ---- bot driver (research): give a character task its own pad and steer it to a point ----
+// ---- bots: up to 7 at once (8-player matches: 7 bots beside one human, or any mix with real players) ----
+// Each bot is a NetPlayer that joins the match player list like a peer (name, OnCreated, states 1..6), with a
+// locally simulated player body and its own pad. Slots are built one after another (the build patches two code
+// sites for its duration); single-bot commands act on the selected slot (bot sel <i>).
+constexpr int kMaxBots = 7;
+
+// ---- bot driver: steer one body toward a point or an entity ----
 // The stick is camera-relative (the local camera): world angle = camera angle + stick angle.
 // The camera angle starts as the player's facing (player ent row0 = stick +x) and is then
-// corrected from the bot's observed motion.
+// corrected from the bot's observed motion, or read from the camera state when we have it.
 struct BotDrv {
   uint32_t task = 0, ent = 0, player = 0, pad = 0;
   float tx = 0, ty = 0, radius = 0.8f;
   bool go = false, run = false;
   float cam = 0;          // world angle of stick +x (= camera forward yaw - 90 deg = C+90 yaw + 90 deg)
   bool cam_init = false;
-  uint32_t camst = 0;
+  uint32_t camst = 0;     // camera state (arg0 of camera update @1461ab0): +90 look dir xyz, +d4 yaw
   uint32_t follow = 0;    // hunt: entity to chase (target = its position every tick)
   uint32_t atk_off = 0x21;  // pad button pressed when close (default LMB)
   float atk_range = 1.6f;
-  uint32_t atk_frame = 0;     // camera state (arg0 of camera update @1461ab0): +90 look dir xyz, +d4 yaw
+  uint32_t atk_frame = 0;
   float px = 0, py = 0;   // position 0.25 s ago
   uint32_t pframe = 0;
   float last_stick = 0, speed = 0;
+  uint32_t auto_target = 0;  // bot auto: handle of the contract target being hunted
   std::atomic<uint32_t> ticks{0};
 };
-BotDrv g_bot;
+BotDrv g_bots[kMaxBots];
+std::atomic<int> g_sel{0};  // the bot that single-bot commands act on
 
 float wrap_pi(float a) {
   while (a > 3.14159265f) a -= 6.2831853f;
@@ -1019,90 +1027,97 @@ float wrap_pi(float a) {
   return a;
 }
 
-void bot_pad_write(float x, float y, bool run) {
-  if (!g_bot.pad) return;
-  float* ax = reinterpret_cast<float*>(g_bot.pad + 0x230);
+void bot_pad_write(BotDrv& b, float x, float y, bool run) {
+  if (!b.pad) return;
+  float* ax = reinterpret_cast<float*>(b.pad + 0x230);
   ax[0] = x;
   ax[1] = y;
-  *reinterpret_cast<uint8_t*>(g_bot.pad + 0x2c) = run ? 1 : 0;
+  *reinterpret_cast<uint8_t*>(b.pad + 0x2c) = run ? 1 : 0;
 }
 
-void bot_tick() {
-  if (!g_bot.go || !g_bot.pad || !g_bot.ent) return;
-  if (readable_bytes(reinterpret_cast<const void*>(g_bot.ent)) < 0x50) { g_bot.go = false; return; }
-  g_bot.ticks++;
-  const float* pos = reinterpret_cast<const float*>(g_bot.ent + 0x40);
+void bot_halt(BotDrv& b) {
+  b.go = false;
+  b.follow = 0;
+  if (b.pad) *reinterpret_cast<uint8_t*>(b.pad + b.atk_off) = 0;
+  bot_pad_write(b, 0, 0, false);
+}
+
+void bot_tick_one(BotDrv& b) {
+  if (!b.go || !b.pad || !b.ent) return;
+  if (readable_bytes(reinterpret_cast<const void*>(b.ent)) < 0x50) { b.go = false; return; }
+  b.ticks++;
+  const float* pos = reinterpret_cast<const float*>(b.ent + 0x40);
   float x = pos[0], y = pos[1];
-  if (!g_bot.cam_init && g_bot.player && readable_bytes(reinterpret_cast<const void*>(g_bot.player)) >= 0x50) {
-    const float* row0 = reinterpret_cast<const float*>(g_bot.player + 0x10);
-    g_bot.cam = atan2f(row0[1], row0[0]);
-    g_bot.cam_init = true;
+  if (!b.cam_init && b.player && readable_bytes(reinterpret_cast<const void*>(b.player)) >= 0x50) {
+    const float* row0 = reinterpret_cast<const float*>(b.player + 0x10);
+    b.cam = atan2f(row0[1], row0[0]);
+    b.cam_init = true;
   }
   bool cam_live = false;
-  if (g_bot.camst && readable(g_bot.camst + 0x90, 8)) {
-    const float* look = reinterpret_cast<const float*>(g_bot.camst + 0x90);
+  if (b.camst && readable(b.camst + 0x90, 8)) {
+    const float* look = reinterpret_cast<const float*>(b.camst + 0x90);
     if (look[0] * look[0] + look[1] * look[1] > 0.01f) {
-      g_bot.cam = wrap_pi(atan2f(look[1], look[0]) + 1.5707963f);  // C+90 points from the target back to the camera
+      b.cam = wrap_pi(atan2f(look[1], look[0]) + 1.5707963f);  // C+90 points from the target back to the camera
       cam_live = true;
     }
   }
   uint32_t f = g_frames.load();
-  if (f - g_bot.pframe >= 15) {  // ~0.25 s: learn the camera angle from the actual motion
-    float dx = x - g_bot.px, dy = y - g_bot.py;
+  if (f - b.pframe >= 15) {  // ~0.25 s: learn the camera angle from the actual motion
+    float dx = x - b.px, dy = y - b.py;
     float d = sqrtf(dx * dx + dy * dy);
-    g_bot.speed = d / ((f - g_bot.pframe) / 60.0f);
-    if (!cam_live && g_bot.speed > 0.8f && g_bot.pframe) {
-      float err = wrap_pi(atan2f(dy, dx) - (g_bot.cam + g_bot.last_stick));
-      g_bot.cam = wrap_pi(g_bot.cam + 0.3f * err);
+    b.speed = d / ((f - b.pframe) / 60.0f);
+    if (!cam_live && b.speed > 0.8f && b.pframe) {
+      float err = wrap_pi(atan2f(dy, dx) - (b.cam + b.last_stick));
+      b.cam = wrap_pi(b.cam + 0.3f * err);
     }
-    g_bot.px = x; g_bot.py = y; g_bot.pframe = f;
+    b.px = x; b.py = y; b.pframe = f;
   }
-  if (g_bot.follow) {
-    if (readable_bytes(reinterpret_cast<const void*>(g_bot.follow)) < 0x50) { g_bot.follow = 0; g_bot.go = false; bot_pad_write(0, 0, false); return; }
-    const float* tp = reinterpret_cast<const float*>(g_bot.follow + 0x40);
-    g_bot.tx = tp[0];
-    g_bot.ty = tp[1];
-    float hx = g_bot.tx - x, hy = g_bot.ty - y;
+  if (b.follow) {
+    if (readable_bytes(reinterpret_cast<const void*>(b.follow)) < 0x50) { bot_halt(b); return; }
+    const float* tp = reinterpret_cast<const float*>(b.follow + 0x40);
+    b.tx = tp[0];
+    b.ty = tp[1];
+    float hx = b.tx - x, hy = b.ty - y;
     float hd = sqrtf(hx * hx + hy * hy);
-    uint8_t* btn = reinterpret_cast<uint8_t*>(g_bot.pad + g_bot.atk_off);
-    if (hd < g_bot.atk_range) {
+    uint8_t* btn = reinterpret_cast<uint8_t*>(b.pad + b.atk_off);
+    if (hd < b.atk_range) {
       // tap the button: 6 frames down, 6 up, while steering into the target
-      *btn = ((f - g_bot.atk_frame) % 12) < 6 ? 1 : 0;
-      float stick = wrap_pi(atan2f(hy, hx) - g_bot.cam);
-      bot_pad_write(0.5f * cosf(stick), 0.5f * sinf(stick), false);
+      *btn = ((f - b.atk_frame) % 12) < 6 ? 1 : 0;
+      float stick = wrap_pi(atan2f(hy, hx) - b.cam);
+      bot_pad_write(b, 0.5f * cosf(stick), 0.5f * sinf(stick), false);
       return;
     }
     *btn = 0;
-    g_bot.atk_frame = f;
-    float stick = wrap_pi(atan2f(hy, hx) - g_bot.cam);
-    g_bot.last_stick = stick;
-    bot_pad_write(cosf(stick), sinf(stick), g_bot.run && hd > 4.0f);
+    b.atk_frame = f;
+    float stick = wrap_pi(atan2f(hy, hx) - b.cam);
+    b.last_stick = stick;
+    bot_pad_write(b, cosf(stick), sinf(stick), b.run && hd > 4.0f);
     return;
   }
-  float ddx = g_bot.tx - x, ddy = g_bot.ty - y;
-  if (ddx * ddx + ddy * ddy < g_bot.radius * g_bot.radius) {
-    bot_pad_write(0, 0, false);
-    g_bot.go = false;
+  float ddx = b.tx - x, ddy = b.ty - y;
+  if (ddx * ddx + ddy * ddy < b.radius * b.radius) {
+    bot_pad_write(b, 0, 0, false);
+    b.go = false;
     return;
   }
-  float stick = wrap_pi(atan2f(ddy, ddx) - g_bot.cam);
-  g_bot.last_stick = stick;
+  float stick = wrap_pi(atan2f(ddy, ddx) - b.cam);
+  b.last_stick = stick;
   // slow down over the last 2 m so it doesn't overshoot
   float dist = sqrtf(ddx * ddx + ddy * ddy);
   float mag = dist < 2.0f ? 0.45f + 0.55f * (dist / 2.0f) : 1.0f;
-  bool run = g_bot.run && dist > 2.0f;
-  bot_pad_write(mag * cosf(stick), mag * sinf(stick), run);
+  bool run = b.run && dist > 2.0f;
+  bot_pad_write(b, mag * cosf(stick), mag * sinf(stick), run);
 }
 
-// ---- one-command bot build (game thread state machine) ----
-// bot build [name] [skin]: creates a bot NetPlayer that joins the match player list (name, OnCreated,
-// states 1..6), builds a locally simulated body for it (bc patch held until the body exists, and the
-// "local player entity" store @1746500 NOPed so the bot never becomes "you"), places it 3 m beside
-// the player, finds its character task + the live pad Q and the camera state, then gives it its own
-// pad. Progress/results: `bot` status.
+void bot_tick() {
+  for (BotDrv& b : g_bots) bot_tick_one(b);
+}
+
+// ---- game helpers ----
 uint32_t rel(uint32_t pref) { return game_addr(pref); }
 uint32_t rd(uint32_t a) { return readable(a, 4) ? *reinterpret_cast<const uint32_t*>(a) : 0; }
 uint8_t rdb(uint32_t a) { return readable(a, 1) ? *reinterpret_cast<const uint8_t*>(a) : 0; }
+uint16_t rdw(uint32_t a) { return readable(a, 2) ? *reinterpret_cast<const uint16_t*>(a) : 0; }
 void code_write(uint32_t a, const void* b, size_t n) {
   DWORD old;
   VirtualProtect(reinterpret_cast<void*>(a), n, PAGE_EXECUTE_READWRITE, &old);
@@ -1120,30 +1135,78 @@ bool gcall(int conv, uint32_t fn_pref, uint32_t ecx, std::initializer_list<uint3
   res = r.result;
   return !r.faulted;
 }
+uint32_t vcall0(uint32_t obj, uint32_t vt_off) {  // thiscall obj->vf[vt_off]() with no args
+  if (!readable(obj, 4) || !readable(rd(obj) + vt_off, 4)) return 0;
+  CallReq r;
+  r.conv = 2;
+  r.fn = rd(rd(obj) + vt_off);
+  r.ecx = obj;
+  if (!game_code_address(r.fn)) return 0;
+  do_call(r);
+  return r.faulted ? 0 : r.result;
+}
+uint32_t np_handle(uint32_t np) { return np ? vcall0(np + 0x30, 0x10) : 0; }
+uint32_t user_np() {
+  uint32_t pe = rd(rel(0x2778d0c));
+  uint32_t pdo = pe ? rd(pe + 0xb8) : 0;
+  return pdo ? pdo - 0x30 : 0;
+}
+// Match player list: game mode manager [@26b52a8] +938 = array of 0x558-byte entries {+0 NP, +4 handle, +8 pid},
+// count = word +93e & 0x3fff (AddPlayer @e5d690 from NetPlayer.OnCreated, RemovePlayer @e5dc00).
+uint32_t gm_get() { return rd(rel(0x26b52a8)); }
+uint32_t gm_count(uint32_t gm) { return gm ? (rdw(gm + 0x93e) & 0x3fff) : 0; }
+int gm_index(uint32_t gm, uint32_t handle) {
+  uint32_t arr = gm ? rd(gm + 0x938) : 0, n = gm_count(gm);
+  for (uint32_t i = 0; i < n && i < 32; ++i)
+    if (handle && rd(rd(arr + i * 4) + 4) == handle) return static_cast<int>(i);
+  return -1;
+}
 
+// ---- one bot build (game thread state machine, one slot at a time) ----
+// bot add / bot build: creates a bot NetPlayer that joins the match player list (name, OnCreated, states 1..6),
+// builds a locally simulated body for it (bc patch held until the body exists, and the "local player entity"
+// store @1746500 NOPed so the bot never becomes "you"), places it 3 m from the player (each slot at its own
+// angle), finds its character task + the live pad Q and the camera state, then gives it its own pad.
 struct BotBuild {
-  int state = 0;  // 0 idle, 1 start requested, 2 waiting for body, 3 finding task, 4 finding camera, 5 done, -1 failed
-  char name[20] = "UltAss";
+  std::atomic<int> state{0};  // 0 empty, 1 queued, 2 waiting for body, 3 finding task, 5 ready, -1 failed
+  char name[20] = "";
   int skin = -1;
-  uint32_t np = 0, ent = 0, bhv = 0, pent = 0, ref0 = 0, frame0 = 0, task = 0, q = 0;
+  uint32_t np = 0, handle = 0, ent = 0, bhv = 0, pent = 0, ref0 = 0, frame0 = 0, task = 0, q = 0;
   uint8_t hud_before = 0;
   bool patched = false;
   uint8_t save1746500[6] = {};
-  char msg[200] = "idle";
+  char msg[200] = "empty";
   std::atomic<uint32_t> want_task{0}, want_cam{0};
   std::atomic<uint32_t> got_bot_task{0}, got_player_q{0}, got_cam{0};
   std::atomic<uint32_t> contract_req{0};  // 0 none, 0xffffffff = copy the user's targets, else a target handle
   char cmsg[200] = "none";
 };
-BotBuild g_bb;
+BotBuild g_bbs[kMaxBots];
+std::atomic<int> g_building{-1};  // slot being built, -1 none
+uint32_t g_build_after = 0;       // frame after which the next queued slot may start
 HookSite g_task_site, g_cam_site;
 bool g_bb_hooks = false;
 
+bool bot_ready(int i) { return g_bbs[i].state.load() == 5 && g_bots[i].ent; }
+bool any_bot_task() {
+  for (const BotDrv& b : g_bots)
+    if (b.task) return true;
+  return false;
+}
+// " (you)", " (UltAss)", or "" for a handle
+void handle_label(char* out, size_t n, uint32_t h, uint32_t uh) {
+  out[0] = 0;
+  if (!h) return;
+  if (h == uh) { snprintf(out, n, " (you)"); return; }
+  for (const BotBuild& bb : g_bbs)
+    if (bb.handle == h && bb.state.load() != 0) { snprintf(out, n, " (%s)", bb.name); return; }
+}
+
 // ---- kill fix: the kill code takes "the local player" (@de5220) as the killer ----
 // @f6bbc0 (kill request) and @f6ab30 (kill info) and @793f40 (can-kill check) call @de5220, which returns the
-// world's local-player slot, so a kill started by the bot was executed by the user's body. With `bot killfix on`,
-// @de5220 is replaced: when called from those kill sites on a thread that is running the bot's character task
-// (flag set at every task-update entry @135a110), it returns the bot's entity instead.
+// world's local-player slot, so a kill started by a bot was executed by the user's body. With `bot killfix on`,
+// @de5220 is replaced: when called from those kill sites on a thread that is running a bot's character task
+// (TLS = bot slot + 1, set at every task-update entry @135a110), it returns that bot's entity instead.
 DWORD g_kf_tls = TLS_OUT_OF_INDEXES;
 std::atomic<bool> g_kf_on{false};
 std::atomic<uint32_t> g_kf_hits{0}, g_kf_seen{0};
@@ -1163,9 +1226,10 @@ extern "C" uint32_t __cdecl kf_de5220() {
     for (uint32_t site : kKillSitesPref)
       if (ret == rel(site)) {
         g_kf_seen.fetch_add(1);
-        if (TlsGetValue(g_kf_tls) == reinterpret_cast<void*>(1) && g_bb.ent) {
+        uintptr_t v = reinterpret_cast<uintptr_t>(TlsGetValue(g_kf_tls));
+        if (v >= 1 && v <= static_cast<uintptr_t>(kMaxBots) && g_bots[v - 1].ent) {
           g_kf_hits.fetch_add(1);
-          return g_bb.ent;
+          return g_bots[v - 1].ent;
         }
         break;
       }
@@ -1192,7 +1256,7 @@ bool kf_set(bool on, Out& o) {
   static const uint8_t orig[] = {0xe8};  // call @139e430
   if (on) {
     if (g_kf_on) return true;
-    if (!g_bot.task) { o.f("error: no bot task (bot build first)\n"); return false; }
+    if (!any_bot_task()) { o.f("error: no bot task (bot add first)\n"); return false; }
     if (rdb(a) != orig[0]) { o.f("error: bytes at @de5220 unexpected\n"); return false; }
     if (g_kf_tls == TLS_OUT_OF_INDEXES) g_kf_tls = TlsAlloc();
     memcpy(g_kf_save, reinterpret_cast<const void*>(a), 5);
@@ -1209,7 +1273,7 @@ bool kf_set(bool on, Out& o) {
   return true;
 }
 
-// ---- per-call bisect: skip one call site for the bot only ----
+// ---- per-call bisect: skip one call site for the selected bot only ----
 // bot skip <call site> <ecx|arg0> <offset> <bhv|ent> [ret bytes]: the `call rel32` at the site goes through a thunk
 // that returns 0 without calling when (ecx or the first stack arg) - offset == the bot's Bhv (or entity);
 // everyone else gets the original call. bot skip off <site> | bot skip list.
@@ -1263,9 +1327,10 @@ void cmd_skip(const std::vector<std::string>& a, Out& o) {
   if (a.size() > 6 && !eval(a[6], retn, o)) return;
   bool use_ecx = a[3] == "ecx", use_ent = a[5] == "ent";
   if (!game_code_address(site) || rdb(site) != 0xe8) { o.f("error: no call rel32 at %08x\n", site); return; }
-  g_skip_bhv = g_bb.bhv ? g_bb.bhv : g_skip_bhv;
-  g_skip_ent = g_bb.ent ? g_bb.ent : g_skip_ent;
-  if (!g_skip_bhv || !g_skip_ent) { o.f("error: no bot (bot build first)\n"); return; }
+  const BotBuild& sb = g_bbs[g_sel.load()];
+  g_skip_bhv = sb.bhv ? sb.bhv : g_skip_bhv;
+  g_skip_ent = sb.ent ? sb.ent : g_skip_ent;
+  if (!g_skip_bhv || !g_skip_ent) { o.f("error: no bot (bot add first)\n"); return; }
   if (!g_skip_mem) {
     g_skip_mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!g_skip_mem) { o.f("error: alloc\n"); return; }
@@ -1309,20 +1374,78 @@ void cmd_skip(const std::vector<std::string>& a, Out& o) {
       use_ecx ? "ecx" : "arg0", off, use_ent ? "ent" : "bhv", retn);
 }
 
+// ---- Wanted targets: the host's target brick (GBrick_LessFrustratingTarget, vt @21d1440) ----
+// Its update vfunc @4a8a10 (thiscall, every frame) flushes queued contract removes/adds, then every 2.4 s: if
+// byte +90 is set it rebuilds its hunter list from the match player list (@4a2730), and for each hunter with no
+// target (entry +4 == 0) whose NetPlayer is in game (NP+b720 == 6) it picks one, on the host only (@de5000):
+// @46c590 -> C2S_ChangeSingleTarget -> host handler @9b5d80 -> contract table. Hunter list: +68 entries of 0x60
+// bytes {+0 handle, +4 current target, +19 level}, count word +6e & 0x3fff. The game asks for a rebuild only
+// after a failed pick or a player-in-game event, so a bot that joins mid-match can miss it: with sync on
+// (default) we set +90 when the hunter list is shorter than the match player list (once per player count).
+std::atomic<uint32_t> g_brick{0};
+std::atomic<bool> g_brick_refresh{false}, g_brick_sync{true}, g_brick_want_hook{false};
+std::atomic<uint32_t> g_brick_asks{0};
+uint32_t g_brick_last_players = 0;  // player count of the last automatic rebuild request
+HookSite g_brick_site;
+bool g_brick_hook = false;
+
+void brick_cb(void*, const uint32_t* regs) {
+  uint32_t b = regs[7];
+  g_brick.store(b, std::memory_order_relaxed);
+  if (!readable(b + 0x68, 0x2c)) return;
+  uint32_t n = *reinterpret_cast<const uint16_t*>(b + 0x6e) & 0x3fff;
+  bool want = g_brick_refresh.exchange(false, std::memory_order_relaxed);
+  if (!want && g_brick_sync.load(std::memory_order_relaxed)) {
+    // ask once per change of the player count, so a list that stays shorter for its own reasons isn't rebuilt
+    // every 2.4 s (a rebuild also resets the brick's leader/loser tracking at +70..+78)
+    uint32_t players = gm_count(gm_get());
+    if (players > n && players != g_brick_last_players) {
+      want = true;
+      g_brick_last_players = players;
+    }
+  }
+  if (want && !*reinterpret_cast<const uint8_t*>(b + 0x90)) {
+    *reinterpret_cast<uint8_t*>(b + 0x90) = 1;
+    g_brick_asks.fetch_add(1);
+  }
+}
+bool brick_hook_install() {  // game thread
+  if (g_brick_hook) return true;
+  g_brick_site.name = "bb_brick";
+  g_brick_site.addr = 0x4a8a10;
+  g_brick_site.steal = 6;
+  static const unsigned char orig[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x1c};
+  if (memcmp(reinterpret_cast<const void*>(rel(0x4a8a10)), orig, 6) != 0) return false;
+  memcpy(g_brick_site.orig, orig, 6);
+  g_brick_site.reloc = -1;
+  if (!hook_add(g_brick_site, &brick_cb, nullptr)) return false;
+  g_brick_hook = true;
+  return true;
+}
+
 void bb_task_cb(void*, const uint32_t* regs) {
-  if (g_kf_on.load(std::memory_order_relaxed))
-    TlsSetValue(g_kf_tls, reinterpret_cast<void*>(regs[7] == g_bot.task && g_bot.task ? 1 : 0));
-  if (!g_bb.want_task.load(std::memory_order_relaxed)) return;
   uint32_t t = regs[7];
+  if (g_kf_on.load(std::memory_order_relaxed)) {
+    uintptr_t v = 0;
+    if (t)
+      for (int i = 0; i < kMaxBots; ++i)
+        if (g_bots[i].task == t) { v = static_cast<uintptr_t>(i) + 1; break; }
+    TlsSetValue(g_kf_tls, reinterpret_cast<void*>(v));
+  }
+  int bi = g_building.load(std::memory_order_relaxed);
+  if (bi < 0) return;
+  BotBuild& bb = g_bbs[bi];
+  if (!bb.want_task.load(std::memory_order_relaxed)) return;
   if (!readable(t + 0xc, 4) || !readable(t + 0xd0, 4)) return;
   uint32_t e = *reinterpret_cast<const uint32_t*>(t + 0xc);
-  if (e == g_bb.ent) g_bb.got_bot_task.store(t);
-  else if (e == g_bb.pent) g_bb.got_player_q.store(*reinterpret_cast<const uint32_t*>(t + 0xd0));
+  if (e == bb.ent) bb.got_bot_task.store(t);
+  else if (e == bb.pent) bb.got_player_q.store(*reinterpret_cast<const uint32_t*>(t + 0xd0));
 }
 void bb_cam_cb(void*, const uint32_t* regs) {
-  if (!g_bb.want_cam.load(std::memory_order_relaxed)) return;
+  int bi = g_building.load(std::memory_order_relaxed);
+  if (bi < 0 || !g_bbs[bi].want_cam.load(std::memory_order_relaxed)) return;
   const uint32_t* sp = reinterpret_cast<const uint32_t*>(regs[4]);
-  g_bb.got_cam.store(sp[1]);
+  g_bbs[bi].got_cam.store(sp[1]);
 }
 bool bb_install_hooks() {
   if (g_bb_hooks) return true;
@@ -1341,137 +1464,157 @@ bool bb_install_hooks() {
   if (!hook_add(g_task_site, &bb_task_cb, nullptr)) return false;
   if (!hook_add(g_cam_site, &bb_cam_cb, nullptr)) return false;
   g_bb_hooks = true;
+  if (!brick_hook_install()) CLOG_W("bots: target brick hook not installed (bytes at @4a8a10 differ)");
   return true;
 }
 
-void bb_fail(const char* why) {
-  if (g_bb.patched) {
-    uint8_t one = 1;
-    code_write(rel(0xaacf4e), &one, 1);
-    code_write(rel(0x1746500), g_bb.save1746500, 6);
-    g_bb.patched = false;
-  }
-  g_bb.want_task = 0;
-  g_bb.want_cam = 0;
-  snprintf(g_bb.msg, sizeof g_bb.msg, "FAILED: %s", why);
-  g_bb.state = -1;
+void bb_done(int i) {
+  if (g_building.load() == i) g_building = -1;
+  g_build_after = g_frames.load() + 30;  // let the game settle ~0.5 s before the next slot
 }
 
-void bb_start() {
+void bb_fail(int i, const char* why) {
+  BotBuild& bb = g_bbs[i];
+  if (bb.patched) {
+    uint8_t one = 1;
+    code_write(rel(0xaacf4e), &one, 1);
+    code_write(rel(0x1746500), bb.save1746500, 6);
+    bb.patched = false;
+  }
+  bb.want_task = 0;
+  bb.want_cam = 0;
+  snprintf(bb.msg, sizeof bb.msg, "FAILED: %s", why);
+  bb.state = -1;
+  CLOG_W("bots: #%d %s build failed: %s", i, bb.name, why);
+  bb_done(i);
+}
+
+void bb_start(int i) {
+  BotBuild& bb = g_bbs[i];
   uint32_t res;
   uint32_t dom = rd(rel(0x26a7f98));
   uint32_t pent = rd(rel(0x2778d0c));
-  if (!dom || !pent) return bb_fail("not in a match (no DOM or player entity)");
-  g_bb.pent = pent;
+  if (!dom || !pent) return bb_fail(i, "not in a match (no DOM or player entity)");
+  bb.pent = pent;
   uint32_t pdo = rd(pent + 0xb8);
   uint32_t pnp = pdo ? pdo - 0x30 : 0;
   // sanity: the two code sites we patch
   static const unsigned char bc_ok[] = {0xc6, 0x81, 0xbc, 0x00, 0x00, 0x00, 0x01};
   if (!readable(rel(0xaacf48), 7) || memcmp(reinterpret_cast<const void*>(rel(0xaacf48)), bc_ok, 7) != 0)
-    return bb_fail("bytes at @aacf48 unexpected");
+    return bb_fail(i, "bytes at @aacf48 unexpected");
   const unsigned char* st = reinterpret_cast<const unsigned char*>(rel(0x1746500));
   if (st[0] != 0x89 || st[1] != 0x35 || *reinterpret_cast<const uint32_t*>(st + 2) != rel(0x2778d0c))
-    return bb_fail("bytes at @1746500 unexpected");
+    return bb_fail(i, "bytes at @1746500 unexpected");
   // 1. NetPlayer
   static uint32_t holder[4];
   holder[0] = 0;
   if (!gcall(0, 0xd61090, 0, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(holder))}, res) || !holder[0])
-    return bb_fail("NetPlayer factory");
+    return bb_fail(i, "NetPlayer factory");
   uint32_t np = holder[0], dobj = np + 0x30;
-  g_bb.np = np;
-  if (!gcall(2, 0x8c0580, dom, {dobj}, res) || res != dobj) return bb_fail("publish");
-  if (!gcall(2, 0x836d40, dom, {dobj}, res)) return bb_fail("activate");
-  uint8_t skin = g_bb.skin >= 0 ? static_cast<uint8_t>(g_bb.skin) : (pnp ? rdb(pnp + 0xb8b8) : 0x48);
+  bb.np = np;
+  if (!gcall(2, 0x8c0580, dom, {dobj}, res) || res != dobj) return bb_fail(i, "publish");
+  if (!gcall(2, 0x836d40, dom, {dobj}, res)) return bb_fail(i, "activate");
+  bb.handle = np_handle(np);
+  uint8_t skin = bb.skin >= 0 ? static_cast<uint8_t>(bb.skin) : (pnp ? rdb(pnp + 0xb8b8) : 0x48);
   *reinterpret_cast<uint8_t*>(np + 0xb8b8) = skin;
   *reinterpret_cast<uint8_t*>(np + 0xb3a2) = 1;
-  // 2. join like a peer: name, OnCreated, states 1..6
-  if (!gcall(2, 0xd03200, np, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bb.name))}, res)) return bb_fail("SetName");
-  if (!gcall(2, 0xd14450, dobj, {}, res)) return bb_fail("OnCreated");
+  // 2. join like a peer: name, OnCreated (adds it to the match player list), states 1..6
+  if (!gcall(2, 0xd03200, np, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(bb.name))}, res)) return bb_fail(i, "SetName");
+  if (!gcall(2, 0xd14450, dobj, {}, res)) return bb_fail(i, "OnCreated");
   for (uint32_t s = 1; s <= 6; ++s)
-    if (!gcall(2, 0xd5a7b0, np, {s}, res)) return bb_fail("state setter");
+    if (!gcall(2, 0xd5a7b0, np, {s}, res)) return bb_fail(i, "state setter");
   // 3. body: patch the remote flag to 0 and keep the "local player entity" store from firing
   uint32_t hud = rd(rd(rel(0x26a78d8)) + 0xc);
-  g_bb.hud_before = hud ? rdb(hud + 0x99) : 0;
-  memcpy(g_bb.save1746500, st, 6);
+  bb.hud_before = hud ? rdb(hud + 0x99) : 0;
+  memcpy(bb.save1746500, st, 6);
   uint8_t zero = 0;
   static const uint8_t nops[6] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
   code_write(rel(0xaacf4e), &zero, 1);
   code_write(rel(0x1746500), nops, 6);
-  g_bb.patched = true;
-  g_bb.ref0 = rd(np + 0x44);
-  if (!gcall(2, 0xd66c70, np, {}, res)) return bb_fail("body build @d66c70 faulted");
-  g_bb.frame0 = g_frames.load();
-  snprintf(g_bb.msg, sizeof g_bb.msg, "np %08x joined, waiting for the body", np);
-  g_bb.state = 2;
+  bb.patched = true;
+  bb.ref0 = rd(np + 0x44);
+  if (!gcall(2, 0xd66c70, np, {}, res)) return bb_fail(i, "body build @d66c70 faulted");
+  bb.frame0 = g_frames.load();
+  snprintf(bb.msg, sizeof bb.msg, "np %08x handle %08x joined, waiting for the body", np, bb.handle);
+  bb.state = 2;
 }
 
-void bb_body_ready() {
+void bb_body_ready(int i) {
+  BotBuild& bb = g_bbs[i];
   uint32_t res;
   uint8_t one = 1;
   code_write(rel(0xaacf4e), &one, 1);
-  code_write(rel(0x1746500), g_bb.save1746500, 6);
-  g_bb.patched = false;
-  uint32_t ref = rd(g_bb.np + 0x44);
+  code_write(rel(0x1746500), bb.save1746500, 6);
+  bb.patched = false;
+  uint32_t ref = rd(bb.np + 0x44);
   uint32_t e = rd(ref);
-  if (!e || rd(e) != rel(0x2290b00)) return bb_fail("no body entity after the build");
-  g_bb.ent = e;
-  if (rd(rel(0x2778d0c)) != g_bb.pent) {  // shouldn't happen with the NOP, but keep the player "local"
-    uint32_t pe = g_bb.pent;
+  if (!e || rd(e) != rel(0x2290b00)) return bb_fail(i, "no body entity after the build");
+  bb.ent = e;
+  if (rd(rel(0x2778d0c)) != bb.pent) {  // shouldn't happen with the NOP, but keep the player "local"
+    uint32_t pe = bb.pent;
     code_write(rel(0x2778d0c), &pe, 4);
   }
-  g_bb.bhv = rd(rd(e + 0x74) + 0x58);
-  // place it 3 m along the player's x row
+  bb.bhv = rd(rd(e + 0x74) + 0x58);
+  // place it 3 m from the player; slot i at angle i * 360/7 from the player's x row, so bots don't stack
   float m[16];
-  memcpy(m, reinterpret_cast<const void*>(g_bb.pent + 0x10), 64);
-  m[12] += 3 * m[0];
-  m[13] += 3 * m[1];
+  memcpy(m, reinterpret_cast<const void*>(bb.pent + 0x10), 64);
+  float ang = 6.2831853f * static_cast<float>(i) / kMaxBots;
+  float ca = cosf(ang), sa = sinf(ang);
+  m[12] += 3 * (ca * m[0] + sa * m[4]);
+  m[13] += 3 * (ca * m[1] + sa * m[5]);
   m[14] += 0.05f;
   alignas(16) static float mat[16];
   memcpy(mat, m, 64);
   gcall(2, 0x1762d70, e, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mat)), 1}, res);
   // fallback: if the build still hid the compass/lock HUD, show it again
   uint32_t hud = rd(rd(rel(0x26a78d8)) + 0xc);
-  if (hud && !g_bb.hud_before && rdb(hud + 0x99) == 1) {
+  if (hud && !bb.hud_before && rdb(hud + 0x99) == 1) {
     gcall(2, 0xfee700, hud, {0}, res);
-    uint32_t gm = rd(rel(0x26b52a8));
+    uint32_t gm = gm_get();
     if (gm) *reinterpret_cast<uint8_t*>(gm + 0x2ac) = 1;
   }
-  if (!bb_install_hooks()) return bb_fail("task/camera hooks");
-  g_bb.got_bot_task = 0;
-  g_bb.got_player_q = 0;
-  g_bb.got_cam = 0;
-  g_bb.want_task = 1;
-  g_bb.want_cam = 1;
-  g_bb.frame0 = g_frames.load();
-  snprintf(g_bb.msg, sizeof g_bb.msg, "body %08x (bc %u, Bhv %08x), finding task", e, rdb(e + 0xbc), g_bb.bhv);
-  g_bb.state = 3;
+  if (!bb_install_hooks()) return bb_fail(i, "task/camera hooks");
+  bb.got_bot_task = 0;
+  bb.got_player_q = 0;
+  bb.got_cam = 0;
+  bb.want_task = 1;
+  bb.want_cam = 1;
+  bb.frame0 = g_frames.load();
+  snprintf(bb.msg, sizeof bb.msg, "body %08x (bc %u, Bhv %08x), finding task", e, rdb(e + 0xbc), bb.bhv);
+  bb.state = 3;
 }
 
-void bb_finish() {
-  uint32_t T = g_bb.got_bot_task.load(), Q = g_bb.got_player_q.load(), C = g_bb.got_cam.load();
-  g_bb.want_task = 0;
-  g_bb.want_cam = 0;
-  if (!T || !Q || !readable(Q, 0x700)) return bb_fail("bot task or pad not found");
+void bb_finish(int i) {
+  BotBuild& bb = g_bbs[i];
+  BotDrv& b = g_bots[i];
+  uint32_t T = bb.got_bot_task.load(), Q = bb.got_player_q.load(), C = bb.got_cam.load();
+  bb.want_task = 0;
+  bb.want_cam = 0;
+  if (!T || !Q || !readable(Q, 0x700)) return bb_fail(i, "bot task or pad not found");
   void* k = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-  if (!k) return bb_fail("alloc");
+  if (!k) return bb_fail(i, "alloc");
   uint32_t K = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(k));
   memcpy(k, reinterpret_cast<void*>(Q), 0x700);
   memset(reinterpret_cast<void*>(K + 0x20), 0, 0x17);
   memset(reinterpret_cast<void*>(K + 0x230), 0, 0x20);
   *reinterpret_cast<uint32_t*>(T + 0xd0) = K;
-  g_bot.go = false;
-  g_bot.follow = 0;
-  g_bot.task = T;
-  g_bot.pad = K;
-  g_bot.ent = g_bb.ent;
-  g_bot.player = g_bb.pent;
-  g_bot.cam_init = false;
-  g_bot.camst = C && readable(C + 0x90, 0x48) ? C : 0;
-  g_bb.task = T;
-  g_bb.q = Q;
-  snprintf(g_bb.msg, sizeof g_bb.msg, "READY np %08x ent %08x bhv %08x task %08x pad %08x cam %08x", g_bb.np, g_bb.ent,
-           g_bb.bhv, T, K, g_bot.camst);
-  g_bb.state = 5;
+  b.go = false;
+  b.follow = 0;
+  b.auto_target = 0;
+  b.task = T;
+  b.pad = K;
+  b.ent = bb.ent;
+  b.player = bb.pent;
+  b.cam_init = false;
+  b.camst = C && readable(C + 0x90, 0x48) ? C : 0;
+  bb.task = T;
+  bb.q = Q;
+  snprintf(bb.msg, sizeof bb.msg, "READY np %08x handle %08x ent %08x task %08x pad %08x cam %08x", bb.np, bb.handle,
+           bb.ent, T, K, b.camst);
+  bb.state = 5;
+  CLOG_I("bots: #%d %s %s", i, bb.name, bb.msg);
+  g_brick_refresh = true;  // let the target brick pick it up
+  bb_done(i);
 }
 
 // ---- contracts: who may kill whom ----
@@ -1480,45 +1623,54 @@ void bb_finish() {
 // The kill search (@e725a0) only offers targets of records whose hunter is the character's player
 // handle (via @5259f0 -> @c25740), so a bot without a record never starts a kill.
 // AddContract = stdcall @653b60(hunter, target, float delay 0, char flag 0) (what Training uses, @b7f019).
-uint32_t vcall0(uint32_t obj, uint32_t vt_off) {  // thiscall obj->vf[vt_off]() with no args
-  if (!readable(obj, 4) || !readable(rd(obj) + vt_off, 4)) return 0;
-  CallReq r;
-  r.conv = 2;
-  r.fn = rd(rd(obj) + vt_off);
-  r.ecx = obj;
-  if (!game_code_address(r.fn)) return 0;
-  do_call(r);
-  return r.faulted ? 0 : r.result;
-}
-uint32_t np_handle(uint32_t np) { return np ? vcall0(np + 0x30, 0x10) : 0; }
-uint32_t user_np() {
-  uint32_t pe = rd(rel(0x2778d0c));
-  uint32_t pdo = pe ? rd(pe + 0xb8) : 0;
-  return pdo ? pdo - 0x30 : 0;
+// In Wanted the host's target brick (above) assigns them through @653bf0.
+uint32_t contract_target(uint32_t hunter) {  // first active target of a hunter, 0 = none
+  uint32_t arr = rd(rel(0x26af3d0));
+  uint32_t recs = arr ? rd(arr) : 0, cnt = arr ? (rdw(arr + 6) & 0x3fff) : 0;
+  for (uint32_t i = 0; hunter && i < cnt && i < 64 && readable(recs + i * 0x30, 0x30); ++i) {
+    const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
+    if (r[0] == hunter && r[3] == 0) return r[1];
+  }
+  return 0;
 }
 
-void bb_contract_tick() {
-  uint32_t req = g_bb.contract_req.exchange(0);
+// The body entity of a player handle: match list entry -> NetPlayer -> NP+44 entity ref -> entity.
+uint32_t entity_of_handle(uint32_t h) {
+  if (!h) return 0;
+  uint32_t gm = gm_get();
+  int idx = gm_index(gm, h);
+  if (idx >= 0) {
+    uint32_t np = rd(rd(rd(gm + 0x938) + idx * 4));
+    uint32_t e = np ? rd(rd(np + 0x44)) : 0;
+    if (e && rd(e) == rel(0x2290b00)) return e;
+  }
+  if (h == np_handle(user_np())) return rd(rel(0x2778d0c));
+  return 0;
+}
+
+void bb_contract_tick(int i) {
+  BotBuild& bb = g_bbs[i];
+  uint32_t req = bb.contract_req.exchange(0);
   if (!req) return;
   uint32_t res;
-  uint32_t bh = np_handle(g_bb.np), uh = np_handle(user_np());
-  if (!bh) { snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "FAILED: no bot (run bot build first)"); return; }
+  uint32_t bh = bb.handle, uh = np_handle(user_np());
+  if (!bh) { snprintf(bb.cmsg, sizeof bb.cmsg, "FAILED: no bot (run bot add first)"); return; }
   uint32_t targets[8], n = 0;
   if (req != 0xffffffff) {
     targets[n++] = req;
   } else {
     uint32_t arr = rd(rel(0x26af3d0));
-    uint32_t recs = arr ? rd(arr) : 0, cnt = arr && readable(arr + 6, 2) ? (*reinterpret_cast<const uint16_t*>(arr + 6) & 0x3fff) : 0;
-    for (uint32_t i = 0; i < cnt && n < 8 && readable(recs + i * 0x30, 0x30); ++i) {
-      const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
+    uint32_t recs = arr ? rd(arr) : 0, cnt = arr ? (rdw(arr + 6) & 0x3fff) : 0;
+    for (uint32_t k = 0; k < cnt && n < 8 && readable(recs + k * 0x30, 0x30); ++k) {
+      const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + k * 0x30);
       if (r[0] == uh && r[3] == 0) targets[n++] = r[1];
     }
-    if (!n) { snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "FAILED: you (%08x) have no active contract to copy", uh); return; }
+    if (!n) { snprintf(bb.cmsg, sizeof bb.cmsg, "FAILED: you (%08x) have no active contract to copy", uh); return; }
   }
   int ok = 0;
-  for (uint32_t i = 0; i < n; ++i)
-    if (gcall(1, 0x653b60, 0, {bh, targets[i], 0, 0}, res)) ++ok;
-  snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "bot %08x: %d of %u contract(s) added (first target %08x); see: contracts", bh, ok, n,
+  for (uint32_t k = 0; k < n; ++k)
+    if (gcall(1, 0x653b60, 0, {bh, targets[k], 0, 0}, res)) ++ok;
+  snprintf(bb.cmsg, sizeof bb.cmsg, "bot %08x: %d of %u contract(s) added (first target %08x); see: contracts", bh, ok, n,
            targets[0]);
 }
 
@@ -1526,13 +1678,45 @@ void cmd_contracts(Out& o) {
   uint32_t arr = rd(rel(0x26af3d0));
   if (!arr || !readable(arr, 8)) { o.f("no contract table\n"); return; }
   uint32_t recs = rd(arr), cnt = *reinterpret_cast<const uint16_t*>(arr + 6) & 0x3fff;
-  uint32_t uh = np_handle(user_np()), bh = np_handle(g_bb.np);
-  o.f("%u contract(s); you %08x, bot %08x\n", cnt, uh, bh);
+  uint32_t uh = np_handle(user_np());
+  o.f("%u contract(s); you %08x\n", cnt, uh);
   for (uint32_t i = 0; i < cnt && i < 64; ++i) {
     if (!readable(recs + i * 0x30, 0x30)) break;
     const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
-    o.f("  hunter %08x%s target %08x%s kind %u state %u flag %u\n", r[0], r[0] == uh ? " (you)" : r[0] == bh ? " (bot)" : "",
-        r[1], r[1] == uh ? " (you)" : r[1] == bh ? " (bot)" : "", r[2], r[3], rdb(recs + i * 0x30 + 0x28));
+    char l0[32], l1[32];
+    handle_label(l0, sizeof l0, r[0], uh);
+    handle_label(l1, sizeof l1, r[1], uh);
+    o.f("  hunter %08x%s target %08x%s kind %u state %u flag %u\n", r[0], l0, r[1], l1, r[2], r[3],
+        rdb(recs + i * 0x30 + 0x28));
+  }
+}
+
+// ---- bot auto: every ready bot hunts its own active contract target (game thread, every ~0.25 s) ----
+std::atomic<bool> g_auto{false};
+uint32_t g_auto_frame = 0;
+void auto_tick() {
+  if (!g_auto.load(std::memory_order_relaxed)) return;
+  uint32_t f = g_frames.load();
+  if (f - g_auto_frame < 15) return;
+  g_auto_frame = f;
+  for (int i = 0; i < kMaxBots; ++i) {
+    BotDrv& b = g_bots[i];
+    if (!bot_ready(i) || !b.pad) continue;
+    uint32_t t = contract_target(g_bbs[i].handle);
+    uint32_t e = entity_of_handle(t);
+    if (e && e != b.ent) {
+      if (b.follow != e || !b.go) {
+        b.follow = e;
+        b.run = true;
+        b.pframe = 0;
+        b.atk_frame = f;
+        b.go = true;
+      }
+      b.auto_target = t;
+    } else if (b.auto_target) {
+      b.auto_target = 0;
+      bot_halt(b);
+    }
   }
 }
 
@@ -1542,8 +1726,8 @@ void cmd_contracts(Out& o) {
 // @c2db30, and only when the kill's attacker handle (esi, from @de50d0(event+24)) == your handle ([ebp+8]),
 // check at @c2dbf4. Training is a solo mode: it has no "someone else killed your target" path, so after a bot
 // kill nobody asks for a new VIP. With vipfix on, the ref-release call at @c2dbef (just before that check)
-// goes through a stub that also turns esi into your handle when the attacker is the bot. The handler then
-// frees the VIP's skin (A2S_UpdateVIPSkinList) and re-arms the request (state +74 = 1, timer +90 =
+// goes through a stub that also turns esi into your handle when the attacker is the selected bot. The handler
+// then frees the VIP's skin (A2S_UpdateVIPSkinList) and re-arms the request (state +74 = 1, timer +90 =
 // RetryRequestTime +88), so you get a new target. `share` also copies your active targets to the bot.
 uint32_t g_vf_bot = 0xffffffff, g_vf_seen = 0, g_vf_hits = 0, g_vf_att = 0, g_vf_vic = 0;
 uint8_t* g_vf_stub = nullptr;
@@ -1552,7 +1736,7 @@ bool g_vf_on = false, g_vf_share = false;
 uint32_t g_vf_frame = 0;
 
 uint32_t vf_bot_handle() {
-  uint32_t bh = np_handle(g_bb.np);
+  uint32_t bh = g_bbs[g_sel.load()].handle;
   return bh ? bh : 0xffffffff;
 }
 
@@ -1596,59 +1780,243 @@ bool vf_set(bool on, Out& o) {
   return true;
 }
 
-// game thread, every frame: keep the bot handle fresh; with share, give the bot your targets when it has none
+// game thread, every second: keep the bot handle fresh; with share, give the bot your targets when it has none
 void vf_tick() {
   if (!g_vf_on) return;
   uint32_t f = g_frames.load();
   if (f - g_vf_frame < 60) return;
   g_vf_frame = f;
   g_vf_bot = vf_bot_handle();
-  if (!g_vf_share || g_vf_bot == 0xffffffff || g_bb.contract_req.load()) return;
-  uint32_t uh = np_handle(user_np()), arr = rd(rel(0x26af3d0));
-  uint32_t recs = arr ? rd(arr) : 0, cnt = arr && readable(arr + 6, 2) ? (*reinterpret_cast<const uint16_t*>(arr + 6) & 0x3fff) : 0;
-  bool bot_has = false, user_has = false;
-  for (uint32_t i = 0; i < cnt && i < 64 && readable(recs + i * 0x30, 0x30); ++i) {
-    const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
-    if (r[3] != 0) continue;
-    if (r[0] == g_vf_bot) bot_has = true;
-    if (r[0] == uh) user_has = true;
-  }
-  if (user_has && !bot_has) g_bb.contract_req = 0xffffffff;
+  BotBuild& sb = g_bbs[g_sel.load()];
+  if (!g_vf_share || g_vf_bot == 0xffffffff || sb.contract_req.load()) return;
+  uint32_t uh = np_handle(user_np());
+  if (contract_target(uh) && !contract_target(g_vf_bot)) sb.contract_req = 0xffffffff;
 }
 
 void bb_tick() {
   vf_tick();
-  bb_contract_tick();
-  switch (g_bb.state) {
-    case 1: bb_start(); break;
-    case 2: {
-      uint32_t ref = rd(g_bb.np + 0x44);
-      if (ref != g_bb.ref0 && ref && rd(ref)) bb_body_ready();
-      else if (g_frames.load() - g_bb.frame0 > 300) bb_fail("body did not appear within ~5 s");
-      break;
+  for (int i = 0; i < kMaxBots; ++i) bb_contract_tick(i);
+  if (g_brick_want_hook.exchange(false)) brick_hook_install();
+  int bi = g_building.load();
+  if (bi < 0) {
+    if (static_cast<int32_t>(g_frames.load() - g_build_after) >= 0)
+      for (int i = 0; i < kMaxBots; ++i)
+        if (g_bbs[i].state.load() == 1) {
+          g_building = i;
+          bb_start(i);
+          break;
+        }
+  } else {
+    BotBuild& bb = g_bbs[bi];
+    switch (bb.state.load()) {
+      case 2: {
+        uint32_t ref = rd(bb.np + 0x44);
+        if (ref != bb.ref0 && ref && rd(ref)) bb_body_ready(bi);
+        else if (g_frames.load() - bb.frame0 > 300) bb_fail(bi, "body did not appear within ~5 s");
+        break;
+      }
+      case 3: case 4:
+        if (bb.got_bot_task.load() && bb.got_player_q.load() && bb.got_cam.load()) bb_finish(bi);
+        else if (g_frames.load() - bb.frame0 > 180) bb_finish(bi);
+        break;
+      default: bb_done(bi); break;
     }
-    case 3: case 4:
-      if (g_bb.got_bot_task.load() && g_bb.got_player_q.load() && g_bb.got_cam.load()) bb_finish();
-      else if (g_frames.load() - g_bb.frame0 > 180) bb_finish();
-      break;
-    default: break;
+  }
+  auto_tick();
+}
+
+// ---- bot names: acr-bots.txt in the game folder (one name per line, # comments; the server's bots.txt
+// format works too: the first word of each line is the name), else the built-in roster ----
+std::vector<std::string> bot_roster() {
+  std::vector<std::string> names;
+  FILE* f = _wfopen((g_game_dir + L"acr-bots.txt").c_str(), L"r");
+  char line[256];
+  while (f && fgets(line, sizeof line, f)) {
+    std::string l = line;
+    size_t s = l.find_first_not_of(" \t\r\n");
+    if (s == std::string::npos || l[s] == '#') continue;
+    size_t e = l.find_first_of(" \t\r\n", s);
+    std::string n = l.substr(s, e == std::string::npos ? std::string::npos : e - s);
+    if (n.back() == ':') continue;  // "looks:" line of the server roster
+    names.push_back(n.substr(0, 19));
+  }
+  if (f) fclose(f);
+  if (names.empty()) names = {"UltAss", "FNSlut", "DixieNormous", "BenDover", "EzioAuditore", "MajorNelson", "BendGen"};
+  return names;
+}
+
+bool name_in_use(const std::string& n) {
+  for (const BotBuild& bb : g_bbs) {
+    int s = bb.state.load();
+    if (s != 0 && s != -1 && n == bb.name) return true;
+  }
+  return false;
+}
+
+// Queues one build in a free slot; returns the slot or -1.
+int bot_queue(const char* name, int skin) {
+  for (int i = 0; i < kMaxBots; ++i) {
+    BotBuild& bb = g_bbs[i];
+    int s = bb.state.load();
+    if (s != 0 && s != -1) continue;
+    BotDrv& b = g_bots[i];
+    b.go = false;
+    b.follow = 0;
+    b.auto_target = 0;
+    b.task = b.ent = b.pad = 0;
+    snprintf(bb.name, sizeof bb.name, "%s", name);
+    bb.skin = skin;
+    bb.np = bb.handle = bb.ent = bb.bhv = bb.task = bb.q = 0;
+    bb.patched = false;
+    bb.contract_req = 0;
+    snprintf(bb.cmsg, sizeof bb.cmsg, "none");
+    snprintf(bb.msg, sizeof bb.msg, "queued");
+    bb.state = 1;
+    return i;
+  }
+  return -1;
+}
+
+void cmd_bots(Out& o) {
+  uint32_t gm = gm_get();
+  uint32_t uh = np_handle(user_np());
+  o.f("match players %u (you %08x, list #%d); building #%d; auto %s; killfix %s (kills as a bot %u)\n", gm_count(gm), uh,
+      gm_index(gm, uh), g_building.load(), g_auto ? "on" : "off", g_kf_on ? "on" : "off", g_kf_hits.load());
+  int shown = 0;
+  for (int i = 0; i < kMaxBots; ++i) {
+    const BotBuild& bb = g_bbs[i];
+    const BotDrv& b = g_bots[i];
+    if (bb.state.load() == 0) continue;
+    ++shown;
+    o.f("%c#%d %-13s %s\n", i == g_sel.load() ? '*' : ' ', i, bb.name, bb.msg);
+    if (!bb.np) continue;
+    float x = 0, y = 0, z = 0;
+    if (b.ent && readable(b.ent + 0x40, 12)) {
+      const float* p = reinterpret_cast<const float*>(b.ent + 0x40);
+      x = p[0]; y = p[1]; z = p[2];
+    }
+    uint32_t t = contract_target(bb.handle);
+    char lt[32];
+    handle_label(lt, sizeof lt, t, uh);
+    o.f("     handle %08x list #%d state %u pos %.1f %.1f %.1f speed %.1f target %08x%s %s%s\n", bb.handle,
+        gm_index(gm, bb.handle), rdb(bb.np + 0xb720), x, y, z, b.speed, t, lt,
+        b.go ? (b.follow ? "hunting" : "moving") : "idle", b.auto_target ? " (auto)" : "");
+  }
+  if (!shown) o.f("no bots (bot add [n])\n");
+}
+
+void cmd_targets(const std::vector<std::string>& a, size_t i0, Out& o) {
+  if (a.size() > i0 && a[i0] == "refresh") g_brick_refresh = true;
+  if (a.size() > i0 + 1 && a[i0] == "sync") g_brick_sync = a[i0 + 1] == "on";
+  if (!g_brick_hook) g_brick_want_hook = true;
+  uint32_t b = g_brick.load();
+  if (!b) {
+    o.f("target brick not seen yet (%s; it runs in modes with player targets, on the host)\n",
+        g_brick_hook ? "hooked" : "hooking at the next frame");
+    return;
+  }
+  if (rd(b) != rel(0x21d1440)) { o.f("target brick %08x is gone (match over?)\n", b); return; }
+  uint32_t ents = rd(b + 0x68), n = rdw(b + 0x6e) & 0x3fff, uh = np_handle(user_np());
+  o.f("target brick %08x: %u hunter(s), match players %u, rebuild flag %u, rebuilds asked %u, sync %s%s\n", b, n,
+      gm_count(gm_get()), rdb(b + 0x90), g_brick_asks.load(), g_brick_sync ? "on" : "off",
+      g_brick_refresh ? ", refresh queued" : "");
+  for (uint32_t k = 0; k < n && k < 16; ++k) {
+    uint32_t e = ents + k * 0x60;
+    uint32_t h = rd(e), t = rd(e + 4);
+    char lh[32], lt[32];
+    handle_label(lh, sizeof lh, h, uh);
+    handle_label(lt, sizeof lt, t, uh);
+    o.f("  %08x%-15s -> %08x%-15s level %u\n", h, lh, t, lt, rdb(e + 0x19));
   }
 }
 
+// bot add [n] [skin...]     queue n bots (names from acr-bots.txt or the roster), built one after another
+// bot build [name] [skin]  queue one bot with that name
+// bots                      list every bot: handle, match list index, state, position, contract target
+// bot sel <i>              select the bot that the commands below act on
+// bot auto on|off          every bot hunts its own contract target (turns killfix on)
+// bot targets [refresh|sync on|off]  the host's target brick (Wanted etc.): who hunts whom
+// bot clear                forget all bot slots (after a match ended; nothing in the game is touched)
 // bot pad <task> <Q>        give the task its own pad (copy of the live pad Q, inputs zeroed)
 // bot ent <bot ent> <player ent>
 // bot cam <C>              camera state (arg0 of @1461ab0): read the real camera yaw from C+90
-// bot build [name] [skin]  one-command bot: joins the match, builds its body beside you, own pad + camera
 // bot hunt <ent> [btn 20..3f] [range]  chase an entity, tap the button (default +21 LMB) when close
 // bot goto <x> <y> [run]    steer to a point (stops within 0.8 m)
 // bot contract [target]     give the bot a contract (default: copy your active targets)
 // bot skip <site> <ecx|arg0> <off> <bhv|ent> [ret]  skip one call for the bot only (bisect) | off <site> | list
-// bot killfix on|off       the bot's kills use the bot as killer (not the user's body)
+// bot killfix on|off       bot kills use the bot as killer (not the user's body)
 // bot vipfix on|share|off  Training: a bot kill of your target gets you a new one (share: bot copies your targets)
 // bot who                  show the "local player" slots (global + world table) vs user/bot
-// bot stop | bot            status
+// bot stop [all] | bot      status of the selected bot
 void cmd_bot(const std::vector<std::string>& a, Out& o) {
-  if (a.size() >= 4 && a[1] == "pad") {
+  int si = g_sel.load();
+  BotDrv& g_bot = g_bots[si];
+  BotBuild& g_bb = g_bbs[si];
+  if (a.size() >= 2 && a[1] == "add") {
+    int n = a.size() > 2 ? atoi(a[2].c_str()) : 1;
+    if (n < 1 || n > kMaxBots) { o.f("error: 1..%d bots\n", kMaxBots); return; }
+    std::vector<std::string> roster = bot_roster();
+    int queued = 0;
+    for (int k = 0; k < n; ++k) {
+      int skin = -1;
+      if (a.size() > 3 + static_cast<size_t>(k)) {
+        uint32_t sk;
+        if (!eval(a[3 + k], sk, o)) return;
+        skin = static_cast<int>(sk & 0xff);
+      }
+      std::string name;
+      for (const std::string& r : roster)
+        if (!name_in_use(r)) { name = r; break; }
+      if (name.empty()) {
+        char nb[20];
+        for (int j = 1; j < 100; ++j) {
+          snprintf(nb, sizeof nb, "Bot%d", j);
+          if (!name_in_use(nb)) break;
+        }
+        name = nb;
+      }
+      int slot = bot_queue(name.c_str(), skin);
+      if (slot < 0) { o.f("no free slot (max %d bots)\n", kMaxBots); break; }
+      o.f("#%d %s queued%s\n", slot, name.c_str(), skin >= 0 ? "" : " (your outfit)");
+      ++queued;
+    }
+    if (queued) o.f("%d bot(s) queued, built one after another (~3 s each); check with: bots\n", queued);
+  } else if (a.size() >= 2 && a[1] == "build") {
+    int skin = -1;
+    if (a.size() > 3) { uint32_t sk; if (!eval(a[3], sk, o)) return; skin = static_cast<int>(sk & 0xff); }
+    std::string name = a.size() > 2 ? a[2] : "UltAss";
+    int slot = bot_queue(name.c_str(), skin);
+    if (slot < 0) { o.f("no free slot (max %d bots)\n", kMaxBots); return; }
+    g_sel = slot;
+    o.f("#%d '%s' queued and selected (check progress with: bot)\n", slot, name.c_str());
+  } else if (a.size() >= 3 && a[1] == "sel") {
+    int i = atoi(a[2].c_str());
+    if (i < 0 || i >= kMaxBots) { o.f("error: 0..%d\n", kMaxBots - 1); return; }
+    g_sel = i;
+    o.f("selected #%d %s (%s)\n", i, g_bbs[i].name, g_bbs[i].msg);
+  } else if (a.size() >= 3 && a[1] == "auto") {
+    bool on = a[2] == "on";
+    if (on && !kf_set(true, o)) return;
+    g_auto = on;
+    if (!on)
+      for (BotDrv& b : g_bots)
+        if (b.auto_target) { b.auto_target = 0; bot_halt(b); }
+    o.f("auto %s%s\n", on ? "on: every bot hunts its own contract target" : "off", on ? " (killfix on)" : "");
+  } else if (a.size() >= 2 && a[1] == "targets") {
+    cmd_targets(a, 2, o);
+  } else if (a.size() >= 2 && a[1] == "clear") {
+    if (g_building.load() >= 0) { o.f("a build is running; try again in a few seconds\n"); return; }
+    g_auto = false;
+    for (int i = 0; i < kMaxBots; ++i) {
+      bot_halt(g_bots[i]);
+      g_bots[i].task = g_bots[i].ent = g_bots[i].pad = 0;
+      g_bbs[i].state = 0;
+      g_bbs[i].handle = g_bbs[i].np = g_bbs[i].ent = 0;
+      snprintf(g_bbs[i].msg, sizeof g_bbs[i].msg, "empty");
+    }
+    g_sel = 0;
+    o.f("all bot slots cleared\n");
+  } else if (a.size() >= 4 && a[1] == "pad") {
     uint32_t task, q;
     if (!eval(a[2], task, o) || !eval(a[3], q, o)) return;
     if (!readable(q, 0x700) || !readable(task + 0xd0, 4)) { o.f("error: task or Q not readable\n"); return; }
@@ -1677,19 +2045,11 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     } else {
       o.f("camera state off (learning from motion)\n");
     }
-  } else if (a.size() >= 2 && a[1] == "build") {
-    if (g_bb.state >= 1 && g_bb.state <= 4) { o.f("a build is running: %s\n", g_bb.msg); return; }
-    snprintf(g_bb.name, sizeof g_bb.name, "%s", a.size() > 2 ? a[2].c_str() : "UltAss");
-    g_bb.skin = -1;
-    if (a.size() > 3) { uint32_t sk; if (!eval(a[3], sk, o)) return; g_bb.skin = static_cast<int>(sk & 0xff); }
-    g_bb.np = g_bb.ent = g_bb.bhv = 0;
-    snprintf(g_bb.msg, sizeof g_bb.msg, "starting");
-    g_bb.state = 1;
-    o.f("building bot '%s' (check progress with: bot)\n", g_bb.name);
   } else if (a.size() >= 3 && a[1] == "hunt") {
     uint32_t e;
     if (!eval(a[2], e, o)) return;
     if (!readable(e + 0x40, 12)) { o.f("error: target not readable\n"); return; }
+    g_bot.auto_target = 0;
     g_bot.follow = e;
     g_bot.run = true;
     if (a.size() >= 4) { uint32_t b; if (eval(a[3], b, o) && b >= 0x20 && b < 0x40) g_bot.atk_off = b; }
@@ -1697,26 +2057,27 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     g_bot.pframe = 0;
     g_bot.atk_frame = g_frames.load();
     g_bot.go = true;
-    o.f("hunt %08x (button +%x within %.1f m)\n", e, g_bot.atk_off, g_bot.atk_range);
+    o.f("#%d hunt %08x (button +%x within %.1f m)\n", si, e, g_bot.atk_off, g_bot.atk_range);
   } else if (a.size() >= 4 && a[1] == "goto") {
+    g_bot.auto_target = 0;
     g_bot.follow = 0;
     g_bot.tx = strtof(a[2].c_str(), nullptr);
     g_bot.ty = strtof(a[3].c_str(), nullptr);
     g_bot.run = a.size() > 4 && a[4] == "run";
     g_bot.pframe = 0;
     g_bot.go = true;
-    o.f("goto %.2f %.2f%s\n", g_bot.tx, g_bot.ty, g_bot.run ? " run" : "");
+    o.f("#%d goto %.2f %.2f%s\n", si, g_bot.tx, g_bot.ty, g_bot.run ? " run" : "");
   } else if (a.size() >= 2 && a[1] == "contract") {
     uint32_t t = 0xffffffff;
     if (a.size() >= 3 && !eval(a[2], t, o)) return;
     snprintf(g_bb.cmsg, sizeof g_bb.cmsg, "queued");
     g_bb.contract_req = t;
-    o.f("contract request queued (%s); check with: bot\n", t == 0xffffffff ? "copy your targets" : "given target");
+    o.f("#%d contract request queued (%s); check with: bot\n", si, t == 0xffffffff ? "copy your targets" : "given target");
   } else if (a.size() >= 3 && a[1] == "skip") {
     cmd_skip(a, o);
   } else if (a.size() >= 3 && a[1] == "killfix") {
     if (kf_set(a[2] == "on", o))
-      o.f("killfix %s (kill-site calls seen %u, returned the bot %u)\n", g_kf_on ? "on" : "off", g_kf_seen.load(),
+      o.f("killfix %s (kill-site calls seen %u, returned a bot %u)\n", g_kf_on ? "on" : "off", g_kf_seen.load(),
           g_kf_hits.load());
   } else if (a.size() >= 2 && a[1] == "vipfix") {
     if (a.size() >= 3) {
@@ -1737,22 +2098,30 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     uint32_t tbl = w ? rd(rd(w + 0x5bc) + 4) : 0;
     o.f("@2778d0c %08x  world %08x pad index %u  table %08x:", rd(rel(0x2778d0c)), w, idx, tbl);
     for (uint32_t i = 0; i < 4 && tbl; ++i) o.f(" %08x", rd(tbl + i * 4));
-    o.f("\nuser ent %08x  bot ent %08x\n", g_bb.pent, g_bb.ent);
+    o.f("\nuser ent %08x  bots:", g_bb.pent);
+    for (const BotDrv& b : g_bots)
+      if (b.ent) o.f(" %08x", b.ent);
+    o.f("\n");
   } else if (a.size() >= 2 && a[1] == "stop") {
-    g_bot.go = false;
-    g_bot.follow = 0;
-    if (g_bot.pad) *reinterpret_cast<uint8_t*>(g_bot.pad + g_bot.atk_off) = 0;
-    bot_pad_write(0, 0, false);
-    o.f("stopped\n");
+    bool all = a.size() > 2 && a[2] == "all";
+    if (all) g_auto = false;
+    for (int i = 0; i < kMaxBots; ++i)
+      if (all || i == si) {
+        g_bots[i].auto_target = 0;
+        bot_halt(g_bots[i]);
+      }
+    o.f("stopped %s\n", all ? "all bots (auto off)" : "the selected bot");
   } else {
     float x = 0, y = 0;
     if (g_bot.ent && readable(g_bot.ent + 0x40, 8)) {
       x = reinterpret_cast<const float*>(g_bot.ent + 0x40)[0];
       y = reinterpret_cast<const float*>(g_bot.ent + 0x40)[1];
     }
-    o.f("build: %s\ncontract: %s\n", g_bb.msg, g_bb.cmsg);
+    o.f("#%d %s: %s\ncontract: %s\n", si, g_bb.name, g_bb.msg, g_bb.cmsg);
     o.f("pad %08x ent %08x pos %.2f %.2f target %.2f %.2f go %d cam %.0f deg (%s) speed %.2f ticks %u\n", g_bot.pad,
-        g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.camst ? "live" : "learned", g_bot.speed, g_bot.ticks.load());
+        g_bot.ent, x, y, g_bot.tx, g_bot.ty, g_bot.go ? 1 : 0, g_bot.cam * 57.2958f, g_bot.camst ? "live" : "learned",
+        g_bot.speed, g_bot.ticks.load());
+    o.f("(all bots: bots)\n");
   }
 }
 
@@ -1770,11 +2139,13 @@ const char kHelp[] =
     "hook <fn> <steal> [name]  log every call (args, ecx, callers)   hooks   hlog [n] [name]   hon|hoff <i|name|all>\n"
     "watch <slot0-3> <a> <1|2|4> <w|rw>   hardware watchpoint (who writes/reads a field)   watch <slot> off   wlog   wclear\n"
     "vpad bind <hook> <task> <Q> | vpad axes <x> <y> [camx camy] | vpad btn <i> <0|1> | vpad off   virtual pad for one character\n"
-    "bot pad <task> <Q> | bot ent <bot ent> <player ent> | bot build [name] [skin] | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop | bot   steer a bot body\n"
+    "bot add [n] [skin...]     add up to 7 bots (names from acr-bots.txt), built one after another   bots   list them\n"
+    "bot sel <i> | bot auto on|off | bot targets [refresh|sync on|off] | bot clear   select / hunt own targets / Wanted target list / forget\n"
+    "bot build [name] [skin] | bot pad <task> <Q> | bot ent <ent> <player ent> | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop [all] | bot   (selected bot)\n"
     "hdump <i|name> <arg|ecx|off> [bytes] [deref off]   keep payload bytes   hcap <file>|off   stream records to a file\n"
     "netlog <file> [skip,names|none] | netlog off | netlog   log every game message sent and delivered (names + payload)\n"
     "msgs                      message names registered so far\n"
-    "contracts                 the contract table   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
+    "contracts                 the contract table   targets [refresh]   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
@@ -1806,6 +2177,8 @@ std::string run(const std::string& line) {
   else if (c == "vpad") cmd_vpad(a, o);
   else if (c == "bot") cmd_bot(a, o);
   else if (c == "contracts") cmd_contracts(o);
+  else if (c == "bots") cmd_bots(o);
+  else if (c == "targets") cmd_targets(a, 1, o);
   else if (c == "netlog") cmd_netlog(a, o);
   else if (c == "msgs") cmd_msgs(o);
   else if (c == "wlog") cmd_wlog(o);
