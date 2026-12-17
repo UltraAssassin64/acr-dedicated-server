@@ -67,7 +67,9 @@ allowed_users = me,friend
 ```
 
 With `upnp = true` the server asks the router to forward its ports (and UDP 7959, the game's own
-port, for the PC it runs on) and removes the forwards when it stops; the log lists the mappings.
+port, for the PC it runs on) and removes the forwards when it stops (Ctrl+C or closing its
+window); the log lists the mappings. If the server crashed or was killed, run
+`acr-dedicated --upnp-clear` (same config) to remove the leftover forwards.
 Without UPnP, the log prints the ports to forward by hand. Players outside set the client's Host to
 the public address; players at home can keep the server PC's local address. If the router's own
 public address is private (CGNAT), outside players cannot reach the server: use a VPN such as

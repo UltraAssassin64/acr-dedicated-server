@@ -16,7 +16,7 @@ class Upnp {
   std::string external_ip();
   // Maps external port -> the same port on this PC for `lease` seconds (0 = until removed).
   bool add(const char* proto, uint16_t port, uint32_t lease, const std::string& desc);
-  void remove(const char* proto, uint16_t port);
+  bool remove(const char* proto, uint16_t port);  // true if the router had it and removed it
   const std::string& router() const { return host_; }
   const std::string& internal_ip() const { return internal_ip_; }
 

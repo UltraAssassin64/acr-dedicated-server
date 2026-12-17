@@ -244,10 +244,11 @@ static void test_internet_addresses() {
 // (TaskRDV_GetFriendshipInvites) and the ones it sent with (2, false).
 static void test_friend_requests() {
   acr::ServerContext ctx;
-  ctx.store.open("acr_test_data", 15);
-  auto a = ctx.store.login("friend_a_" + std::to_string(std::rand()), "pw");
-  auto b = ctx.store.login("friend_b_" + std::to_string(std::rand()), "pw");
-  auto c3 = ctx.store.login("friend_c_" + std::to_string(std::rand()), "pw");
+  std::filesystem::remove_all("acr_test_friends");  // fresh accounts every run
+  ctx.store.open("acr_test_friends", 15);
+  auto a = ctx.store.login("friend_a", "pw");
+  auto b = ctx.store.login("friend_b", "pw");
+  auto c3 = ctx.store.login("friend_c", "pw");
   CHECK(a && b && c3);
   if (!a || !b || !c3) return;
   acr::Dispatcher d;

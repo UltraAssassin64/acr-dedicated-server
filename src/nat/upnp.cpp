@@ -296,12 +296,12 @@ bool Upnp::add(const char* proto, uint16_t port, uint32_t lease, const std::stri
   return false;
 }
 
-void Upnp::remove(const char* proto, uint16_t port) {
+bool Upnp::remove(const char* proto, uint16_t port) {
   std::string args = "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + std::to_string(port) +
                      "</NewExternalPort><NewProtocol>" + proto + "</NewProtocol>";
   std::string body;
   int code = 0;
-  soap("DeletePortMapping", args, body, code);
+  return soap("DeletePortMapping", args, body, code) && code == 200;
 }
 
 }  // namespace acr

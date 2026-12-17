@@ -65,6 +65,15 @@ static std::vector<std::pair<const char*, uint16_t>> wanted_ports(const Config& 
   return v;
 }
 
+int App::clear_router_ports(const Config& cfg) {
+  Upnp u;
+  if (!u.discover()) return -1;
+  int n = 0;
+  for (auto& w : wanted_ports(cfg)) n += u.remove(w.first, w.second) ? 1 : 0;
+  LOGI("[upnp] router %s: removed %d of %zu port mappings", u.router().c_str(), n, wanted_ports(cfg).size());
+  return n;
+}
+
 void App::Impl::map_ports(bool log) {
   std::vector<std::pair<const char*, uint16_t>> ok;
   for (auto& w : wanted_ports(ctx.cfg))

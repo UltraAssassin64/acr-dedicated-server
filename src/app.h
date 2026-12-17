@@ -14,6 +14,9 @@ class App {
   bool start();
   void poll(int timeout_ms);                    // one iteration of the event loop
   void run(const std::atomic<bool>& stop);      // loop until stop becomes true
+  // Removes this server's port mappings from the router (for after a crash or a forced stop,
+  // which leave them behind). Returns how many the router removed, or -1 if no router answered.
+  static int clear_router_ports(const Config& cfg);
  private:
   struct Impl;
   std::unique_ptr<Impl> d_;
