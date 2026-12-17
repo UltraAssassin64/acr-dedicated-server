@@ -103,6 +103,7 @@ void register_game_services(Dispatcher& d) {
       c.ctx.store.save(me->pid);
       c.ctx.notify(other, me->pid, kNotifyFriendRequest, me->pid, 0, me->name, 0);
     }
+    if (me) LOGI("[friends] %s declines pid %u: %s", me->name.c_str(), other, ok ? "request removed" : "no request from them");
     c.out.u8(ok ? 1 : 0);
   });
   // 20.9 ClearRelationship(pid) -> bool
@@ -112,6 +113,7 @@ void register_game_services(Dispatcher& d) {
     auto* them = c.ctx.store.by_pid(other);
     if (me) { me->friends.erase(other); me->friend_requests_in.erase(other); c.ctx.store.save(me->pid); }
     if (them) { them->friends.erase(c.conn->pid); them->friend_requests_in.erase(c.conn->pid); c.ctx.store.save(other); }
+    if (me) LOGI("[friends] %s removes pid %u (friend or request)", me->name.c_str(), other);
     c.out.u8(1);
   });
   // 20.12 GetDetailedList(relationship, reversed) -> list<(pid, name, relationship, details, status)>
@@ -128,6 +130,7 @@ void register_game_services(Dispatcher& d) {
     if (me && rel == 2 && !reversed)
       for (uint32_t p = Store::kFirstPid; auto* a = c.ctx.store.by_pid(p); p++)
         if (a->friend_requests_in.count(me->pid)) pids.push_back(p);
+    LOGD("[friends] %s list rel %u%s: %zu", me ? me->name.c_str() : "?", rel, reversed ? " reversed" : "", pids.size());
     c.out.u32((uint32_t)pids.size());
     for (auto p : pids) write_friend(c, p, rel);
   });
