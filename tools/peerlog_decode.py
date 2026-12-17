@@ -55,6 +55,8 @@ def do_describe(m, depth=0):
             o = 0
             while o + 4 <= len(b):
                 n = u(b, o, 4)
+                if n == 0 and o + 4 == len(b):
+                    break  # bundles end with a zero length
                 if n == 0 or o + 4 + n > len(b):
                     out.append(pad + "  (bundle parse stopped at %d: len %d) %s" % (o, n, b[o:o + 32].hex()))
                     break
@@ -129,7 +131,22 @@ def vport(b):
     return "%s:%d" % (STREAMS.get(b >> 4, "t%d" % (b >> 4)), b & 15)
 
 
-def parse_prudp(d):
+def parse_prudp_all(d):
+    """A datagram can hold several PRUDP packets back to back (each with HAS_SIZE): returns them all."""
+    out = []
+    o = 0
+    while o < len(d):
+        p = parse_prudp(d[o:], multi=True)
+        if not p:
+            break
+        out.append(p)
+        if not p.get("next"):
+            break
+        o += p["next"]
+    return out
+
+
+def parse_prudp(d, multi=False):
     if len(d) < 11:
         return None
     p = {"src": d[0], "dst": d[1], "type": d[2] & 7, "flags": d[2] >> 3, "session": d[3],
@@ -150,23 +167,35 @@ def parse_prudp(d):
         if q + sz > end:
             return None
         end = q + sz
+        if multi and end + 1 < len(d):
+            p["next"] = end + 1  # checksum byte, then the next packet
     if q > end:
         return None
     p["payload"] = d[q:end]
     return p
 
 
-def unpack(wire, key=KEY):
-    """Decrypted payload -> (compression byte, plaintext or None)."""
-    if not wire:
-        return 0, b""
-    b = rc4(key, wire)
+def unpack_plain(b):
     if b[0] == 0:
         return 0, b[1:]
     try:
         return b[0], zlib.decompress(b[1:])
     except zlib.error:
         return b[0], None
+
+
+def unpack(wire, key=KEY):
+    """Payload -> (compression byte, plaintext or None). Lobby links are RC4 "CD&ML"; peer-to-peer (DO stream)
+    payloads are NOT encrypted, so a payload that only makes sense unencrypted is taken as is."""
+    if not wire:
+        return 0, b""
+    c, plain = unpack_plain(rc4(key, wire))
+    if plain is not None and (c != 0 or len(wire) < 2):
+        return c, plain
+    c2, plain2 = unpack_plain(wire)
+    if plain2 is not None and (c2 != 0 or plain is None):
+        return c2, plain2
+    return c, plain
 
 
 def read(path):
@@ -240,46 +269,55 @@ def main():
         n += 1
         if a.max and n > a.max:
             break
-        p = parse_prudp(r["data"])
-        if not p:
+        pkts = parse_prudp_all(r["data"])
+        if not pkts:
             stats[(r["addr"], r["kind"], "not-prudp")] += 1
             if not a.summary:
                 print("%d %s %-21s len %4d not PRUDP: %s" % (r["ms"], r["kind"], r["addr"], r["len"], r["data"][:48].hex()))
             continue
-        comp, plain = unpack(p["payload"]) if p["payload"] else (0, b"")
-        wire_plain = rc4(KEY, p["payload"]) if p["payload"] else b""
-        if a.check and p["payload"]:
-            pool = e_by_text if r["kind"] == "S" else d_by_text
-            matched[(r["kind"], wire_plain in pool)] += 1
-        key = (r["addr"], r["kind"], "%s>%s %s" % (vport(p["src"]), vport(p["dst"]), TYPES[p["type"]]))
-        stats[key] += 1
-        if a.summary:
-            continue
-        line = "%d %s %-21s %s>%s %-10s %-16s s%02x sig %08x seq %5d" % (
-            r["ms"], r["kind"], r["addr"], vport(p["src"]), vport(p["dst"]), TYPES[p["type"]], flags_text(p["flags"]),
-            p["session"], p["sig"], p["seq"])
-        if "csig" in p:
-            line += " csig %08x" % p["csig"]
-        if "frag" in p:
-            line += " frag %d" % p["frag"]
-        if p["payload"]:
-            if plain is None:
-                line += " | zlib(%d) FAILED, raw %s" % (comp, wire_plain[:32].hex())
-            else:
-                shown = plain if a.hex == 0 else plain[:a.hex]
-                line += " | %s%d B: %s%s" % ("z " if comp else "", len(plain), shown.hex(), "..." if len(shown) < len(plain) else "")
-        print(line)
-        if a.do and p["type"] == 2 and p["payload"] and plain is not None and (p["dst"] >> 4) not in (2, 3) \
-                and (p["src"] >> 4) not in (2, 3):
-            k = (r["addr"], r["kind"], p["src"], p["dst"])
-            if (k, p["seq"]) in seen:
+        for p in pkts:
+            comp, plain = unpack(p["payload"]) if p["payload"] else (0, b"")
+            wire_plain = rc4(KEY, p["payload"]) if p["payload"] else b""
+            if a.check and p["payload"]:
+                pool = e_by_text if r["kind"] == "S" else d_by_text
+                matched[(r["kind"], wire_plain in pool)] += 1
+            key = (r["addr"], r["kind"], "%s>%s %s" % (vport(p["src"]), vport(p["dst"]), TYPES[p["type"]]))
+            stats[key] += 1
+            if a.summary:
                 continue
-            seen.add((k, p["seq"]))
-            frags.setdefault(k, bytearray()).extend(plain)
-            if p.get("frag", 0) == 0:
-                msg = bytes(frags.pop(k))
-                for dl in do_describe(msg):
-                    print("      " + dl)
+            line = "%d %s %-21s %s>%s %-10s %-16s s%02x sig %08x seq %5d" % (
+                r["ms"], r["kind"], r["addr"], vport(p["src"]), vport(p["dst"]), TYPES[p["type"]], flags_text(p["flags"]),
+                p["session"], p["sig"], p["seq"])
+            if "csig" in p:
+                line += " csig %08x" % p["csig"]
+            if "frag" in p:
+                line += " frag %d" % p["frag"]
+            if p["payload"]:
+                if plain is None:
+                    line += " | zlib(%d) FAILED, raw %s" % (comp, wire_plain[:32].hex())
+                else:
+                    shown = plain if a.hex == 0 else plain[:a.hex]
+                    line += " | %s%d B: %s%s" % ("z " if comp else "", len(plain), shown.hex(), "..." if len(shown) < len(plain) else "")
+            print(line)
+            if a.do and p["type"] == 2 and p["payload"] and plain is not None and (p["dst"] >> 4) not in (2, 3) \
+                    and (p["src"] >> 4) not in (2, 3):
+                k = (r["addr"], r["kind"], p["src"], p["dst"], p["flags"] & 2)  # reliable and unreliable count seq apart
+                if (k, p["seq"]) in seen:
+                    continue
+                seen.add((k, p["seq"]))
+                frags.setdefault(k, bytearray()).extend(plain)
+                if p.get("frag", 0) == 0:
+                    msg = bytes(frags.pop(k))
+                    # A DO-stream payload is a run of {u32 length, ObjDup message}.
+                    o = 0
+                    while o + 4 <= len(msg):
+                        n = u(msg, o, 4)
+                        if n == 0 or o + 4 + n > len(msg):
+                            print("      (framing stopped at %d: len %d) %s" % (o, n, msg[o:o + 32].hex()))
+                            break
+                        for dl in do_describe(msg[o + 4:o + 4 + n]):
+                            print("      " + dl)
+                        o += 4 + n
     if a.check:
         print("check (datagram payload found among the game's own plaintext):", dict(matched))
     print("\nsummary (address, dir, stream/type): count")
