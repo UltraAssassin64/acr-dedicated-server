@@ -1013,9 +1013,15 @@ struct BotDrv {
   float atk_range = 1.6f;
   uint32_t atk_frame = 0;
   float px = 0, py = 0;   // position 0.25 s ago
-  uint32_t pframe = 0;
+  uint32_t pframe = 0, pms = 0;
   float last_stick = 0, speed = 0;
   uint32_t auto_target = 0;  // bot auto: handle of the contract target being hunted
+  // unstick (no map knowledge yet): when the body stops making progress, climb (freerun straight at it),
+  // then detour along one side, then the other, then back off and start over
+  uint32_t slow_since = 0, good_since = 0, mode_until = 0;
+  float mode_ang = 0;
+  int unstick = 0, side = 1;
+  uint32_t unsticks = 0;
   std::atomic<uint32_t> ticks{0};
 };
 BotDrv g_bots[kMaxBots];
@@ -1042,6 +1048,62 @@ void bot_halt(BotDrv& b) {
   bot_pad_write(b, 0, 0, false);
 }
 
+// start a new move/hunt: forget the old progress state
+void bot_begin(BotDrv& b) {
+  b.pframe = 0;
+  b.atk_frame = g_frames.load();
+  b.slow_since = b.good_since = b.mode_until = 0;
+  b.unstick = 0;
+}
+
+// Picks the world angle to steer at and whether to hold freerun (+2c: sprint, climb walls, run over roofs,
+// leap off edges). want = straight at the goal. Speed is measured every 0.25 s in bot_tick_one.
+void bot_steer(BotDrv& b, float want, float dz, uint32_t now, float& ang, bool& run) {
+  if (!now) now = 1;  // 0 means "not set" below
+  ang = want;
+  if (dz > 1.5f) run = true;  // goal above us: freerun climbs
+  if (b.speed > 1.5f) {
+    if (!b.good_since) b.good_since = now;
+    else if (now - b.good_since > 1500) b.unstick = 0;  // 1.5 s of good progress: the obstacle is behind us
+  } else {
+    b.good_since = 0;
+  }
+  if (b.speed < 0.6f) {
+    if (!b.slow_since) b.slow_since = now;
+  } else {
+    b.slow_since = 0;
+  }
+  if (b.mode_until && static_cast<int32_t>(now - b.mode_until) < 0) {  // an escape move is running
+    ang = b.mode_ang;
+    run = true;
+    return;
+  }
+  b.mode_until = 0;
+  if (!b.slow_since || now - b.slow_since <= 750) return;
+  b.slow_since = now;  // 0.75 s without progress: next escape level
+  ++b.unstick;
+  ++b.unsticks;
+  int lvl = b.unstick;
+  if (lvl == 1) {  // climb: freerun straight at it
+    b.mode_ang = want;
+    b.mode_until = now + 1500;
+  } else if (lvl <= 3) {  // detour along one side
+    b.mode_ang = want + b.side * (lvl == 2 ? 1.2f : 1.6f);
+    b.mode_until = now + 1500 + 500 * lvl;
+  } else if (lvl <= 5) {  // then the other side
+    b.mode_ang = want - b.side * (lvl == 4 ? 1.2f : 1.9f);
+    b.mode_until = now + 1500 + 500 * lvl;
+  } else {  // back off and start over, first side swapped
+    b.mode_ang = want + 3.14159265f;
+    b.mode_until = now + 1000;
+    b.unstick = 0;
+    b.side = -b.side;
+  }
+  b.mode_ang = wrap_pi(b.mode_ang);
+  ang = b.mode_ang;
+  run = true;
+}
+
 void bot_tick_one(BotDrv& b) {
   if (!b.go || !b.pad || !b.ent) return;
   if (readable_bytes(reinterpret_cast<const void*>(b.ent)) < 0x50) { b.go = false; return; }
@@ -1062,11 +1124,15 @@ void bot_tick_one(BotDrv& b) {
     }
   }
   uint32_t f = g_frames.load();
-  if (f - b.pframe >= 15) {  // ~0.25 s: learn the camera angle from the actual motion
+  uint32_t now = GetTickCount();  // timers in ms: the frame rate varies
+  if (!b.pframe) {
+    b.px = x; b.py = y; b.pframe = f; b.pms = now;
+  } else if (now - b.pms >= 250) {  // every 0.25 s: speed, and learn the camera angle from the actual motion
     float dx = x - b.px, dy = y - b.py;
     float d = sqrtf(dx * dx + dy * dy);
-    b.speed = d / ((f - b.pframe) / 60.0f);
-    if (!cam_live && b.speed > 0.8f && b.pframe) {
+    b.speed = d / ((now - b.pms) / 1000.0f);
+    b.pms = now;
+    if (!cam_live && b.speed > 0.8f) {
       float err = wrap_pi(atan2f(dy, dx) - (b.cam + b.last_stick));
       b.cam = wrap_pi(b.cam + 0.3f * err);
     }
@@ -1077,21 +1143,27 @@ void bot_tick_one(BotDrv& b) {
     const float* tp = reinterpret_cast<const float*>(b.follow + 0x40);
     b.tx = tp[0];
     b.ty = tp[1];
-    float hx = b.tx - x, hy = b.ty - y;
+    float hx = b.tx - x, hy = b.ty - y, dz = tp[2] - pos[2];
     float hd = sqrtf(hx * hx + hy * hy);
     uint8_t* btn = reinterpret_cast<uint8_t*>(b.pad + b.atk_off);
-    if (hd < b.atk_range) {
+    // in reach: level with it, or above it for an air assassination
+    bool reach = (hd < b.atk_range && dz > -1.5f && dz < 1.5f) || (dz <= -1.5f && dz > -7.0f && hd < 2.5f);
+    if (reach) {
       // tap the button: 6 frames down, 6 up, while steering into the target
       *btn = ((f - b.atk_frame) % 12) < 6 ? 1 : 0;
       float stick = wrap_pi(atan2f(hy, hx) - b.cam);
       bot_pad_write(b, 0.5f * cosf(stick), 0.5f * sinf(stick), false);
+      b.slow_since = b.mode_until = 0;
       return;
     }
     *btn = 0;
     b.atk_frame = f;
-    float stick = wrap_pi(atan2f(hy, hx) - b.cam);
+    float ang;
+    bool run = b.run && hd > 4.0f;
+    bot_steer(b, atan2f(hy, hx), dz, now, ang, run);
+    float stick = wrap_pi(ang - b.cam);
     b.last_stick = stick;
-    bot_pad_write(b, cosf(stick), sinf(stick), b.run && hd > 4.0f);
+    bot_pad_write(b, cosf(stick), sinf(stick), run);
     return;
   }
   float ddx = b.tx - x, ddy = b.ty - y;
@@ -1100,12 +1172,14 @@ void bot_tick_one(BotDrv& b) {
     b.go = false;
     return;
   }
-  float stick = wrap_pi(atan2f(ddy, ddx) - b.cam);
-  b.last_stick = stick;
-  // slow down over the last 2 m so it doesn't overshoot
+  // slow down over the last 2 m so it doesn't overshoot (no unstick there: slow is wanted)
   float dist = sqrtf(ddx * ddx + ddy * ddy);
   float mag = dist < 2.0f ? 0.45f + 0.55f * (dist / 2.0f) : 1.0f;
   bool run = b.run && dist > 2.0f;
+  float ang = atan2f(ddy, ddx);
+  if (dist > 2.0f) bot_steer(b, ang, 0, now, ang, run);
+  float stick = wrap_pi(ang - b.cam);
+  b.last_stick = stick;
   bot_pad_write(b, mag * cosf(stick), mag * sinf(stick), run);
 }
 
@@ -1706,10 +1780,9 @@ void auto_tick() {
     uint32_t e = entity_of_handle(t);
     if (e && e != b.ent) {
       if (b.follow != e || !b.go) {
+        bot_begin(b);
         b.follow = e;
         b.run = true;
-        b.pframe = 0;
-        b.atk_frame = f;
         b.go = true;
       }
       b.auto_target = t;
@@ -1898,9 +1971,9 @@ void cmd_bots(Out& o) {
     uint32_t t = contract_target(bb.handle);
     char lt[32];
     handle_label(lt, sizeof lt, t, uh);
-    o.f("     handle %08x list #%d state %u pos %.1f %.1f %.1f speed %.1f target %08x%s %s%s\n", bb.handle,
-        gm_index(gm, bb.handle), rdb(bb.np + 0xb720), x, y, z, b.speed, t, lt,
-        b.go ? (b.follow ? "hunting" : "moving") : "idle", b.auto_target ? " (auto)" : "");
+    o.f("     handle %08x list #%d state %u pos %.1f %.1f %.1f speed %.1f target %08x%s %s%s unstick %d (%u)\n",
+        bb.handle, gm_index(gm, bb.handle), rdb(bb.np + 0xb720), x, y, z, b.speed, t, lt,
+        b.go ? (b.follow ? "hunting" : "moving") : "idle", b.auto_target ? " (auto)" : "", b.unstick, b.unsticks);
   }
   if (!shown) o.f("no bots (bot add [n])\n");
 }
@@ -2054,8 +2127,7 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     g_bot.run = true;
     if (a.size() >= 4) { uint32_t b; if (eval(a[3], b, o) && b >= 0x20 && b < 0x40) g_bot.atk_off = b; }
     if (a.size() >= 5) g_bot.atk_range = strtof(a[4].c_str(), nullptr);
-    g_bot.pframe = 0;
-    g_bot.atk_frame = g_frames.load();
+    bot_begin(g_bot);
     g_bot.go = true;
     o.f("#%d hunt %08x (button +%x within %.1f m)\n", si, e, g_bot.atk_off, g_bot.atk_range);
   } else if (a.size() >= 4 && a[1] == "goto") {
@@ -2064,7 +2136,7 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     g_bot.tx = strtof(a[2].c_str(), nullptr);
     g_bot.ty = strtof(a[3].c_str(), nullptr);
     g_bot.run = a.size() > 4 && a[4] == "run";
-    g_bot.pframe = 0;
+    bot_begin(g_bot);
     g_bot.go = true;
     o.f("#%d goto %.2f %.2f%s\n", si, g_bot.tx, g_bot.ty, g_bot.run ? " run" : "");
   } else if (a.size() >= 2 && a[1] == "contract") {
