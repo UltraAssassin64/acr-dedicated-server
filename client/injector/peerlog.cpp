@@ -4,7 +4,8 @@
 //                                                                   after RC4 decrypt (compression byte first)
 //   <ms> <tid> K rc4 <obj> len <n> <hex>                             key of that RC4 object (first use or change)
 // Records longer than kMaxBytes are cut; the line then says "cut <n>".
-// Hooks: the game's import slots for sendto (WS2_32 #20) and recvfrom (#17), and slots 1 / 3 (encrypt / decrypt a
+// Hooks: the game's import slots for sendto (WS2_32 #20), recvfrom (#17), WSASendTo, WSARecvFrom and
+// WSAGetOverlappedResult (Quazal's sockets are overlapped: @19821cb / @1982335 / @19823a9), and slots 1 / 3 (encrypt / decrypt a
 // buffer in place) of Quazal::RC4Encryption's vtable @23777b8. The hooks stay in place after `peerlog off`; they
 // only log while on.
 #include "peerlog.h"
@@ -36,9 +37,17 @@ constexpr size_t kMaxQueued = 50000;
 typedef int(WSAAPI* FnSendTo)(SOCKET, const char*, int, int, const sockaddr*, int);
 typedef int(WSAAPI* FnRecvFrom)(SOCKET, char*, int, int, sockaddr*, int*);
 typedef uint32_t(__fastcall* FnTC1)(uint32_t, uint32_t, uint32_t);
+typedef int(WSAAPI* FnWSASendTo)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, const sockaddr*, int, LPWSAOVERLAPPED,
+                                 LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+typedef int(WSAAPI* FnWSARecvFrom)(SOCKET, LPWSABUF, DWORD, LPDWORD, LPDWORD, sockaddr*, LPINT, LPWSAOVERLAPPED,
+                                   LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+typedef BOOL(WSAAPI* FnWSAGetOverlappedResult)(SOCKET, LPWSAOVERLAPPED, LPDWORD, BOOL, LPDWORD);
 
 FnSendTo g_sendto = nullptr;
 FnRecvFrom g_recvfrom = nullptr;
+FnWSASendTo g_wsasendto = nullptr;
+FnWSARecvFrom g_wsarecvfrom = nullptr;
+FnWSAGetOverlappedResult g_wsagor = nullptr;
 uint32_t g_enc_orig = 0, g_dec_orig = 0;
 bool g_installed = false;
 int g_iat_hits = 0;
@@ -128,6 +137,86 @@ int WSAAPI hk_recvfrom(SOCKET s, char* buf, int len, int flags, sockaddr* from, 
   return r;
 }
 
+// The game's Quazal sockets use overlapped WSASendTo / WSARecvFrom (@19821cb / @1982335) and collect received
+// datagrams with WSAGetOverlappedResult (@19823a9). A pending receive remembers its buffer and source address
+// until it completes.
+struct PendingRecv {
+  LPWSAOVERLAPPED ovl;
+  SOCKET s;
+  const uint8_t* buf;
+  uint32_t cap;
+  const sockaddr* from;
+  uint32_t ret;
+};
+PendingRecv g_pend[64];
+
+void log_wsabufs(char kind, int idx, SOCKET s, LPWSABUF b, DWORD n, size_t total, const sockaddr* a, uint32_t ret) {
+  std::string data;
+  for (DWORD i = 0; i < n && data.size() < total; ++i) {
+    size_t take = b[i].len;
+    if (data.size() + take > total) take = total - data.size();
+    if (b[i].buf && take) data.append(b[i].buf, take);
+  }
+  char at[48], what[120];
+  addr_text(a, at, sizeof at);
+  snprintf(what, sizeof what, "%s sock %x ret @%x", at, static_cast<unsigned>(s), game_unrelocate(ret));
+  record(kind, idx, what, reinterpret_cast<const uint8_t*>(data.data()), data.size());
+}
+
+int WSAAPI hk_wsasendto(SOCKET s, LPWSABUF b, DWORD n, LPDWORD sent, DWORD flags, const sockaddr* to, int tolen,
+                        LPWSAOVERLAPPED ovl, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr) {
+  if (g_on.load(std::memory_order_relaxed) && b) {
+    size_t total = 0;
+    for (DWORD i = 0; i < n; ++i) total += b[i].len;
+    log_wsabufs('S', 0, s, b, n, total, to, static_cast<uint32_t>(PL_RET_ADDR()));
+  }
+  return g_wsasendto(s, b, n, sent, flags, to, tolen, ovl, cr);
+}
+
+int WSAAPI hk_wsarecvfrom(SOCKET s, LPWSABUF b, DWORD n, LPDWORD got, LPDWORD flags, sockaddr* from, LPINT fromlen,
+                          LPWSAOVERLAPPED ovl, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr) {
+  uint32_t ret = static_cast<uint32_t>(PL_RET_ADDR());
+  int r = g_wsarecvfrom(s, b, n, got, flags, from, fromlen, ovl, cr);
+  if (!g_on.load(std::memory_order_relaxed) || !b || n < 1) return r;
+  if (ovl) {  // completes now or later; logged when the game asks for the result
+    EnterCriticalSection(&g_lock);
+    int k = -1;
+    for (int i = 0; i < 64; ++i)
+      if (g_pend[i].ovl == ovl || (k < 0 && !g_pend[i].ovl)) {
+        k = i;
+        if (g_pend[i].ovl == ovl) break;
+      }
+    if (k >= 0) g_pend[k] = {ovl, s, reinterpret_cast<const uint8_t*>(b[0].buf), b[0].len, from, ret};
+    LeaveCriticalSection(&g_lock);
+  } else if (r == 0 && got && *got) {
+    log_wsabufs('R', 1, s, b, n, *got, from, ret);
+  }
+  return r;
+}
+
+BOOL WSAAPI hk_wsagor(SOCKET s, LPWSAOVERLAPPED ovl, LPDWORD bytes, BOOL wait, LPDWORD flags) {
+  BOOL r = g_wsagor(s, ovl, bytes, wait, flags);
+  if (r && bytes && *bytes && g_on.load(std::memory_order_relaxed)) {
+    PendingRecv p{};
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < 64; ++i)
+      if (g_pend[i].ovl == ovl) {
+        p = g_pend[i];
+        g_pend[i].ovl = nullptr;
+        break;
+      }
+    LeaveCriticalSection(&g_lock);
+    if (p.ovl && p.buf) {
+      char at[48], what[120];
+      addr_text(p.from, at, sizeof at);
+      snprintf(what, sizeof what, "%s sock %x ret @%x", at, static_cast<unsigned>(s), game_unrelocate(p.ret));
+      size_t len = *bytes < p.cap ? *bytes : p.cap;
+      record('R', 1, what, p.buf, len);
+    }
+  }
+  return r;
+}
+
 // Keys seen per RC4 object (object, FNV hash of the key), so each key is logged once.
 struct KeySeen {
   uint32_t obj, hash;
@@ -213,6 +302,7 @@ std::string install() {
     g_lock_init = true;
   }
   HMODULE game = GetModuleHandleA(nullptr);
+  std::string err;
   void* o = nullptr;
   if (patch_import(game, "WS2_32.dll", "#20", reinterpret_cast<void*>(&hk_sendto), &o) ||
       patch_import(game, "WS2_32.dll", "sendto", reinterpret_cast<void*>(&hk_sendto), &o)) {
@@ -225,9 +315,18 @@ std::string install() {
     g_recvfrom = reinterpret_cast<FnRecvFrom>(o);
     ++g_iat_hits;
   }
+  o = nullptr;
+  if (patch_import(game, "WS2_32.dll", "WSASendTo", reinterpret_cast<void*>(&hk_wsasendto), &o))
+    g_wsasendto = reinterpret_cast<FnWSASendTo>(o);
+  o = nullptr;
+  if (patch_import(game, "WS2_32.dll", "WSARecvFrom", reinterpret_cast<void*>(&hk_wsarecvfrom), &o))
+    g_wsarecvfrom = reinterpret_cast<FnWSARecvFrom>(o);
+  o = nullptr;
+  if (patch_import(game, "WS2_32.dll", "WSAGetOverlappedResult", reinterpret_cast<void*>(&hk_wsagor), &o))
+    g_wsagor = reinterpret_cast<FnWSAGetOverlappedResult>(o);
+  if (!g_wsasendto || !g_wsarecvfrom || !g_wsagor) err += " (WSASendTo/WSARecvFrom/WSAGetOverlappedResult import not found)";
   // The vtable's slots 1 and 3 must still be the game's in-place encrypt / decrypt (@1992160 / @1992190).
   uint32_t vt = game_addr(kRc4Vtable);
-  std::string err;
   if (readable_bytes(reinterpret_cast<const void*>(vt)) >= 0x10 &&
       *reinterpret_cast<const uint32_t*>(vt + 4) == game_addr(0x1992160) &&
       *reinterpret_cast<const uint32_t*>(vt + 0xc) == game_addr(0x1992190)) {
