@@ -36,6 +36,7 @@
 #include "game_sites.h"
 #include "hook.h"
 #include "navgraph.h"
+#include "peerlog.h"
 
 namespace acrc {
 namespace {
@@ -2692,6 +2693,7 @@ const char kHelp[] =
     "bot build [name] [skin] | bot pad <task> <Q> | bot ent <ent> <player ent> | bot cam <C> | bot hunt <ent> [btn] [range] | bot goto <x> <y> [run] | bot stop [all] | bot   (selected bot)\n"
     "hdump <i|name> <arg|ecx|off> [bytes] [deref off]   keep payload bytes   hcap <file>|off   stream records to a file\n"
     "netlog <file> [skip,names|none] | netlog off | netlog   log every game message sent and delivered (names + payload)\n"
+    "peerlog <file> | peerlog off | peerlog   log every UDP datagram (peer address) and the plaintext PRUDP payloads\n"
     "msgs                      message names registered so far\n"
     "contracts                 the contract table   targets [refresh]   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "nav | nav at [x y z] | nav dump <file>   the game's navmesh: managers, triangle under a point, text dump of it all\n"
@@ -2731,6 +2733,7 @@ std::string run(const std::string& line) {
   else if (c == "targets") cmd_targets(a, 1, o);
   else if (c == "nav") cmd_nav(a, o);
   else if (c == "netlog") cmd_netlog(a, o);
+  else if (c == "peerlog") o.s += a.size() < 2 ? peerlog_status() : a[1] == "off" ? peerlog_stop() : peerlog_start(a[1].c_str());
   else if (c == "msgs") cmd_msgs(o);
   else if (c == "wlog") cmd_wlog(o);
   else if (c == "wclear") cmd_wclear(o);
@@ -2799,6 +2802,7 @@ DWORD WINAPI server_thread(void*) {
 
 // [Debug] Autorun: console commands run once at start (one per line, # comments), output to acr-client.log.
 // [Debug] NetLog: start the message log (netlog) at start, so a PC without a console session still captures.
+// [Debug] PeerLog: the same for the peer packet log (peerlog).
 void autorun() {
   if (!g_cfg.autorun.empty()) {
     std::wstring p = g_cfg.autorun;
@@ -2821,6 +2825,11 @@ void autorun() {
     std::string cmd = "netlog \"" + path + "\"" + (g_cfg.net_log_skip.empty() ? "" : " " + g_cfg.net_log_skip);
     std::string out = run_guarded(cmd);
     CLOG_I("%s\n%s", cmd.c_str(), out.c_str());
+  }
+  if (!g_cfg.peer_log.empty()) {
+    std::string path = g_cfg.peer_log;
+    if (path.size() < 2 || path[1] != ':') path = narrow(g_game_dir) + path;
+    CLOG_I("peerlog: %s", peerlog_start(path.c_str()).c_str());
   }
 }
 

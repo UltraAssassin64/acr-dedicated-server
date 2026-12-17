@@ -57,6 +57,7 @@ bool InjectorConfig::load(const std::wstring& path) {
   autorun = ini_get(path, L"Debug", L"Autorun", L"");
   net_log = narrow(ini_get(path, L"Debug", L"NetLog", L""));
   net_log_skip = narrow(ini_get(path, L"Debug", L"NetLogSkip", L""));
+  peer_log = narrow(ini_get(path, L"Debug", L"PeerLog", L""));
   log = ini_get_bool(path, L"Log", L"Enabled", log);
   log_file = ini_get(path, L"Log", L"File", log_file.c_str());
   return true;

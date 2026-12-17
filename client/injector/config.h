@@ -45,6 +45,7 @@ struct InjectorConfig {
   std::wstring autorun;                                             // console commands run at start
   std::string net_log;                                              // message log file (netlog) started at start
   std::string net_log_skip;                                         // message names it leaves out (empty = default)
+  std::string peer_log;                                             // peer packet log file (peerlog) started at start
   // [Log]
   bool log = true;
   std::wstring log_file = L"acr-client.log";
