@@ -33,6 +33,7 @@ struct NavGraph {
   int gw = 0, gh = 0;
   std::vector<int> gofs, gtri;  // grid cell -> triangles touching it
   int tris = 0, links = 0, seams = 0, jumps = 0, managers = 0, comps = 0, walk_comps = 0, metalinks = 0;
+  int main_comp = -1;  // the part with the most triangles (the map's streets and roofs joined by jumps)
   uint32_t build_ms = 0;
 };
 
@@ -219,6 +220,12 @@ inline NavGraph* nav_build_graph(NavInput& in) {
   }
   if (g->jumps) nav_csr(g, pairs);
   g->comps = nav_components(n, g->ofs, g->nb, g->comp);
+  {
+    std::vector<int> cnt(g->comps, 0);
+    for (int t = 0; t < n; ++t) cnt[g->comp[t]]++;
+    for (int k = 0; k < g->comps; ++k)
+      if (g->main_comp < 0 || cnt[k] > cnt[g->main_comp]) g->main_comp = k;
+  }
   // grid
   if (n) {
     g->gx0 = mn[0];

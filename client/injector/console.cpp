@@ -1003,6 +1003,7 @@ void cmd_vpad(const std::vector<std::string>& a, Out& o) {
 constexpr int kMaxBots = 7;
 
 const NavGraph* nav_current();  // null unless `bot routes on` and a navmesh graph exists
+const NavGraph* nav_graph_any();  // the built graph, routes on or not (null before nav build)
 std::atomic<int> g_nav_busy{0};  // game thread is planning on the current graph
 NavAStar g_astar;                 // the game thread's
 
@@ -1309,9 +1310,10 @@ int gm_index(uint32_t gm, uint32_t handle) {
 // store @1746500 NOPed so the bot never becomes "you"), places it 3 m from the player (each slot at its own
 // angle), finds its character task + the live pad Q and the camera state, then gives it its own pad.
 struct BotBuild {
-  std::atomic<int> state{0};  // 0 empty, 1 queued, 2 waiting for body, 3 finding task, 5 ready, -1 failed
+  std::atomic<int> state{0};  // 0 empty, 1 queued, 6 loading look, 2 waiting for body, 3 finding task, 5 ready, -1 failed
   char name[20] = "";
-  int skin = -1;
+  int skin = -1, skin_used = -1;
+  bool picked = false;  // the character pick (team/skin table) went through
   uint32_t np = 0, handle = 0, ent = 0, bhv = 0, pent = 0, ref0 = 0, frame0 = 0, task = 0, q = 0;
   uint8_t hud_before = 0;
   bool patched = false;
@@ -1630,6 +1632,51 @@ void bb_fail(int i, const char* why) {
   bb_done(i);
 }
 
+// The characters you could pick yourself: thiscall @7dc5b0(skin manager [@26a4988], array*) fills an array of
+// 3-byte entries {skin id, 1, 0} (the character-select list). A bot takes one nobody in the match wears.
+int bot_pick_skin(int slot, uint32_t pnp) {
+  uint32_t sm = rd(rel(0x26a4988)), res;
+  if (!sm) return -1;
+  static uint32_t arr[4];
+  arr[0] = arr[1] = 0;
+  if (!gcall(2, 0x7dc5b0, sm, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arr))}, res)) return -1;
+  uint32_t n = (arr[1] >> 16) & 0x3fff;
+  if (!n || n > 200 || !readable(arr[0], n * 3)) return -1;
+  bool used[256] = {};
+  uint32_t gm = gm_get();
+  for (uint32_t k = 0; k < gm_count(gm); ++k) {
+    uint32_t e = rd(rd(gm + 0x938) + k * 4), np = e ? rd(e) : 0;
+    if (np && readable(np + 0xb8b8, 1)) used[rdb(np + 0xb8b8)] = true;
+  }
+  if (pnp) used[rdb(pnp + 0xb8b8)] = true;
+  for (int j = 0; j < kMaxBots; ++j)
+    if (j != slot && g_bbs[j].skin_used >= 0 && g_bbs[j].state.load() != 0) used[g_bbs[j].skin_used & 0xff] = true;
+  for (uint32_t k = 0; k < n; ++k) {
+    uint8_t sk = rdb(arr[0] + ((k + slot * 3) % n) * 3);
+    if (!used[sk]) return sk;
+  }
+  return -1;
+}
+
+// The character pick a joining player's C2S_Skin_WantToSelectSkin runs on the host: thiscall @6d96a0(team/skin
+// manager *(gm+924), handle, skin, abilities qBuffer by value (7 dwords, the callee frees it), byte), ret 0x28.
+// It puts the handle in the match's skin table (gm team info +58), which the HUD uses to show who wears what.
+bool bot_skin_pick(uint32_t handle, int skin) {
+  uint32_t gm = gm_get(), res;
+  uint32_t ti = gm ? rd(gm + 0x924) : 0;
+  if (!ti) return false;
+  static uint32_t qb[7];
+  memset(qb, 0, sizeof qb);
+  uint32_t q = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(qb));
+  static const uint8_t none = 0;  // ability count 0
+  if (!gcall(2, 0x19a5ca0, q, {0x400, 0}, res) || !gcall(2, 0x1971b90, q, {}, res) ||
+      !gcall(2, 0x199c5b0, q, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&none)), 1}, res))
+    return false;
+  return gcall(2, 0x6d96a0, ti, {handle, static_cast<uint32_t>(skin), qb[0], qb[1], qb[2], qb[3], qb[4], qb[5], qb[6], 0}, res);
+}
+
+void bb_build_body(int i);
+
 void bb_start(int i) {
   BotBuild& bb = g_bbs[i];
   uint32_t res;
@@ -1656,15 +1703,36 @@ void bb_start(int i) {
   if (!gcall(2, 0x8c0580, dom, {dobj}, res) || res != dobj) return bb_fail(i, "publish");
   if (!gcall(2, 0x836d40, dom, {dobj}, res)) return bb_fail(i, "activate");
   bb.handle = np_handle(np);
-  uint8_t skin = bb.skin >= 0 ? static_cast<uint8_t>(bb.skin) : (pnp ? rdb(pnp + 0xb8b8) : 0x48);
-  *reinterpret_cast<uint8_t*>(np + 0xb8b8) = skin;
+  int skin = bb.skin >= 0 ? bb.skin : bot_pick_skin(i, pnp);
+  if (skin < 0) skin = pnp ? rdb(pnp + 0xb8b8) : 0x48;
+  bb.skin_used = skin;
+  *reinterpret_cast<uint8_t*>(np + 0xb8b8) = static_cast<uint8_t>(skin);
   *reinterpret_cast<uint8_t*>(np + 0xb3a2) = 1;
-  // 2. join like a peer: name, OnCreated (adds it to the match player list), states 1..6
+  // 2. join like a peer: name, OnCreated (adds it to the match player list), states 1..6, with the character
+  //    pick (C2S_Skin_WantToSelectSkin's host handler) at the character-select step
   if (!gcall(2, 0xd03200, np, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(bb.name))}, res)) return bb_fail(i, "SetName");
   if (!gcall(2, 0xd14450, dobj, {}, res)) return bb_fail(i, "OnCreated");
-  for (uint32_t s = 1; s <= 6; ++s)
+  for (uint32_t s = 1; s <= 6; ++s) {
     if (!gcall(2, 0xd5a7b0, np, {s}, res)) return bb_fail(i, "state setter");
-  // 3. body: patch the remote flag to 0 and keep the "local player entity" store from firing
+    if (s == 2) bb.picked = bot_skin_pick(bb.handle, skin);
+  }
+  // 3. the look's assets: the body build (@592f60) only starts once they're loaded, so load them first
+  uint32_t sm = rd(rel(0x26a4988));
+  if (sm && gcall(2, 0x7bb6a0, sm, {static_cast<uint32_t>(skin)}, res) && !(res & 0xff)) {
+    gcall(2, 0x7d08f0, sm, {static_cast<uint32_t>(skin), 1, 0}, res);
+    bb.frame0 = g_frames.load();
+    snprintf(bb.msg, sizeof bb.msg, "np %08x handle %08x joined, loading look %02x", np, bb.handle, skin);
+    bb.state = 6;
+    return;
+  }
+  bb_build_body(i);
+}
+
+// 4. body: patch the remote flag to 0 and keep the "local player entity" store from firing
+void bb_build_body(int i) {
+  BotBuild& bb = g_bbs[i];
+  uint32_t res, np = bb.np;
+  const unsigned char* st = reinterpret_cast<const unsigned char*>(rel(0x1746500));
   uint32_t hud = rd(rd(rel(0x26a78d8)) + 0xc);
   bb.hud_before = hud ? rdb(hud + 0x99) : 0;
   memcpy(bb.save1746500, st, 6);
@@ -1704,6 +1772,18 @@ void bb_body_ready(int i) {
   m[12] += 3 * (ca * m[0] + sa * m[4]);
   m[13] += 3 * (ca * m[1] + sa * m[5]);
   m[14] += 0.05f;
+  // with a route graph (nav build / bot routes on): move the spot onto the main walkable part, so a bot doesn't
+  // start inside a wall or on a roof nothing connects to
+  if (const NavGraph* g = nav_graph_any()) {
+    g_nav_busy.fetch_add(1);
+    int t = g->main_comp >= 0 ? nav_nearest_in(g, g->main_comp, m[12], m[13], m[14], 30.0f) : -1;
+    if (t >= 0) {
+      m[12] = g->c[t * 3];
+      m[13] = g->c[t * 3 + 1];
+      m[14] = g->c[t * 3 + 2] + 0.1f;
+    }
+    g_nav_busy.fetch_sub(1);
+  }
   alignas(16) static float mat[16];
   memcpy(mat, m, 64);
   gcall(2, 0x1762d70, e, {static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mat)), 1}, res);
@@ -1951,8 +2031,21 @@ void bb_tick() {
     switch (bb.state.load()) {
       case 2: {
         uint32_t ref = rd(bb.np + 0x44);
-        if (ref != bb.ref0 && ref && rd(ref)) bb_body_ready(bi);
+        if (ref != bb.ref0 && ref && rd(ref)) {
+          bb_body_ready(bi);
+        } else if (!rdb(bb.np + 0xb3a1) && (g_frames.load() - bb.frame0) % 15 == 14) {
+          uint32_t res;  // the build didn't start (look still loading, or the spawner was busy): try again
+          gcall(2, 0xd66c70, bb.np, {}, res);
+        }
         else if (g_frames.load() - bb.frame0 > 300) bb_fail(bi, "body did not appear within ~5 s");
+        break;
+      }
+      case 6: {  // waiting for the look's assets
+        uint32_t sm = rd(rel(0x26a4988)), res = 0;
+        if ((g_frames.load() - bb.frame0) % 15 == 0 && sm &&
+            gcall(2, 0x7bb6a0, sm, {static_cast<uint32_t>(bb.skin_used)}, res) && (res & 0xff))
+          bb_build_body(bi);
+        else if (g_frames.load() - bb.frame0 > 1200) bb_fail(bi, "look didn't load within ~20 s");
         break;
       }
       case 3: case 4:
@@ -2114,6 +2207,7 @@ void nav_publish(NavGraph* g) {
   g_nav_old = old;
 }
 
+const NavGraph* nav_graph_any() { return g_nav.load(); }
 const NavGraph* nav_current() { return g_routes.load(std::memory_order_relaxed) ? g_nav.load() : nullptr; }
 
 void nav_hex(Out& o, uint32_t a, uint32_t n) {
@@ -2333,7 +2427,9 @@ void cmd_bots(Out& o) {
     const BotDrv& b = g_bots[i];
     if (bb.state.load() == 0) continue;
     ++shown;
-    o.f("%c#%d %-13s %s\n", i == g_sel.load() ? '*' : ' ', i, bb.name, bb.msg);
+    o.f("%c#%d %-13s %s", i == g_sel.load() ? '*' : ' ', i, bb.name, bb.msg);
+    if (bb.skin_used >= 0) o.f("  look %02x%s", bb.skin_used, bb.picked ? "" : " (pick failed)");
+    o.f("\n");
     if (!bb.np) continue;
     float x = 0, y = 0, z = 0;
     if (b.ent && readable(b.ent + 0x40, 12)) {
