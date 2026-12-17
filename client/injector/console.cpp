@@ -836,6 +836,57 @@ void cmd_msgs(Out& o) {
   o.f("%d names\n", n);
 }
 
+// doclasses [methods]: the Net-Z DO class table (class id = DO handle >> 22) with each class's name and data set
+// names, and with "methods" its method names (ids 0-63), for decoding peerlog captures. Table: [@278d5b4] =
+// {count, DOClass*[]} (the getter @1ca67c0 uses it when byte @2785825 is 0). DOClass vf 0x44 = name,
+// 0x48(dataset id) = data set name, 0x4c(method id) = method name.
+typedef uint32_t(__fastcall* FnF0)(uint32_t, uint32_t);
+typedef uint32_t(__fastcall* FnF1)(uint32_t, uint32_t, uint32_t);
+std::string safe_cstr(uint32_t p) {
+  if (!p) return "(null)";
+  uint32_t n = readable_bytes(reinterpret_cast<const void*>(p));
+  std::string r;
+  for (uint32_t i = 0; i < n && i < 80; ++i) {
+    char c = reinterpret_cast<const char*>(p)[i];
+    if (!c) return r;
+    r += (c >= 32 && c < 127) ? c : '?';
+  }
+  return r;
+}
+void cmd_doclasses(const std::vector<std::string>& a, Out& o) {
+  bool methods = a.size() > 1 && a[1] == "methods";
+  if (*reinterpret_cast<const uint8_t*>(game_addr(0x2785825))) { o.f("error: per-context tables (byte @2785825 set)\n"); return; }
+  uint32_t t = *reinterpret_cast<const uint32_t*>(game_addr(0x278d5b4));
+  if (!t || readable_bytes(reinterpret_cast<const void*>(t)) < 8) { o.f("no DO class table yet\n"); return; }
+  uint32_t n = reinterpret_cast<const uint32_t*>(t)[0], arr = reinterpret_cast<const uint32_t*>(t)[1];
+  o.f("%u DO classes (table %x)\n", n, t);
+  for (uint32_t i = 0; i < n && i < 256; ++i) {
+    uint32_t c = reinterpret_cast<const uint32_t*>(arr)[i];
+    if (!c || readable_bytes(reinterpret_cast<const void*>(c)) < 4) continue;
+    uint32_t vt = *reinterpret_cast<const uint32_t*>(c);
+    if (readable_bytes(reinterpret_cast<const void*>(vt)) < 0x50) continue;
+    const uint32_t* v = reinterpret_cast<const uint32_t*>(vt);
+    std::string name = safe_cstr(reinterpret_cast<FnF0>(v[0x44 / 4])(c, 0));
+    o.f("class %u (handles %08x..) %s  vt @%x\n", i, i << 22, name.c_str(), game_unrelocate(vt));
+    uint32_t last = 0;
+    for (uint32_t d = 0; d < 8; ++d) {
+      uint32_t p = reinterpret_cast<FnF1>(v[0x48 / 4])(c, 0, d);
+      if (p == last) continue;
+      last = p;
+      o.f("  dataset %u %s\n", d, safe_cstr(p).c_str());
+    }
+    if (!methods) continue;
+    last = 0;
+    for (uint32_t m = 0; m < 64; ++m) {
+      uint32_t p = reinterpret_cast<FnF1>(v[0x4c / 4])(c, 0, m);
+      if (!p || p == last) continue;
+      last = p;
+      std::string mn = safe_cstr(p);
+      if (!mn.empty()) o.f("  method %u %s\n", m, mn.c_str());
+    }
+  }
+}
+
 // ---- hardware data watchpoints (DR0-DR3) ----
 // watch <slot 0-3> <addr> <1|2|4> <w|rw>  traps every write (or read/write) of that memory in any
 // thread that exists now; the handler records who did it (eip + frame-pointer callers + regs).
@@ -2695,6 +2746,7 @@ const char kHelp[] =
     "netlog <file> [skip,names|none] | netlog off | netlog   log every game message sent and delivered (names + payload)\n"
     "peerlog <file> | peerlog off | peerlog   log every UDP datagram (peer address) and the plaintext PRUDP payloads\n"
     "msgs                      message names registered so far\n"
+    "doclasses [methods]       Net-Z object classes (id = handle >> 22), data sets, method names\n"
     "contracts                 the contract table   targets [refresh]   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "nav | nav at [x y z] | nav dump <file>   the game's navmesh: managers, triangle under a point, text dump of it all\n"
     "nav build | nav route <x> <y> <z> | bot routes on|off   route graph from the navmesh, test a route from you, bots follow routes\n"
@@ -2735,6 +2787,7 @@ std::string run(const std::string& line) {
   else if (c == "netlog") cmd_netlog(a, o);
   else if (c == "peerlog") o.s += a.size() < 2 ? peerlog_status() : a[1] == "off" ? peerlog_stop() : peerlog_start(a[1].c_str());
   else if (c == "msgs") cmd_msgs(o);
+  else if (c == "doclasses") cmd_doclasses(a, o);
   else if (c == "wlog") cmd_wlog(o);
   else if (c == "wclear") cmd_wclear(o);
   else if (c == "frames") o.f("%u\n", g_frames.load());
