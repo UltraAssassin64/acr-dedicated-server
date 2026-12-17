@@ -97,6 +97,19 @@ def main():
             if d == b"\x51\x51back":
                 break
         assert src2[1] == relay_port, src2
+        # Host leaves: Bob's game asks to migrate the session first (42.4), then Alice removes
+        # everyone and abandons the old one. Bob must get a new key that he hosts, and it must
+        # survive Alice tearing the old session down.
+        r = R(b.call(42, 4, u32(1, gid))); assert r.u32() == 1; mid = r.u32()
+        assert mid != gid and r.o == len(r.b), r.b.hex()
+        a.call(42, 9, u32(1, gid, 1, a.pid)); a.call(42, 9, u32(1, gid, 1, b.pid)); a.call(42, 23, u32(1, gid))
+        r = R(b.call(42, 6, u32(1, mid)))
+        assert r.u32() == 1 and r.u32() == mid and r.u32() == b.pid
+        r = R(b.call(42, 24, u32(1, 0)))
+        assert r.u32() == 1 and r.u32() == 1 and r.u32() == mid
+        # A late MigrateSession for the already closed old key still lands in the same session
+        r = R(b.call(42, 4, u32(1, gid))); assert r.u32() == 1 and r.u32() == mid
+        b.call(42, 5, u32(1, mid))
         # End of match: credits + stats, then read back like the game does
         assert R(a.call(7003, 4, u32(42))).u32() == 15 + 42
         def stat(i, v, method): return bytes([i]) + u32(v & 0xffffffff, 12, 43437304, 12, 16) + s_str("") + b"\x01" + bytes([method])

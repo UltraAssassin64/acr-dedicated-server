@@ -21,6 +21,8 @@ constexpr uint32_t kNotifySessionEnded = 7002;
 constexpr uint32_t kAttrUpperBound1 = 0x6c;
 constexpr uint32_t kAttrUpperBound2 = 0x70;
 constexpr uint32_t kAttrMaxPlayers = 0x75;
+
+constexpr int64_t kMigrateGraceSeconds = 120;
 }  // namespace
 
 uint64_t quazal_now() {
@@ -106,8 +108,61 @@ static void leave(ServerContext& ctx, uint32_t type, uint32_t id, uint32_t pid) 
   if (s->host == pid || s->participants.empty()) {
     for (uint32_t p : s->participants) ctx.notify(p, s->host, kNotifySessionEnded, s->host, s->id);
     LOGI("session %u/%u closed", type, id);
+    auto& recent = ctx.sessions->recently_closed;
+    int64_t now = (int64_t)std::time(nullptr);
+    for (auto it = recent.begin(); it != recent.end();)
+      it = now - it->second.first > kMigrateGraceSeconds ? recent.erase(it) : std::next(it);
+    recent[{type, id}] = {now, *s};
+    auto& mig = ctx.sessions->migrated;
+    for (auto it = mig.begin(); it != mig.end();)
+      it = it->second == std::make_pair(type, id) ? mig.erase(it) : std::next(it);
     ctx.sessions->all.erase({type, id});
   }
+}
+
+// 42.4 MigrateSession: when the host leaves (quits, or leaves the lobby with their group), every
+// other player's game asks to take the session over before the old host's RemoveParticipants /
+// AbandonSession reach us. The reply is a new key with the caller as host; the old session is
+// then torn down by the old host as usual. The first caller becomes host; later callers for the
+// same old key get the same new session. Left unanswered, the game's migrate task waits forever
+// and the player is stuck in the lobby until they leave by hand.
+static bool migrate(ServerContext& ctx, uint32_t type, uint32_t id, uint32_t pid, uint32_t& new_id) {
+  auto& ss = *ctx.sessions;
+  if (auto m = ss.migrated.find({type, id}); m != ss.migrated.end()) {
+    if (auto* n = find(ctx, m->second.first, m->second.second)) {
+      join(ctx, *n, pid);
+      new_id = n->id;
+      return true;
+    }
+    ss.migrated.erase(m);
+  }
+  GameSession old;
+  if (auto* s = find(ctx, type, id)) {
+    old = *s;
+  } else if (auto r = ss.recently_closed.find({type, id});
+             r != ss.recently_closed.end() && (int64_t)std::time(nullptr) - r->second.first <= kMigrateGraceSeconds) {
+    old = r->second.second;
+  } else {
+    return false;
+  }
+  if (old.host == pid) {  // already the host: nothing moves
+    new_id = id;
+    return true;
+  }
+  GameSession n;
+  n.type = type;
+  n.id = ss.next_id++;
+  n.host = pid;
+  n.attrs = old.attrs;
+  for (auto p : old.participants)
+    if (p != old.host) n.participants.insert(p);
+  n.participants.insert(pid);
+  ss.all[{n.type, n.id}] = n;
+  ss.migrated[{type, id}] = {n.type, n.id};
+  LOGI("session %u/%u migrated to %u/%u, new host pid %u (%zu players)", type, id, n.type, n.id, pid,
+       n.participants.size());
+  new_id = n.id;
+  return true;
 }
 
 void session_player_left(ServerContext& ctx, uint32_t pid) {
@@ -163,6 +218,17 @@ void register_game_session(Dispatcher& d) {
     uint32_t type = c.in.u32(), id = c.in.u32();
     auto* s = find(c.ctx, type, id);
     if (s && s->host == c.conn->pid) leave(c.ctx, type, id, s->host);
+  });
+  // 42.4 MigrateSession(type, id) -> (type, id) of the migrated session
+  d.add(42, 4, [](Call& c) {
+    uint32_t type = c.in.u32(), id = c.in.u32();
+    uint32_t new_id = 0;
+    if (!migrate(c.ctx, type, id, c.conn->pid, new_id)) {
+      LOGI("session %u/%u: pid %u asked to migrate it, but it is gone", type, id, c.conn->pid);
+      c.error = 0x80060001;  // session not found
+      return;
+    }
+    c.out.u32(type).u32(new_id);
   });
   // 42.5 LeaveSession(type, id)
   d.add(42, 5, [](Call& c) {

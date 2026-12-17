@@ -31,6 +31,12 @@ struct GameSessions {
   std::map<uint32_t, std::vector<Invitation>> invitations;  // invitee pid -> invitations
   std::map<uint32_t, std::vector<std::string>> urls;        // pid -> URLs from RegisterURLs
   uint32_t next_id = 0x1000;
+  // 42.4 MigrateSession: old key -> the key it moved to, so every remaining player that asks
+  // lands in the same new session.
+  std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, uint32_t>> migrated;
+  // Sessions closed in the last couple of minutes, so a MigrateSession that arrives just after
+  // the old host's own leave can still be honoured. Value: (closed at, session).
+  std::map<std::pair<uint32_t, uint32_t>, std::pair<int64_t, GameSession>> recently_closed;
 };
 
 // Quazal DateTime: year<<26 | month<<22 | day<<17 | hour<<12 | minute<<6 | second (UTC).
