@@ -98,6 +98,22 @@ python3 tools/gamesettings.py add-npc-targets data/gamesettings_custom.cxb data/
 Point `gamesettings_path` at the new file and give it a new `gamesettings_name`
 (for example `gamesettings_c16233_custom.cxb`) so clients don't reuse a cached copy.
 
+### Bot players (experimental)
+
+Bots join a match as their own network player, the same way a second PC does: each one is a
+separate Net-Z station run by the server, with its own name (from the bot roster, `data/bots.txt`).
+Host a match (for example private Wanted), then type in the server window:
+
+```
+bot join            one bot (bot join 3 for three, or bot join FNSlut BenDover)
+bots                what each bot is doing
+bot leave [name]    remove one bot, or all of them
+help                every command
+```
+
+Each bot writes its traffic to `bot-<name>.peerlog.txt`, readable with `tools/peerlog_decode.py --do`
+(`bot log off` turns that off). For now the bots join and stand still; movement and fighting come next.
+
 ## Connecting the PC version
 
 The game needs two things a stock install no longer has: something to answer its Ubisoft launcher

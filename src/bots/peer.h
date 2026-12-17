@@ -1,0 +1,129 @@
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+#include "net/socket.h"
+#include "prudp/packet.h"
+
+namespace acr::bots {
+
+// A bot that joins a running match as its own Net-Z station, exactly like a second PC does
+// (decoded from the two-PC peer capture, /re/peer-protocol.md). The host sees a normal remote
+// player: own station, own NetSessionMember / NetChatter / NetPlayer / NetSoundReplicator.
+//
+// Transport: PRUDP v0 on the DO stream (vport 0x11), empty access key, NO payload encryption,
+// payload = compression byte (0 raw / zlib) + data. DATA data = {u32 len, ObjDup message} + one
+// checksum byte (same sum as the packet checksum, key "") over the length and the message.
+
+// ---- helpers (exposed for unit tests) ----
+std::vector<uint8_t> do_frame(const std::vector<uint8_t>& msg);           // u32 len + msg + checksum
+std::vector<std::vector<uint8_t>> do_unframe(const std::vector<uint8_t>& data);
+std::vector<uint8_t> do_bundle(const std::vector<std::vector<uint8_t>>& msgs);  // type 15
+// Splits a datagram holding several PRUDP packets (each with HAS_SIZE) into packets.
+std::vector<prudp::Packet> split_datagram(const uint8_t* d, size_t len, bool* all_ok = nullptr);
+// Replaces the first bit-packed string (u16 LE length + chars, at any bit offset) equal to `from`
+// with `to`, shifting the rest of the bit stream. Returns false if `from` is not found.
+bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, const std::string& to);
+// The joiner's JOIN_REQUEST message (type 0), as the Deck sent it, for `pid`.
+std::vector<uint8_t> join_request(uint32_t pid);
+std::vector<uint8_t> unhex(const char* h);
+
+struct PeerConfig {
+  uint32_t pid = 0;
+  std::string name;
+  net::Endpoint host;       // the host game's peer socket (port 3074)
+  uint32_t local_ip = 0;    // address the host can reach us on (our URLs)
+  uint8_t skin = 0;         // character id for the skin pick (0 = no pick)
+  std::string log_path;     // peerlog-format traffic log (tools/peerlog_decode.py), empty = none
+  bool give_back_npcs = true;  // migrate objects the host hands us straight back
+  uint32_t delay_ms = 0;       // wait before joining (several bots join one after another)
+};
+
+class Peer {
+ public:
+  explicit Peer(PeerConfig c);
+  ~Peer();
+  bool start();                    // binds a UDP socket and sends the NAT probe
+  intptr_t fd() const { return sock_.fd(); }
+  void poll(uint64_t now_ms);      // receive + timers
+  void leave();                    // DELETE our objects, DISCONNECT
+  bool finished() const { return state_ == State::Gone; }
+  std::string status() const;
+  const PeerConfig& config() const { return cfg_; }
+
+ private:
+  enum class State { Probe, Syn, Connect, Participants, Joining, Joined, Live, Leaving, Gone };
+  struct Pending {
+    std::vector<uint8_t> wire;
+    uint64_t last = 0;
+    int tries = 0;
+  };
+
+  // transport
+  void send_packet(prudp::Packet& p);
+  void send_raw(const std::vector<uint8_t>& wire);
+  void send_reliable_data(const std::vector<uint8_t>& data);
+  void send_unreliable_data(const std::vector<uint8_t>& data);
+  void send_msg(const std::vector<uint8_t>& msg, bool reliable = true);
+  void send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliable = true);
+  void on_datagram(const uint8_t* d, size_t n);
+  void on_packet(const prudp::Packet& p);
+  void on_reliable_payload(const std::vector<uint8_t>& payload, uint8_t frag);
+  void ack(const prudp::Packet& p, const std::vector<uint8_t>& payload = {});
+  void log_line(char dir, const uint8_t* d, size_t n);
+
+  // Net-Z
+  void on_data(const std::vector<uint8_t>& data);
+  void on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uint8_t>>& out);
+  std::vector<uint8_t> station_ds1(uint8_t version) const;
+  std::vector<uint8_t> rmc_call(uint32_t flags, uint32_t target, uint16_t method, const std::vector<uint8_t>& args);
+  std::vector<uint8_t> update(uint32_t obj, uint8_t ds, const std::vector<uint8_t>& data) const;
+  std::vector<uint8_t> create(uint32_t obj, const std::vector<uint8_t>& data) const;
+  uint32_t id_for(uint32_t cls);
+  void create_objects_a();
+  void create_objects_b();
+  void create_objects_c();
+  void timers(uint64_t now);
+  std::string url1() const;
+  std::string url2() const;
+
+  PeerConfig cfg_;
+  net::UdpSocket sock_;
+  FILE* log_ = nullptr;
+  uint64_t now_ = 0, t0_ = 0, state_at_ = 0;
+  State state_ = State::Probe;
+
+  uint32_t my_sig_ = 0, host_sig_ = 0;
+  uint8_t my_session_ = 0;
+  uint16_t rel_out_ = 1, unrel_out_ = 0, ping_out_ = 1;
+  uint16_t rel_in_ = 1;  // next reliable seq expected from the host
+  std::map<uint16_t, prudp::Packet> rel_buf_;
+  std::map<uint16_t, Pending> pending_;
+  std::vector<uint8_t> frag_acc_;
+  uint32_t nonce_ = 0;
+  int probe_tries_ = 0, syn_tries_ = 0;
+  uint64_t last_probe_ = 0, last_ping_ = 0, last_rx_ = 0;
+
+  uint32_t my_station_ = 0, host_station_ = 0;
+  uint16_t call_id_ = 1;
+  uint32_t session_clock_ = 0, game_info_ = 0;
+  std::map<uint16_t, uint32_t> idgen_calls_;   // call id -> generator handle
+  std::map<uint32_t, uint32_t> id_start_;      // class id -> first id granted
+  int idgen_asked_ = 0, idgen_answered_ = 0;
+  std::set<uint16_t> my_migrations_;           // call ids of migrations we started
+  std::map<uint32_t, uint64_t> given_back_;    // obj -> when we last gave it back
+  uint32_t nsm_ = 0, chatter_ = 0, player_ = 0, sound_ = 0;
+  int phase_ = 0;              // object creation steps done
+  uint64_t phase_at_ = 0;
+  int clock_sent_ = 0;
+  uint64_t last_clock_ = 0, last_ds1_ = 0;
+  bool skin_sent_ = false;
+  // counters for status
+  uint64_t rx_msgs_ = 0, tx_msgs_ = 0, migrations_in_ = 0, rmc_in_ = 0, resends_ = 0;
+};
+
+}  // namespace acr::bots

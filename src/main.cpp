@@ -3,6 +3,8 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <iostream>
+#include <thread>
 #include "app.h"
 #include "core/log.h"
 #ifdef _WIN32
@@ -11,6 +13,7 @@
 
 static std::atomic<bool> g_stop{false};
 static std::atomic<bool> g_done{false};
+static std::atomic<acr::App*> g_app{nullptr};
 static void on_signal(int) { g_stop = true; }
 
 #ifdef _WIN32
@@ -70,8 +73,19 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
   SetConsoleCtrlHandler(on_console_event, TRUE);
 #endif
-  LOGI("acr-dedicated running; Ctrl+C to stop");
+  LOGI("acr-dedicated running; Ctrl+C to stop. Type help for commands (bots: bot join)");
+  g_app = app.get();
+  // Commands typed in the server window.
+  std::thread([] {
+    std::string line;
+    while (std::getline(std::cin, line)) {
+      acr::App* a = g_app;
+      if (!a) break;
+      a->command(line);
+    }
+  }).detach();
   app->run(g_stop);
+  g_app = nullptr;
   LOGI("shutting down");
   app.reset();  // removes the router port mappings
   g_done = true;

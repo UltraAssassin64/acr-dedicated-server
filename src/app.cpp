@@ -1,5 +1,8 @@
 #include "app.h"
+#include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +18,10 @@
 #include "net/socket.h"
 #include "prudp/server.h"
 #include "services/registry.h"
+#include "services/game_session.h"
+#include "bots/peer.h"
+#include <deque>
+#include <sstream>
 
 namespace acr {
 
@@ -36,6 +43,17 @@ struct App::Impl {
   std::atomic<bool> upnp_busy{false};
   std::chrono::steady_clock::time_point renew_at;
   static constexpr uint32_t kLease = 4 * 3600;
+
+  // Bots that join a match as their own network station (`bot join` in the server window).
+  std::vector<std::unique_ptr<bots::Peer>> peers;
+  std::mutex cmd_mu;
+  std::deque<std::string> commands;
+  net::Endpoint bot_host_override;
+  bool bot_logs = true, bot_skins = true;
+  size_t next_skin = 0;
+  void run_command(const std::string& line);
+  void bot_join(std::vector<std::string> args);
+  bool find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session);
 
   void map_ports(bool log);
   void map_async(bool log) {
@@ -190,13 +208,202 @@ void App::poll(int timeout_ms) {
   std::vector<intptr_t> fds = {d_->auth->fd(), d_->secure->fd(), d_->nat->fd1(), d_->nat->fd2()};
   if (d_->http->fd() >= 0) fds.push_back(d_->http->fd());
   for (auto f : d_->relay.fds()) fds.push_back(f);
-  net::wait_readable(fds, timeout_ms);
+  for (auto& p : d_->peers) fds.push_back(p->fd());
+  net::wait_readable(fds, d_->peers.empty() ? timeout_ms : (std::min)(timeout_ms, 10));
   d_->auth->poll();
   d_->secure->poll();
   d_->nat->poll();
   d_->relay.poll();
   if (d_->http->fd() >= 0) d_->http->poll();
   if (d_->upnp_found && std::chrono::steady_clock::now() >= d_->renew_at) d_->map_async(false);
+  std::deque<std::string> cmds;
+  {
+    std::lock_guard<std::mutex> lk(d_->cmd_mu);
+    cmds.swap(d_->commands);
+  }
+  for (auto& c : cmds) d_->run_command(c);
+  if (!d_->peers.empty()) {
+    uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (auto& p : d_->peers) p->poll(now);
+    for (auto it = d_->peers.begin(); it != d_->peers.end();) {
+      if ((*it)->finished()) {
+        LOGI("[bot] %s is out of the match", (*it)->config().name.c_str());
+        it = d_->peers.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
+
+void App::command(const std::string& line) {
+  std::lock_guard<std::mutex> lk(d_->cmd_mu);
+  d_->commands.push_back(line);
+}
+
+// The newest match (game session type 1) whose host is online, and the host game's peer address
+// from the URLs it registered (address=...;port=...).
+bool App::Impl::find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session) {
+  GameSession* best = nullptr;
+  for (auto& kv : ctx.sessions->all) {
+    GameSession& s = kv.second;
+    if (s.type != 1 || !s.host || !ctx.is_online(s.host)) continue;
+    if (!best || s.id > best->id) best = &s;
+  }
+  if (session) *session = best;
+  if (bot_host_override.ip) {  // set by hand: also works without a match on this server
+    host = bot_host_override;
+    return true;
+  }
+  if (!best) return false;
+  host_pid = best->host;
+  std::vector<std::string> urls;
+  if (auto it = ctx.sessions->urls.find(host_pid); it != ctx.sessions->urls.end()) urls = it->second;
+  if (auto o = ctx.online.find(host_pid); urls.empty() && o != ctx.online.end()) urls = o->second->station_urls;
+  for (auto& u : urls) {
+    auto field = [&](const char* k) -> std::string {
+      auto a = u.find(k);
+      if (a == std::string::npos) return "";
+      a += std::strlen(k);
+      return u.substr(a, u.find(';', a) - a);
+    };
+    std::string addr = field("address="), port = field("port=");
+    if (addr.empty() || port.empty() || u.find("type=3") != std::string::npos) continue;
+    host.ip = net::parse_ipv4(addr);
+    host.port = (uint16_t)std::atoi(port.c_str());
+    if (host.ip && host.port) return true;
+  }
+  // No direct URL: the host's own address and the game's default peer port.
+  host.ip = ctx.ip_of(host_pid);
+  host.port = 3074;
+  return host.ip != 0;
+}
+
+void App::Impl::bot_join(std::vector<std::string> args) {
+  net::Endpoint host;
+  uint32_t host_pid = 0;
+  GameSession* session = nullptr;
+  if (!find_match_host(host, host_pid, &session)) {
+    LOGW("[bot] no match is running: host a match first (private Wanted), then type bot join");
+    return;
+  }
+  int count = 1;
+  std::vector<std::string> names;
+  for (auto& a : args) {
+    if (!a.empty() && std::isdigit((unsigned char)a[0])) count = (std::max)(1, (std::min)(7, std::atoi(a.c_str())));
+    else names.push_back(a);
+  }
+  if (!names.empty()) count = (int)names.size();
+  // Bot accounts not already in the match.
+  std::vector<Account*> free;
+  for (uint32_t pid : ctx.store.bot_pids()) {
+    bool busy = false;
+    for (auto& p : peers) busy |= p->config().pid == pid;
+    Account* a = ctx.store.by_pid(pid);
+    if (!busy && a) free.push_back(a);
+  }
+  static const uint8_t kSkins[] = {0x42, 0x3f, 0x3a, 0x3c, 0x36};  // Renegade, Count, Corsair, Deacon, ...
+  for (int i = 0; i < count; i++) {
+    Account* a = nullptr;
+    if (i < (int)names.size()) {
+      a = ctx.store.by_name(names[i]);
+      if (!a || !a->bot) {
+        LOGW("[bot] %s is not a bot account (see the bot roster, data/bots.txt)", names[i].c_str());
+        continue;
+      }
+      bool busy = false;
+      for (auto& p : peers) busy |= p->config().pid == a->pid;
+      if (busy) {
+        LOGW("[bot] %s is already in the match", a->name.c_str());
+        continue;
+      }
+    } else {
+      if (free.empty()) {
+        LOGW("[bot] no free bot accounts left");
+        break;
+      }
+      a = free.front();
+    }
+    free.erase(std::remove(free.begin(), free.end(), a), free.end());
+    if (peers.size() >= 7) {
+      LOGW("[bot] 7 bots are already in the match");
+      break;
+    }
+    bots::PeerConfig pc;
+    pc.pid = a->pid;
+    pc.name = a->name;
+    pc.host = host;
+    pc.local_ip = net::local_ip_towards(host.ip);
+    if (!pc.local_ip || (host.ip >> 24) == 127) pc.local_ip = host.ip;
+    pc.skin = bot_skins ? kSkins[next_skin++ % sizeof kSkins] : 0;
+    pc.delay_ms = (uint32_t)(i * 2500);
+    if (bot_logs) pc.log_path = "bot-" + a->name + ".peerlog.txt";
+    auto peer = std::make_unique<bots::Peer>(pc);
+    if (!peer->start()) {
+      LOGE("[bot] could not open a socket for %s", a->name.c_str());
+      continue;
+    }
+    if (session) session->participants.insert(a->pid);
+    peers.push_back(std::move(peer));
+  }
+}
+
+void App::Impl::run_command(const std::string& line) {
+  std::istringstream in(line);
+  std::vector<std::string> w;
+  for (std::string t; in >> t;) w.push_back(t);
+  if (w.empty()) return;
+  for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
+  if (w[0] == "help" || w[0] == "?") {
+    LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
+         "bot log on|off  bot skin on|off");
+    return;
+  }
+  if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
+    if (peers.empty()) LOGI("[bot] no bots in a match. Host a match, then type: bot join");
+    for (auto& p : peers) LOGI("[bot] %s", p->status().c_str());
+    return;
+  }
+  if (w[0] != "bot") {
+    LOGW("unknown command '%s' (type help)", w[0].c_str());
+    return;
+  }
+  std::string sub = w[1];
+  std::vector<std::string> args(w.begin() + 2, w.end());
+  if (sub == "join" || sub == "add") {
+    bot_join(args);
+  } else if (sub == "leave" || sub == "remove") {
+    bool all = args.empty() || args[0] == "all";
+    for (auto& p : peers) {
+      bool match = all;
+      for (auto& a : args) {
+        std::string x = a, y = p->config().name;
+        for (auto& c : x) c = (char)std::tolower((unsigned char)c);
+        for (auto& c : y) c = (char)std::tolower((unsigned char)c);
+        match |= x == y;
+      }
+      if (match) p->leave();
+    }
+  } else if (sub == "host") {
+    if (args.empty() || args[0] == "auto") {
+      bot_host_override = {};
+      LOGI("[bot] bots join the newest match's host (from its registered address)");
+    } else {
+      auto c = args[0].find(':');
+      bot_host_override.ip = net::parse_ipv4(args[0].substr(0, c));
+      bot_host_override.port = (uint16_t)(c == std::string::npos ? 3074 : std::atoi(args[0].c_str() + c + 1));
+      LOGI("[bot] bots join the host at %s", bot_host_override.str().c_str());
+    }
+  } else if (sub == "log" && !args.empty()) {
+    bot_logs = args[0] == "on";
+    LOGI("[bot] traffic logs (bot-<name>.peerlog.txt) %s", bot_logs ? "on" : "off");
+  } else if (sub == "skin" && !args.empty()) {
+    bot_skins = args[0] == "on";
+    LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
+  } else {
+    LOGW("unknown bot command '%s' (type help)", sub.c_str());
+  }
 }
 
 void App::run(const std::atomic<bool>& stop) {

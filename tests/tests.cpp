@@ -1,9 +1,12 @@
 // Unit tests with vectors taken from real client traffic. No framework: exit code != 0 on failure.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+#include "bots/peer.h"
+#include "core/log.h"
 #include "crypto/kerberos.h"
 #include "crypto/md5.h"
 #include "crypto/sha256.h"
@@ -313,6 +316,36 @@ static void test_friend_requests() {
   CHECK(list(cc, 2, false).empty() && list(ca, 2, true).empty());
 }
 
+// Bot network peer: framing, join request and name splicing against the two-PC peer capture.
+static void test_bot_peer() {
+  using namespace acr::bots;
+  auto H = [](const char* h) { return acr::bots::unhex(h); };
+  CHECK(do_frame(H("150100000000")) == H("060000001501000000001c"));
+  auto fr = do_unframe(H("060000001501000000001c"));
+  CHECK(fr.size() == 1 && fr[0] == H("150100000000"));
+  CHECK(do_frame(H("0a3b003c0400000200c000030080040e003602000000000000")) ==
+        H("190000000a3b003c0400000200c000030080040e0036020000000000002e"));
+  CHECK(join_request(9507) == H("0002020a0300010073bf0400d1020000000000001600020201313030302032464433463139382032"
+                                    "353233000100000000000000000000"));
+  CHECK(do_bundle(std::vector<std::vector<uint8_t>>{H("020100c00501c000000000400000000000")}) ==
+        H("0f11000000020100c00501c000000000400000000000" "00000000"));
+  // The Deck's session-member name block, renamed to the host's: must give the host's own bytes.
+  auto d = H("c1000c8d4c8cc00040000001c01193951dda5b9ac008");
+  CHECK(splice_bit_string(d, "2523", "2524"));
+  CHECK(splice_bit_string(d, "FNTwink", "UltraAssaSSin64"));
+  // The host's own block has the same name bits at the same offset (one other field differs).
+  CHECK(acr::hex(d).find("03c0155b1d1c98505cdcd854d4da5b8d8d") != std::string::npos);
+  auto back = d;
+  CHECK(splice_bit_string(back, "UltraAssaSSin64", "FNTwink") && splice_bit_string(back, "2524", "2523"));
+  CHECK(back == H("c1000c8d4c8cc00040000001c01193951dda5b9ac008"));
+  CHECK(!splice_bit_string(d, "FNTwink", "x"));
+  // Two PRUDP packets in one datagram (an ACK and a reliable DATA from the capture's host side).
+  auto dg = H("11114a335201aacc04000000006c11114a335201aacc05000000006d");
+  bool ok = false;
+  auto pk = split_datagram(dg.data(), dg.size(), &ok);
+  CHECK(pk.size() == 2 && ok && pk[0].seq == 4 && pk[1].seq == 5 && pk[0].type == acr::prudp::DATA);
+}
+
 int main() {
   test_friend_requests();
   test_internet_addresses();
@@ -325,6 +358,7 @@ int main() {
   test_ticket_from_capture();
   test_rmc();
   test_stats();
+  test_bot_peer();
   if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
   std::printf("all tests passed\n");
   return 0;

@@ -1,0 +1,872 @@
+#include "bots/peer.h"
+#include <zlib.h>
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <random>
+#include "core/log.h"
+
+namespace acr::bots {
+
+// ---------------------------------------------------------------------------------------------
+// Templates from the two-PC capture (the Deck joining a private Wanted match hosted by the main
+// PC). They were byte-identical across two separate joins with different characters, apart from
+// the joiner's name / pid string (spliced in below) and the station index in the chatter.
+// ---------------------------------------------------------------------------------------------
+static const char kTplName[] = "FNTwink";
+static const char kTplPidHex[] = "2523";
+
+static const char kNsmCreate[] =
+    "010001c1000c8d4c8cc00040000001c01193951dda5b9ac009b06464a0001c8f8124155e142be000001fee526e394000001fe000000000"
+    "0000000ce00000004000000000000000000000000000000000000000400000000000000000000007e00000000000000000000000000000"
+    "00";
+static const char kChatterCreate[] = "010001c8c9400000000000004070010000";
+static const char kChatterDs2[] = "c8c9400000000000004070014000";
+static const char kNsmDs2A[] =
+    "a60c8c94000391f02482abc2857c000003fdca4dc728000003fc00000000000000019c0000000800000000000000000000000000000000"
+    "000000080000000000000000000000fc000000000000000000000000000000";
+static const char kNsmDs2Name[] = "c1000c8d4c8cc00040000001c01193951dda5b9ac008";
+static const char kPlayerCreate[] =
+    "01c000000000400000000018000043f8000000000006000000000000fe0000000000018000000000000000000000000000008000000000"
+    "000000006000000000201800000006000000000001d80000000008000180600000000c0180e008c9ca8eed2dcd6000800646a646601fff"
+    "fffbfe0000000000000001bfff800036c00030000000000000000c0000000300000000c0000000003a10100c005ff02c00000003000000"
+    "0080000000400000002000000010000000080000000700c000000000000000000000000000000000000036fff000000000000000000000"
+    "000000000000";
+static const char kSoundCreate[] = "01000100";
+static const char kPlayerDs1[] = "c000000000400000000000";
+static const char kPlayerDs2First[] = "88000000000000000089ff029ffc";
+static const char kPlayerDs2Second[] = "8468404030017fc080";
+static const char kPlayerDs2Third[] = "9408";
+static const char kPlayerDs2Fourth[] =
+    "840f83c0000000000000000000000000000000000000000000000000000000000000224743c01948c3c000000000000000002abc2857c0"
+    "00003fdca4dc728000003fc0";
+static const char kStationTail[] = "01000001000001000000000000000000000000000000000000";
+// Skin pick (RMC 102 on NetGameInfo) after the player handle and the character byte.
+static const char kSkinTail[] =
+    "3d000f00000000000000000000000000000000000000000000000000000000891d0f0065230f000000000000000000aaf0a15f000000ff72"
+    "9371ca000000ff00";
+static const uint8_t kOutcomeOk[] = {0x01, 0x00, 0x06, 0x00};
+
+enum : uint8_t {
+  kJoinRequest = 0, kJoinResponse = 1, kUpdate = 2, kDelete = 4, kAction = 5, kCallOutcome = 8, kRmcCall = 10,
+  kRmcResponse = 11, kFetch = 13, kBundle = 15, kMigration = 17, kCreateDuplica = 18, kCreatePromote = 19,
+  kGetParticipants = 20, kParticipants = 21, kEos = 0xff,
+};
+enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSound = 28,
+                  kClsChatter = 35 };
+static constexpr uint8_t kVport = 0x11;      // DO stream, port 1
+static constexpr uint8_t kNatVport = 0x51;   // NAT probe stream
+
+std::vector<uint8_t> unhex(const char* h) {
+  std::vector<uint8_t> v;
+  auto nib = [](char c) { return (uint8_t)(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10); };
+  for (; h[0] && h[1]; h += 2) v.push_back((uint8_t)(nib(h[0]) << 4 | nib(h[1])));
+  return v;
+}
+
+static uint16_t rd16(const std::vector<uint8_t>& b, size_t o) {
+  return o + 2 <= b.size() ? (uint16_t)(b[o] | b[o + 1] << 8) : 0;
+}
+static uint32_t rd32(const std::vector<uint8_t>& b, size_t o) {
+  return o + 4 <= b.size() ? (uint32_t)b[o] | (uint32_t)b[o + 1] << 8 | (uint32_t)b[o + 2] << 16 | (uint32_t)b[o + 3] << 24
+                           : 0;
+}
+static void put16(std::vector<uint8_t>& b, uint16_t v) {
+  b.push_back((uint8_t)v);
+  b.push_back((uint8_t)(v >> 8));
+}
+static void put32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+static void put64(std::vector<uint8_t>& b, uint64_t v) {
+  for (int i = 0; i < 8; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+static void put_qstring(std::vector<uint8_t>& b, const std::string& s) {
+  put16(b, (uint16_t)(s.size() + 1));
+  b.insert(b.end(), s.begin(), s.end());
+  b.push_back(0);
+}
+
+std::vector<uint8_t> do_frame(const std::vector<uint8_t>& msg) {
+  std::vector<uint8_t> f;
+  put32(f, (uint32_t)msg.size());
+  f.insert(f.end(), msg.begin(), msg.end());
+  f.push_back(prudp::checksum("", f.data(), f.size()));
+  return f;
+}
+
+std::vector<std::vector<uint8_t>> do_unframe(const std::vector<uint8_t>& d) {
+  std::vector<std::vector<uint8_t>> out;
+  size_t o = 0;
+  while (o + 4 <= d.size()) {
+    uint32_t n = rd32(d, o);
+    if (n == 0 || o + 4 + n > d.size()) break;
+    out.emplace_back(d.begin() + o + 4, d.begin() + o + 4 + n);
+    o += 4 + n + 1;  // + checksum byte
+  }
+  return out;
+}
+
+std::vector<uint8_t> do_bundle(const std::vector<std::vector<uint8_t>>& msgs) {
+  std::vector<uint8_t> b{kBundle};
+  for (auto& m : msgs) {
+    put32(b, (uint32_t)m.size());
+    b.insert(b.end(), m.begin(), m.end());
+  }
+  put32(b, 0);
+  return b;
+}
+
+std::vector<prudp::Packet> split_datagram(const uint8_t* d, size_t len, bool* all_ok) {
+  std::vector<prudp::Packet> out;
+  if (all_ok) *all_ok = true;
+  size_t o = 0;
+  while (o + 11 <= len) {
+    const uint8_t* p = d + o;
+    uint8_t type = p[2] & 7, flags = p[2] >> 3;
+    size_t q = 10 + ((type == prudp::SYN || type == prudp::CONNECT) ? 4 : 0) + (type == prudp::DATA ? 1 : 0);
+    size_t total = len - o;
+    if (flags & prudp::F_HAS_SIZE) {
+      if (o + q + 2 > len) break;
+      total = q + 2 + (size_t)(p[q] | p[q + 1] << 8) + 1;
+      if (o + total > len) break;
+    }
+    bool ok = false;
+    auto pk = prudp::Packet::decode(p, total, "", &ok);
+    if (!pk) break;
+    if (!ok && all_ok) *all_ok = false;
+    out.push_back(std::move(*pk));
+    o += total;
+  }
+  return out;
+}
+
+// ---- bit-packed strings ----
+static std::vector<bool> to_bits(const std::vector<uint8_t>& b) {
+  std::vector<bool> v;
+  v.reserve(b.size() * 8);
+  for (uint8_t x : b)
+    for (int i = 7; i >= 0; i--) v.push_back((x >> i) & 1);
+  return v;
+}
+static std::vector<uint8_t> from_bits(const std::vector<bool>& v) {
+  std::vector<uint8_t> b((v.size() + 7) / 8, 0);
+  for (size_t i = 0; i < v.size(); i++)
+    if (v[i]) b[i / 8] |= (uint8_t)(0x80 >> (i % 8));
+  return b;
+}
+static std::vector<bool> string_bits(const std::string& s) {
+  std::vector<uint8_t> b;
+  put16(b, (uint16_t)s.size());
+  b.insert(b.end(), s.begin(), s.end());
+  return to_bits(b);
+}
+
+bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, const std::string& to) {
+  auto bits = to_bits(blob);
+  auto pat = string_bits(from);
+  auto it = std::search(bits.begin(), bits.end(), pat.begin(), pat.end());
+  if (it == bits.end()) return false;
+  auto rep = string_bits(to);
+  size_t at = (size_t)(it - bits.begin());
+  bits.erase(bits.begin() + at, bits.begin() + at + pat.size());
+  bits.insert(bits.begin() + at, rep.begin(), rep.end());
+  // Same number of padding bits as before: the length changes by whole bytes.
+  blob = from_bits(bits);
+  return true;
+}
+
+static void set_bits(std::vector<uint8_t>& b, size_t first_bit, int count, uint32_t value) {
+  for (int i = 0; i < count; i++) {
+    size_t bit = first_bit + i;
+    if (bit / 8 >= b.size()) return;
+    bool on = (value >> (count - 1 - i)) & 1;
+    uint8_t mask = (uint8_t)(0x80 >> (bit % 8));
+    b[bit / 8] = (uint8_t)(on ? (b[bit / 8] | mask) : (b[bit / 8] & ~mask));
+  }
+}
+
+static std::string pid_hex(uint32_t pid) {
+  char s[16];
+  std::snprintf(s, sizeof s, "%X", pid);
+  return s;
+}
+
+std::vector<uint8_t> join_request(uint32_t pid) {
+  // AuthenticationInfo (3 x u8, 4 x u32) then StationIdentification (2 strings, 2 x u32).
+  std::vector<uint8_t> m = unhex("0002020a0300010073bf0400d102000000000000");
+  put_qstring(m, std::string("\x02\x02\x01", 3) + "1000 2FD3F198 " + pid_hex(pid));
+  put_qstring(m, "");
+  put32(m, 0);
+  put32(m, 0);
+  return m;
+}
+
+static bool inflate_payload(const std::vector<uint8_t>& p, std::vector<uint8_t>& out) {
+  out.clear();
+  if (p.empty()) return true;
+  if (p[0] == 0) {
+    out.assign(p.begin() + 1, p.end());
+    return true;
+  }
+  z_stream zs{};
+  if (inflateInit(&zs) != Z_OK) return false;
+  zs.next_in = const_cast<Bytef*>(p.data() + 1);
+  zs.avail_in = (uInt)(p.size() - 1);
+  uint8_t tmp[8192];
+  int rc;
+  do {
+    zs.next_out = tmp;
+    zs.avail_out = sizeof tmp;
+    rc = inflate(&zs, Z_NO_FLUSH);
+    if (rc != Z_OK && rc != Z_STREAM_END) {
+      inflateEnd(&zs);
+      return false;
+    }
+    out.insert(out.end(), tmp, tmp + (sizeof tmp - zs.avail_out));
+  } while (rc != Z_STREAM_END);
+  inflateEnd(&zs);
+  return true;
+}
+
+static std::vector<uint8_t> raw_payload(const std::vector<uint8_t>& data) {
+  std::vector<uint8_t> p{0};
+  p.insert(p.end(), data.begin(), data.end());
+  return p;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+Peer::Peer(PeerConfig c) : cfg_(std::move(c)) {
+  std::random_device rd;
+  my_sig_ = (rd() & 0xffffff00u) | 0x5a;
+  my_session_ = (uint8_t)(rd() % 254 + 1);
+  nonce_ = rd() & 0xffff;
+}
+
+Peer::~Peer() {
+  if (log_) std::fclose(log_);
+}
+
+std::string Peer::url1() const {
+  return "prudp:/address=" + net::ipv4_str(cfg_.local_ip) + ";port=" + std::to_string(sock_.port()) +
+         ";RVCID=" + std::to_string(cfg_.pid);
+}
+std::string Peer::url2() const {
+  return "prudp:/address=" + net::ipv4_str(cfg_.local_ip) + ";port=" + std::to_string(sock_.port()) +
+         ";PID=" + std::to_string(cfg_.pid) + ";sid=15;RVCID=" + std::to_string(cfg_.pid) + ";type=3";
+}
+
+bool Peer::start() {
+  if (!sock_.bind("0.0.0.0", 0)) return false;
+  if (!cfg_.log_path.empty()) {
+    log_ = std::fopen(cfg_.log_path.c_str(), "w");
+    if (log_) std::fprintf(log_, "# bot %s pid %u peer log (tools/peerlog_decode.py)\n", cfg_.name.c_str(), cfg_.pid);
+  }
+  t0_ = 0;
+  LOGI("[bot %s] joining the match hosted at %s from %s:%u", cfg_.name.c_str(), cfg_.host.str().c_str(),
+       net::ipv4_str(cfg_.local_ip).c_str(), sock_.port());
+  return true;
+}
+
+void Peer::log_line(char dir, const uint8_t* d, size_t n) {
+  if (!log_) return;
+  std::fprintf(log_, "%llu 0 %c %s len %lu %s\n", (unsigned long long)now_, dir, cfg_.host.str().c_str(), (unsigned long)n,
+               hex(d, n).c_str());
+}
+
+void Peer::send_raw(const std::vector<uint8_t>& wire) {
+  log_line('S', wire.data(), wire.size());
+  sock_.send(cfg_.host, wire.data(), wire.size());
+}
+
+void Peer::send_packet(prudp::Packet& p) {
+  p.src = p.dst = kVport;
+  auto wire = p.encode("");
+  bool reliable = (p.flags & prudp::F_RELIABLE) && !(p.flags & prudp::F_ACK);
+  if (reliable) pending_[p.seq] = Pending{wire, now_, 0};
+  send_raw(wire);
+}
+
+void Peer::send_reliable_data(const std::vector<uint8_t>& data) {
+  // Keep fragments well under a typical MTU.
+  const size_t kChunk = 1000;
+  size_t n = (data.size() + kChunk - 1) / kChunk;
+  if (n == 0) n = 1;
+  for (size_t i = 0; i < n; i++) {
+    prudp::Packet p;
+    p.type = prudp::DATA;
+    p.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+    p.session = my_session_;
+    p.signature = host_sig_;
+    p.seq = rel_out_++;
+    p.fragment = (uint8_t)(i + 1 == n ? 0 : i + 1);
+    size_t a = i * kChunk, b = (std::min)(data.size(), a + kChunk);
+    p.payload = raw_payload(std::vector<uint8_t>(data.begin() + a, data.begin() + b));
+    send_packet(p);
+  }
+}
+
+void Peer::send_unreliable_data(const std::vector<uint8_t>& data) {
+  prudp::Packet p;
+  p.type = prudp::DATA;
+  p.flags = prudp::F_HAS_SIZE;
+  p.session = my_session_;
+  p.signature = host_sig_;
+  p.seq = unrel_out_++;
+  p.payload = raw_payload(data);
+  send_packet(p);
+}
+
+void Peer::send_msg(const std::vector<uint8_t>& msg, bool reliable) {
+  tx_msgs_++;
+  auto f = do_frame(msg);
+  reliable ? send_reliable_data(f) : send_unreliable_data(f);
+}
+
+void Peer::send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliable) {
+  if (msgs.empty()) return;
+  tx_msgs_ += msgs.size() - 1;
+  send_msg(do_bundle(msgs), reliable);
+}
+
+void Peer::ack(const prudp::Packet& in, const std::vector<uint8_t>& payload) {
+  prudp::Packet a;
+  a.type = in.type;
+  a.flags = prudp::F_ACK | prudp::F_HAS_SIZE;
+  a.session = my_session_;
+  a.signature = host_sig_;
+  a.seq = in.seq;
+  a.fragment = in.fragment;
+  a.payload = payload;
+  send_packet(a);
+}
+
+void Peer::poll(uint64_t now) {
+  now_ = now;
+  if (!t0_) {
+    t0_ = now;
+    last_rx_ = now;
+  }
+  uint8_t buf[4096];
+  for (int i = 0; i < 256; i++) {
+    net::Endpoint from;
+    int n = sock_.recv(buf, sizeof buf, from);
+    if (n == 0) break;
+    if (n < 0) continue;  // e.g. ICMP port unreachable on Windows
+    if (!(from == cfg_.host)) {
+      LOGD("[bot %s] datagram from unexpected %s", cfg_.name.c_str(), from.str().c_str());
+      continue;
+    }
+    last_rx_ = now;
+    log_line('R', buf, (size_t)n);
+    on_datagram(buf, (size_t)n);
+  }
+  timers(now);
+}
+
+void Peer::on_datagram(const uint8_t* d, size_t n) {
+  for (auto& p : split_datagram(d, n)) on_packet(p);
+}
+
+void Peer::on_packet(const prudp::Packet& p) {
+  if (state_ == State::Gone) return;
+  if (p.type == prudp::USER && p.src == kNatVport) {
+    if (!p.payload.empty() && p.payload[0] == 1 && state_ == State::Probe) {
+      state_ = State::Syn;
+      syn_tries_ = 0;
+      state_at_ = 0;
+    } else if (!p.payload.empty() && p.payload[0] == 0 && p.payload.size() >= 9) {
+      prudp::Packet r;  // the host probes us: answer with our pid and its nonce
+      r.type = prudp::USER;
+      r.payload = {1};
+      put32(r.payload, cfg_.pid);
+      r.payload.insert(r.payload.end(), p.payload.begin() + 5, p.payload.begin() + 9);
+      put32(r.payload, 0);
+      r.src = r.dst = kNatVport;
+      send_raw(r.encode(""));
+    }
+    return;
+  }
+  if (p.src != kVport) return;
+  switch (p.type) {
+    case prudp::SYN:
+      if (p.flags & prudp::F_ACK) {
+        if (state_ != State::Syn) return;
+        host_sig_ = p.conn_signature;
+        prudp::Packet c;
+        c.type = prudp::CONNECT;
+        c.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+        c.session = my_session_;
+        c.signature = host_sig_;
+        c.conn_signature = my_sig_;
+        c.seq = rel_out_++;
+        c.payload = raw_payload(unhex("080000000000000000000000"));
+        send_packet(c);
+        state_ = State::Connect;
+        LOGI("[bot %s] connected to the host (sig %08x)", cfg_.name.c_str(), host_sig_);
+      } else {
+        // The host opens its own direction of the link: answer with our signature.
+        prudp::Packet a;
+        a.type = prudp::SYN;
+        a.flags = prudp::F_ACK | prudp::F_HAS_SIZE;
+        a.seq = p.seq;
+        a.conn_signature = my_sig_;
+        send_packet(a);
+      }
+      return;
+    case prudp::CONNECT:
+      if (p.flags & prudp::F_ACK) {
+        pending_.erase(p.seq);
+        if (state_ == State::Connect) {
+          state_ = State::Participants;
+          std::vector<uint8_t> m{kGetParticipants};
+          put32(m, 2);
+          put_qstring(m, url1());
+          put_qstring(m, url2());
+          send_msg(m);
+        }
+      } else {
+        if (!host_sig_) host_sig_ = p.conn_signature;
+        ack(p, {0});
+        if ((int16_t)(p.seq - rel_in_) >= 0) rel_buf_[p.seq] = p;
+      }
+      break;
+    case prudp::DATA:
+      if (p.flags & prudp::F_ACK) {
+        pending_.erase(p.seq);
+        return;
+      }
+      if (p.flags & prudp::F_RELIABLE) {
+        ack(p);
+        if ((int16_t)(p.seq - rel_in_) >= 0) rel_buf_[p.seq] = p;
+      } else {
+        std::vector<uint8_t> data;
+        if (p.fragment == 0 && inflate_payload(p.payload, data)) on_data(data);
+        return;
+      }
+      break;
+    case prudp::PING:
+      if (p.flags & prudp::F_NEED_ACK) ack(p);
+      return;
+    case prudp::DISCONNECT:
+      if (p.flags & prudp::F_ACK) {
+        pending_.erase(p.seq);
+        if (state_ == State::Leaving) state_ = State::Gone;
+      } else {
+        ack(p);
+        LOGI("[bot %s] the host closed the link", cfg_.name.c_str());
+        state_ = State::Gone;
+      }
+      return;
+    default:
+      return;
+  }
+  // Deliver reliable packets in order (CONNECT takes a sequence number too).
+  while (true) {
+    auto it = rel_buf_.find(rel_in_);
+    if (it == rel_buf_.end()) break;
+    prudp::Packet q = std::move(it->second);
+    rel_buf_.erase(it);
+    rel_in_++;
+    if (q.type == prudp::DATA) on_reliable_payload(q.payload, q.fragment);
+  }
+}
+
+void Peer::on_reliable_payload(const std::vector<uint8_t>& payload, uint8_t frag) {
+  std::vector<uint8_t> data;
+  if (!inflate_payload(payload, data)) {
+    LOGW("[bot %s] could not unpack a packet from the host", cfg_.name.c_str());
+    return;
+  }
+  if (frag != 0) {
+    frag_acc_.insert(frag_acc_.end(), data.begin(), data.end());
+    return;
+  }
+  if (!frag_acc_.empty()) {
+    frag_acc_.insert(frag_acc_.end(), data.begin(), data.end());
+    data.swap(frag_acc_);
+    frag_acc_.clear();
+  }
+  on_data(data);
+}
+
+void Peer::on_data(const std::vector<uint8_t>& data) {
+  std::vector<std::vector<uint8_t>> out;
+  for (auto& m : do_unframe(data)) on_message(m, out);
+  send_msgs(out);
+  if (state_ == State::Joined && phase_ == 0 && idgen_asked_ > 0 && idgen_answered_ >= idgen_asked_) {
+    phase_ = 1;
+    phase_at_ = now_ + 300;
+  }
+}
+
+std::vector<uint8_t> Peer::rmc_call(uint32_t flags, uint32_t target, uint16_t method,
+                                    const std::vector<uint8_t>& args) {
+  std::vector<uint8_t> m{kRmcCall};
+  put16(m, call_id_++);
+  put32(m, flags);
+  put32(m, my_station_);
+  put32(m, target);
+  put16(m, method);
+  m.insert(m.end(), args.begin(), args.end());
+  return m;
+}
+
+std::vector<uint8_t> Peer::update(uint32_t obj, uint8_t ds, const std::vector<uint8_t>& data) const {
+  std::vector<uint8_t> m{kUpdate};
+  put32(m, obj);
+  m.push_back(ds);
+  m.insert(m.end(), data.begin(), data.end());
+  return m;
+}
+
+std::vector<uint8_t> Peer::create(uint32_t obj, const std::vector<uint8_t>& data) const {
+  std::vector<uint8_t> m{kCreateDuplica};
+  put32(m, obj);
+  put32(m, my_station_);
+  m.push_back(2);
+  m.insert(m.end(), data.begin(), data.end());
+  return m;
+}
+
+std::vector<uint8_t> Peer::station_ds1(uint8_t version) const {
+  std::vector<uint8_t> d{version};
+  put_qstring(d, url1());
+  put_qstring(d, url2());
+  auto tail = unhex(kStationTail);
+  d.insert(d.end(), tail.begin(), tail.end());
+  return d;
+}
+
+uint32_t Peer::id_for(uint32_t cls) {
+  auto it = id_start_.find(cls);
+  uint32_t idx = it != id_start_.end() ? it->second : (((my_station_ & 0x3fffff) - 1) * 0x100 + 1);
+  return cls << 22 | (idx & 0x3fffff);
+}
+
+static void outcome_ok(std::vector<std::vector<uint8_t>>& out, uint16_t call) {
+  std::vector<uint8_t> m{kCallOutcome};
+  put16(m, call);
+  m.insert(m.end(), kOutcomeOk, kOutcomeOk + 4);
+  out.push_back(m);
+}
+
+void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uint8_t>>& out) {
+  if (m.empty()) return;
+  rx_msgs_++;
+  switch (m[0]) {
+    case kBundle: {
+      size_t o = 1;
+      while (o + 4 <= m.size()) {
+        uint32_t n = rd32(m, o);
+        if (n == 0 || o + 4 + n > m.size()) break;
+        on_message(std::vector<uint8_t>(m.begin() + o + 4, m.begin() + o + 4 + n), out);
+        o += 4 + n;
+      }
+      break;
+    }
+    case kParticipants:
+      if (state_ == State::Participants) {
+        send_msg(join_request(cfg_.pid));  // on its own, not in a bundle (as the Deck sent it)
+        state_ = State::Joining;
+      }
+      break;
+    case kJoinResponse:
+      if (m.size() >= 10 && m[1] == 1) {
+        my_station_ = rd32(m, 2);
+        host_station_ = rd32(m, 6);
+        state_ = State::Joined;
+        LOGI("[bot %s] JOINED the match: station %08x (host station %08x)", cfg_.name.c_str(), my_station_,
+             host_station_);
+      } else {
+        LOGW("[bot %s] the host refused the join: %s", cfg_.name.c_str(), hex(m).c_str());
+        state_ = State::Gone;
+      }
+      break;
+    case kCreatePromote: {  // call, obj, master, flag, data
+      uint16_t call = rd16(m, 1);
+      uint32_t obj = rd32(m, 3), master = rd32(m, 7);
+      if (obj == my_station_) {
+        std::vector<uint8_t> f{kFetch};
+        put16(f, call_id_++);
+        put32(f, host_station_);
+        put32(f, my_station_);
+        out.push_back(f);
+        out.push_back(update(my_station_, 1, station_ds1(0)));
+      }
+      outcome_ok(out, call);
+      std::vector<uint8_t> mg{kMigration};
+      put16(mg, call);
+      put32(mg, master);
+      put32(mg, obj);
+      put32(mg, obj == my_station_ ? obj : my_station_);
+      auto e = unhex("0300000000");
+      mg.insert(mg.end(), e.begin(), e.end());
+      out.push_back(mg);
+      break;
+    }
+    case kMigration: {  // call, from, obj, to, list
+      uint16_t call = rd16(m, 1);
+      uint32_t from = rd32(m, 3), obj = rd32(m, 7), to = rd32(m, 11);
+      if (from == my_station_ && my_migrations_.count(call)) break;  // the host confirming ours
+      migrations_in_++;
+      outcome_ok(out, call);
+      out.push_back(m);
+      bool ours = obj == my_station_ || obj == nsm_ || obj == chatter_ || obj == player_ || obj == sound_;
+      if (to == my_station_ && !ours && cfg_.give_back_npcs && host_station_) {
+        auto g = given_back_.find(obj);
+        if (g == given_back_.end() || now_ - g->second > 2000) {
+          given_back_[obj] = now_;
+          std::vector<uint8_t> mg{kMigration};
+          uint16_t id = call_id_++;
+          my_migrations_.insert(id);
+          put16(mg, id);
+          put32(mg, my_station_);
+          put32(mg, obj);
+          put32(mg, host_station_);
+          mg.push_back(3);
+          put32(mg, 1);
+          put32(mg, host_station_);
+          out.push_back(mg);
+        }
+      }
+      break;
+    }
+    case kCreateDuplica: {
+      uint32_t obj = rd32(m, 1), cls = obj >> 22;
+      if (cls == kClsIdGen) {
+        auto c = rmc_call(0x800, obj, 4, {0x00, 0x01, 0x00, 0x00});
+        idgen_calls_[rd16(c, 1)] = obj;
+        idgen_asked_++;
+        out.push_back(c);
+      } else if (cls == kClsClock) {
+        session_clock_ = obj;
+      } else if (cls == kClsGameInfo) {
+        game_info_ = obj;
+      }
+      break;
+    }
+    case kRmcResponse: {
+      auto it = idgen_calls_.find(rd16(m, 1));
+      if (it != idgen_calls_.end()) {
+        if (m.size() >= 11) id_start_[it->second & 0x3fffff] = rd32(m, m.size() - 8);
+        idgen_answered_++;
+        idgen_calls_.erase(it);
+      }
+      break;
+    }
+    case kRmcCall:
+      rmc_in_++;
+      break;
+    case kDelete: {
+      uint32_t obj = rd32(m, 1);
+      if (obj && obj == my_station_) {
+        LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
+        state_ = State::Gone;
+      } else if (obj && obj == host_station_) {
+        LOGI("[bot %s] the host left the match", cfg_.name.c_str());
+        state_ = State::Gone;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void Peer::create_objects_a() {
+  nsm_ = id_for(kClsNsm);
+  chatter_ = id_for(kClsChatter);
+  player_ = id_for(kClsPlayer);
+  sound_ = id_for(kClsSound);
+  std::string ph = pid_hex(cfg_.pid);
+  auto nsm = unhex(kNsmCreate);
+  if (!splice_bit_string(nsm, kTplPidHex, ph) || !splice_bit_string(nsm, kTplName, cfg_.name))
+    LOGW("[bot %s] could not put the name into the session member", cfg_.name.c_str());
+  auto chatter = unhex(kChatterCreate);
+  set_bits(chatter, 24 + 74, 8, (my_station_ & 0xff) - 1);
+  std::vector<std::vector<uint8_t>> out;
+  out.push_back(update(my_station_, 1, station_ds1(1)));
+  out.push_back(update(my_station_, 4, {0x03, 0x00}));
+  out.push_back(create(nsm_, nsm));
+  out.push_back(create(chatter_, chatter));
+  out.push_back(update(nsm_, 2, unhex(kNsmDs2A)));
+  send_msgs(out);
+  LOGI("[bot %s] created session member %08x, chatter %08x", cfg_.name.c_str(), nsm_, chatter_);
+}
+
+void Peer::create_objects_b() {
+  auto d = unhex(kNsmDs2Name);
+  splice_bit_string(d, kTplPidHex, pid_hex(cfg_.pid));
+  splice_bit_string(d, kTplName, cfg_.name);
+  send_msgs({update(nsm_, 2, d)});
+}
+
+void Peer::create_objects_c() {
+  auto player = unhex(kPlayerCreate);
+  if (!splice_bit_string(player, kTplName, cfg_.name) || !splice_bit_string(player, kTplPidHex, pid_hex(cfg_.pid)))
+    LOGW("[bot %s] could not put the name into the player", cfg_.name.c_str());
+  auto chatter = unhex(kChatterDs2);
+  set_bits(chatter, 74, 8, (my_station_ & 0xff) - 1);
+  std::vector<std::vector<uint8_t>> out;
+  out.push_back(create(player_, player));
+  out.push_back(create(sound_, unhex(kSoundCreate)));
+  out.push_back(update(nsm_, 2, {0xa4, 0x00}));
+  out.push_back(update(chatter_, 2, chatter));
+  out.push_back(update(player_, 2, unhex(kPlayerDs2First)));
+  out.push_back(update(nsm_, 2, {0xa0, 0x00}));
+  send_msgs(out);
+  LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);
+}
+
+void Peer::timers(uint64_t now) {
+  if (state_ == State::Gone) return;
+  if (now - t0_ < cfg_.delay_ms) {
+    last_rx_ = now;
+    return;
+  }
+  // NAT probe (the Deck sent one before connecting); go on without an answer after a few tries.
+  if (state_ == State::Probe) {
+    if (now - last_probe_ >= 400 || !last_probe_) {
+      if (probe_tries_++ >= 3) {
+        state_ = State::Syn;
+      } else {
+        last_probe_ = now;
+        prudp::Packet r;
+        r.type = prudp::USER;
+        r.payload = {0};
+        put32(r.payload, cfg_.pid);
+        put32(r.payload, nonce_);
+        put32(r.payload, 0);
+        r.src = r.dst = kNatVport;
+        send_raw(r.encode(""));
+      }
+    }
+  }
+  if (state_ == State::Syn && (now - state_at_ >= 500 || !state_at_)) {
+    if (syn_tries_++ >= 20) {
+      LOGW("[bot %s] the host at %s does not answer; giving up", cfg_.name.c_str(), cfg_.host.str().c_str());
+      state_ = State::Gone;
+      return;
+    }
+    state_at_ = now;
+    prudp::Packet s;
+    s.type = prudp::SYN;
+    s.flags = prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+    send_packet(s);
+  }
+  // Resend unacknowledged reliable packets.
+  for (auto& kv : pending_) {
+    auto& pd = kv.second;
+    if (now - pd.last < 300) continue;
+    if (++pd.tries > 40) {
+      LOGW("[bot %s] the host stopped acknowledging; dropping the link", cfg_.name.c_str());
+      state_ = State::Gone;
+      return;
+    }
+    pd.last = now;
+    resends_++;
+    send_raw(pd.wire);
+  }
+  if (now - last_rx_ > 20000 && state_ != State::Probe && state_ != State::Syn) {
+    LOGW("[bot %s] nothing from the host for 20 s; leaving", cfg_.name.c_str());
+    state_ = State::Gone;
+    return;
+  }
+  if (state_ == State::Leaving) {
+    if (now - state_at_ > 2000) state_ = State::Gone;
+    return;
+  }
+  if (host_sig_ && state_ >= State::Participants && now - last_ping_ >= 3000) {
+    if (last_ping_) {
+      prudp::Packet p;
+      p.type = prudp::PING;
+      p.flags = prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+      p.session = my_session_;
+      p.signature = host_sig_;
+      p.seq = ping_out_++;
+      send_packet(p);
+    }
+    last_ping_ = now;
+  }
+  if (my_station_ && session_clock_) {
+    uint64_t gap = clock_sent_ < 10 ? 30 : 5000;
+    if (now - last_clock_ >= gap) {
+      last_clock_ = now;
+      clock_sent_++;
+      std::vector<uint8_t> a;
+      put64(a, now - t0_ + 500);
+      tx_msgs_++;
+      send_unreliable_data(do_frame(rmc_call(0x43c, session_clock_, 14, a)));
+    }
+  }
+  if (phase_ >= 1 && phase_ <= 5 && now >= phase_at_) {
+    switch (phase_) {
+      case 1: create_objects_a(); phase_at_ = now + 60; break;
+      case 2: create_objects_b(); phase_at_ = now + 150; break;
+      case 3:
+        create_objects_c();
+        state_ = State::Live;
+        state_at_ = now;
+        phase_at_ = now + 240;
+        break;
+      case 4: send_msgs({update(player_, 2, unhex(kPlayerDs2Second))}); phase_at_ = now + 300; break;
+      case 5: send_msgs({update(player_, 2, unhex(kPlayerDs2Third)), update(player_, 2, unhex(kPlayerDs2Fourth))}); break;
+    }
+    phase_++;
+  }
+  if (state_ == State::Live) {
+    if (now - last_ds1_ >= 100) {
+      last_ds1_ = now;
+      send_msgs({update(player_, 1, unhex(kPlayerDs1))}, false);
+    }
+    if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
+      skin_sent_ = true;
+      std::vector<uint8_t> a{0};
+      put32(a, player_);
+      a.push_back(cfg_.skin);
+      auto t = unhex(kSkinTail);
+      a.insert(a.end(), t.begin(), t.end());
+      send_msgs({rmc_call(0x587, game_info_, 102, a)});
+      LOGI("[bot %s] picked character %02x", cfg_.name.c_str(), cfg_.skin);
+    }
+  }
+}
+
+void Peer::leave() {
+  if (state_ == State::Gone || state_ == State::Leaving) return;
+  if (state_ < State::Joined || !host_sig_) {
+    state_ = State::Gone;
+    return;
+  }
+  // As the Deck did when it quit: remove our station, then close the link.
+  std::vector<uint8_t> d{kDelete};
+  put32(d, my_station_);
+  send_msgs({d});
+  prudp::Packet p;
+  p.type = prudp::DISCONNECT;
+  p.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+  p.session = my_session_;
+  p.signature = host_sig_;
+  p.seq = rel_out_++;
+  p.payload = {0, 1};
+  send_packet(p);
+  state_ = State::Leaving;
+  state_at_ = now_;
+  LOGI("[bot %s] leaving the match", cfg_.name.c_str());
+}
+
+std::string Peer::status() const {
+  static const char* names[] = {"probe", "syn", "connect", "participants", "joining", "joined", "live", "leaving", "gone"};
+  char s[400];
+  std::snprintf(s, sizeof s,
+                "%s (pid %u): %s, station %08x player %08x, msgs in %llu out %llu, host calls %llu, migrations %llu, "
+                "resends %llu, ids %d/%d",
+                cfg_.name.c_str(), cfg_.pid, names[(int)state_], my_station_, player_, (unsigned long long)rx_msgs_,
+                (unsigned long long)tx_msgs_, (unsigned long long)rmc_in_, (unsigned long long)migrations_in_,
+                (unsigned long long)resends_, idgen_answered_, idgen_asked_);
+  return s;
+}
+
+}  // namespace acr::bots
