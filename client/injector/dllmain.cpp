@@ -13,6 +13,7 @@
 #include "console.h"
 #include "../common/text.h"
 #include "config.h"
+#include "input.h"
 #include "net_redirect.h"
 #include "offline.h"
 #include "orbit_api.h"
@@ -59,6 +60,7 @@ void init(HMODULE self) {
   offline_begin();
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
+  input_install();
   if (g_cfg.bot_test || g_cfg.probe || g_cfg.console) crash_log_install();
   if (g_cfg.bot_test) bot_test_install();
   if (g_cfg.probe) probe_install();
@@ -73,6 +75,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(inst);
     acrc::init(inst);
   } else if (reason == DLL_PROCESS_DETACH) {
+    acrc::input_stop();
     acrc::offline_stop();
     acrc::log_close();
   }
