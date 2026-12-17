@@ -2,6 +2,7 @@
 // Method numbers and layouts come from captures; semantics follow the Quazal SDK names.
 #include "services/game_session.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include "core/log.h"
@@ -72,6 +73,17 @@ static std::vector<std::pair<uint32_t, uint32_t>> read_attrs(rmc::Reader& r) {
   return v;
 }
 
+// "k=v k=v ..." for the log (attribute meanings are partly unknown; the mode id is one of them).
+static std::string attrs_text(const std::vector<std::pair<uint32_t, uint32_t>>& attrs) {
+  std::string t;
+  char buf[32];
+  for (auto& a : attrs) {
+    std::snprintf(buf, sizeof buf, "%s%u=%u", t.empty() ? "" : " ", a.first, a.second);
+    t += buf;
+  }
+  return t;
+}
+
 static GameSession* find(ServerContext& ctx, uint32_t type, uint32_t id) {
   auto it = ctx.sessions->all.find({type, id});
   return it == ctx.sessions->all.end() ? nullptr : &it->second;
@@ -130,7 +142,7 @@ void register_game_session(Dispatcher& d) {
     s.id = c.ctx.sessions->next_id++;
     s.host = c.conn->pid;
     c.ctx.sessions->all[{s.type, s.id}] = s;
-    LOGI("session %u/%u created by pid %u", s.type, s.id, s.host);
+    LOGI("session %u/%u created by pid %u [%s]", s.type, s.id, s.host, attrs_text(s.attrs).c_str());
     c.out.u32(s.type).u32(s.id);
   });
   // 42.2 UpdateSession(type, id, attrs)
@@ -169,6 +181,7 @@ void register_game_session(Dispatcher& d) {
     uint32_t type = c.in.u32();
     c.in.u32();  // query id (server-side query in the original service)
     auto q = read_attrs(c.in);
+    LOGD("pid %u searches type %u [%s]", c.conn->pid, type, attrs_text(q).c_str());
     std::vector<const GameSession*> found;
     for (auto& kv : c.ctx.sessions->all) {
       auto& s = kv.second;
