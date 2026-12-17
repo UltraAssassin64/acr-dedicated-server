@@ -1536,7 +1536,88 @@ void cmd_contracts(Out& o) {
   }
 }
 
+// ---- Training: a bot kill of your target counts as "your target is gone" (bot vipfix on|off|share) ----
+// Training's target brick (GBrick_TrainingTargets, vt @2238790, update @c6f700 -> @c384f0) asks for a new VIP
+// (C2S_FindOrSpawnVipInLimits, requester = you via @e23890) only from its script handler "TestVipKilledByMe"
+// @c2db30, and only when the kill's attacker handle (esi, from @de50d0(event+24)) == your handle ([ebp+8]),
+// check at @c2dbf4. Training is a solo mode: it has no "someone else killed your target" path, so after a bot
+// kill nobody asks for a new VIP. With vipfix on, the ref-release call at @c2dbef (just before that check)
+// goes through a stub that also turns esi into your handle when the attacker is the bot. The handler then
+// frees the VIP's skin (A2S_UpdateVIPSkinList) and re-arms the request (state +74 = 1, timer +90 =
+// RetryRequestTime +88), so you get a new target. `share` also copies your active targets to the bot.
+uint32_t g_vf_bot = 0xffffffff, g_vf_seen = 0, g_vf_hits = 0, g_vf_att = 0, g_vf_vic = 0;
+uint8_t* g_vf_stub = nullptr;
+uint8_t g_vf_save[5];
+bool g_vf_on = false, g_vf_share = false;
+uint32_t g_vf_frame = 0;
+
+uint32_t vf_bot_handle() {
+  uint32_t bh = np_handle(g_bb.np);
+  return bh ? bh : 0xffffffff;
+}
+
+bool vf_set(bool on, Out& o) {
+  uint32_t site = rel(0xc2dbef);
+  if (!on) {
+    if (g_vf_on) code_write(site, g_vf_save, 5);
+    g_vf_on = false;
+    return true;
+  }
+  if (g_vf_on) return true;
+  if (rdb(site) != 0xe8 || site + 5 + rd(site + 1) != rel(0x4c2cf0)) {
+    o.f("error: bytes at @c2dbef unexpected\n");
+    return false;
+  }
+  if (!g_vf_stub)
+    g_vf_stub = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x100, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  if (!g_vf_stub) { o.f("error: alloc\n"); return false; }
+  auto A = [](const void* x) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(x)); };
+  uint8_t* p = g_vf_stub;
+  auto b1 = [&](uint8_t v) { *p++ = v; };
+  auto b4 = [&](uint32_t v) { memcpy(p, &v, 4); p += 4; };
+  uint32_t S = A(g_vf_stub);
+  b1(0xe8); b4(rel(0x4c2cf0) - (S + 5));     // call @4c2cf0 (the original call, ecx = ref holder)
+  b1(0xff); b1(0x05); b4(A(&g_vf_seen));     // inc [seen]
+  b1(0x89); b1(0x35); b4(A(&g_vf_att));      // mov [att], esi   attacker handle
+  b1(0x89); b1(0x1d); b4(A(&g_vf_vic));      // mov [vic], ebx   victim handle
+  b1(0x3b); b1(0x35); b4(A(&g_vf_bot));      // cmp esi, [bot]
+  b1(0x75); b1(0x09);                        // jne ret
+  b1(0xff); b1(0x05); b4(A(&g_vf_hits));     // inc [hits]
+  b1(0x8b); b1(0x75); b1(0x08);              // mov esi, [ebp+8]  (your handle)
+  b1(0xc3);                                  // ret
+  FlushInstructionCache(GetCurrentProcess(), g_vf_stub, static_cast<SIZE_T>(p - g_vf_stub));
+  g_vf_bot = vf_bot_handle();
+  memcpy(g_vf_save, reinterpret_cast<const void*>(site), 5);
+  uint8_t j[5] = {0xe8};
+  uint32_t d = S - (site + 5);
+  memcpy(j + 1, &d, 4);
+  code_write(site, j, 5);
+  g_vf_on = true;
+  return true;
+}
+
+// game thread, every frame: keep the bot handle fresh; with share, give the bot your targets when it has none
+void vf_tick() {
+  if (!g_vf_on) return;
+  uint32_t f = g_frames.load();
+  if (f - g_vf_frame < 60) return;
+  g_vf_frame = f;
+  g_vf_bot = vf_bot_handle();
+  if (!g_vf_share || g_vf_bot == 0xffffffff || g_bb.contract_req.load()) return;
+  uint32_t uh = np_handle(user_np()), arr = rd(rel(0x26af3d0));
+  uint32_t recs = arr ? rd(arr) : 0, cnt = arr && readable(arr + 6, 2) ? (*reinterpret_cast<const uint16_t*>(arr + 6) & 0x3fff) : 0;
+  bool bot_has = false, user_has = false;
+  for (uint32_t i = 0; i < cnt && i < 64 && readable(recs + i * 0x30, 0x30); ++i) {
+    const uint32_t* r = reinterpret_cast<const uint32_t*>(recs + i * 0x30);
+    if (r[3] != 0) continue;
+    if (r[0] == g_vf_bot) bot_has = true;
+    if (r[0] == uh) user_has = true;
+  }
+  if (user_has && !bot_has) g_bb.contract_req = 0xffffffff;
+}
+
 void bb_tick() {
+  vf_tick();
   bb_contract_tick();
   switch (g_bb.state) {
     case 1: bb_start(); break;
@@ -1563,6 +1644,7 @@ void bb_tick() {
 // bot contract [target]     give the bot a contract (default: copy your active targets)
 // bot skip <site> <ecx|arg0> <off> <bhv|ent> [ret]  skip one call for the bot only (bisect) | off <site> | list
 // bot killfix on|off       the bot's kills use the bot as killer (not the user's body)
+// bot vipfix on|share|off  Training: a bot kill of your target gets you a new one (share: bot copies your targets)
 // bot who                  show the "local player" slots (global + world table) vs user/bot
 // bot stop | bot            status
 void cmd_bot(const std::vector<std::string>& a, Out& o) {
@@ -1636,6 +1718,16 @@ void cmd_bot(const std::vector<std::string>& a, Out& o) {
     if (kf_set(a[2] == "on", o))
       o.f("killfix %s (kill-site calls seen %u, returned the bot %u)\n", g_kf_on ? "on" : "off", g_kf_seen.load(),
           g_kf_hits.load());
+  } else if (a.size() >= 2 && a[1] == "vipfix") {
+    if (a.size() >= 3) {
+      bool share = a[2] == "share";
+      if (!vf_set(a[2] == "on" || share, o)) return;
+      g_vf_share = share;
+    }
+    o.f("vipfix %s%s (Training kill events seen %u, bot kills counted as yours %u, last attacker %08x victim %08x, "
+        "bot %08x)\n",
+        g_vf_on ? "on" : "off", g_vf_on && g_vf_share ? " + share" : "", g_vf_seen, g_vf_hits, g_vf_att, g_vf_vic,
+        g_vf_bot);
   } else if (a.size() >= 2 && a[1] == "who") {
     // "local player" slots: the global @2778d0c and the world's per-pad table [[W+5bc]+4][pad index]
     // (read by @de5220/@1740fb0, used by the kill action @f6bbc0 and local-only Bhv updates).
@@ -1682,7 +1774,7 @@ const char kHelp[] =
     "hdump <i|name> <arg|ecx|off> [bytes] [deref off]   keep payload bytes   hcap <file>|off   stream records to a file\n"
     "netlog <file> [skip,names|none] | netlog off | netlog   log every game message sent and delivered (names + payload)\n"
     "msgs                      message names registered so far\n"
-    "contracts                 the contract table   bot contract [target]   bot who   bot killfix on|off   bot skip ...\n"
+    "contracts                 the contract table   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
 
