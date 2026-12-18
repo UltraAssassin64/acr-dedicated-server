@@ -144,6 +144,7 @@ class Peer {
   NetPosRead host_pos_;
   uint64_t host_pos_at_ = 0, last_move_ = 0, spawned_at_ = 0;
   bool placed_ = false, relevant_ = false, move_mode_sent_ = false;
+  int ready_sent_ = 0;
   double trail_pos_ = 0;
   int trail_dir_ = 1;
   BodyFrame body_;

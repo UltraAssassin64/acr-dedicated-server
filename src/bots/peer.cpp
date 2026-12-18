@@ -787,7 +787,13 @@ void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   t[4] &= 0xfc;  // the Deck echoed the answer with the low bits of the last byte cleared
   std::vector<std::vector<uint8_t>> out;
   out.push_back(rmc_call(0x587, spawn_mgr_, 123, t));  // TellServerSpawnIsDone
-  out.push_back(update(player_, 2, unhex("893fff000000")));
+  // m_SkinData (ds2 member 8): the character the body is built with; the Deck sent its own
+  // character here (3f Count / 42 Renegade), so a fixed copy gave every bot the Count's body.
+  {
+    auto sd = unhex("893fff000000");
+    sd[1] = cfg_.skin ? cfg_.skin : 0x3f;
+    out.push_back(update(player_, 2, sd));
+  }
   send_msgs(out);
   // The Deck's args exactly (the u16 method id comes before them): WantsNotifyGameplayInfo (41),
   // PerformBehindLook (58), SetMoveReplicationMode (17).
@@ -904,6 +910,18 @@ void Peer::timers(uint64_t now) {
       send_msgs({update(player_, 1, d)}, false);
     }
     if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn();
+    // After spawning the Deck moved its m_PlayerReadyData (ds2 member 4: u8 state, 1 bit) to
+    // 5 (skins + crowd ready), then 6 (in game) with m_BitFieldData 0. The host only gives
+    // contracts to players in state 6.
+    if (spawned_ && ready_sent_ < 1 && now - spawned_at_ >= 900) {
+      ready_sent_ = 1;
+      send_msgs({update(player_, 2, unhex("9416"))});
+    }
+    if (spawned_ && ready_sent_ < 2 && now - spawned_at_ >= 1000) {
+      ready_sent_ = 2;
+      send_msgs({update(player_, 2, unhex("b00a0680"))});
+      LOGI("[bot %s] in game (ready state 6)", cfg_.name.c_str());
+    }
     // The Deck switched its move replication mode back to 0 about 4 s after spawning.
     if (spawned_ && !move_mode_sent_ && now - spawned_at_ >= 4300) {
       move_mode_sent_ = true;
@@ -970,9 +988,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     size_t idx = 0;
     float d = 0;
     trail_.farthest_from(hx, hy, &idx, &d);
-    // Wait (no position yet) until the host has walked 20 m (the game's minimum target distance),
-    // or 20 s after spawning.
-    if (d < 20 && now - spawned_at_ < 20000) return {};
+    // The Deck announced its body right after spawning; place at once (the walk/stand logic
+    // moves away from the host).
     trail_pos_ = double(idx);
     trail_dir_ = idx > 0 ? -1 : 1;
     placed_ = true;
@@ -1008,10 +1025,10 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     if (walk) trail_.walk(trail_pos_, trail_dir_, step, &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
   } else {
     body_.speed = 0;
-    // Standing: move away once the host comes close and the trail has a spot far enough.
+    // Standing: when the host is within 20 m, go to the trail spot farthest from it.
     size_t idx = 0;
     float d = 0;
-    if (dist_to_host() < 12 && trail_.farthest_from(hx, hy, &idx, &d) && d > 25) {
+    if (dist_to_host() < 20 && trail_.farthest_from(hx, hy, &idx, &d) && d > dist_to_host() + 5) {
       trail_pos_ = double(idx);
       const float* p = trail_.at(idx);
       body_.x = p[0], body_.y = p[1], body_.z = p[2];
