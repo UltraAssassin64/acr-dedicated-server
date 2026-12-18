@@ -688,7 +688,18 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else if (method == 40 && args.size() >= 4 && rd32(args, 0) == player_ && player_ && spawned_ && !dead_) {
         // M2All_WantsKill naming our player. A pursuer stunned by its target gets the same
         // message with bit 08 set in args[23] (capture 2: stun 98, kills 90); no death then.
-        if (args.size() > 23 && (args[23] & 0x08)) {
+        // Decide from the contract list when we have it: a stun when we hunt the attacker and
+        // it doesn't hunt us; otherwise the flag bit.
+        bool we_hunt = false, it_hunts = false;
+        for (auto& e : contracts_) {
+          if (e.first == player_ && e.second == target) we_hunt = true;
+          if (e.first == target && e.second == player_) it_hunts = true;
+        }
+        bool stun = (we_hunt || it_hunts) ? (we_hunt && !it_hunts) : (args.size() > 23 && (args[23] & 0x08));
+        LOGI("[bot %s] WantsKill from %08x: flag %02x, we hunt it %d, it hunts us %d", cfg_.name.c_str(), target,
+             args.size() > 23 ? args[23] : 0, we_hunt, it_hunts);
+        if (args.size() >= 10) std::memcpy(&hit_time_, &args[6], 4);
+        if (stun) {
           stunned_at_ = now_;
           stun_step_ = 1;
           LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), target);
@@ -721,6 +732,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         auto cs = read_contracts(d);
         if (cs.ok) {
           contracts_ok_ = true;
+          contracts_ = cs.list;
           contract_target_ = 0;
           std::string s;
           for (auto& e : cs.list) {
@@ -729,7 +741,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
             std::snprintf(b, sizeof b, " %08x->%08x", e.first, e.second);
             s += b;
           }
-          if (cfg_.slot == 0) LOGI("[bot %s] contracts:%s", cfg_.name.c_str(), s.empty() ? " none" : s.c_str());
+          if (cfg_.slot == 0)
+            LOGI("[bot %s] contracts:%s (raw %s)", cfg_.name.c_str(), s.empty() ? " none" : s.c_str(), hex(d).c_str());
         } else {
           LOGW("[bot %s] could not read the contract list: %s", cfg_.name.c_str(), hex(d).c_str());
         }
@@ -836,6 +849,8 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   place_body(now_);
   uint32_t ms = uint32_t((host_pos_.t + float(now_ - host_pos_at_) / 1000.0f) * 1000.0f);
   send_msgs({rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms))});
+  send_msgs({rmc_call(0x807, player_, 21, transition_args(hit_time_, 0x13, 1, float(ms) / 1000.0f,
+                                                          unhex("060a0e08000000000000000000")))});
   respawns_++;
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
@@ -1021,7 +1036,9 @@ void Peer::timers(uint64_t now) {
     }
     if (stun_step_ == 2 && now - stunned_at_ >= 6000) {
       stun_step_ = 0;
-      send_msgs({rmc_call(0x3007, player_, 41, unhex("010000"))});
+      float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")),
+                 rmc_call(0x807, player_, 21, transition_args(hit_time_, 9, 0x0102, now_s, unhex("04bb01")))});
     }
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
       post_respawn_step_ = 2;
@@ -1123,6 +1140,22 @@ std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, floa
   return a;
 }
 
+// S2C_Transition (RMC 21 on our player, flags 807): {f32 time of the hit, u16 kind, u16, f32 now,
+// tail}. The Deck sent kind 13 (tail 060a0e08 + 9 zero bytes) right after respawning, and the
+// stunned host kind 9 (u16 0102, tail 04bb01) when it got up.
+std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail) {
+  std::vector<uint8_t> a;
+  uint32_t v;
+  std::memcpy(&v, &hit_time, 4);
+  put32(a, v);
+  put16(a, kind);
+  put16(a, b);
+  std::memcpy(&v, &now_s, 4);
+  put32(a, v);
+  a.insert(a.end(), tail.begin(), tail.end());
+  return a;
+}
+
 // S2C_GettingRelevant (RMC 25 on our own player), as the Deck sent it once its body was in the
 // world: {u8 0, f32 -1, u16 14, u16 4, f32 x, y, z}.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
@@ -1151,14 +1184,14 @@ bool Peer::place_body(uint64_t now) {
   // Wait a little while the host has not walked far yet, so bots don't appear on top of it.
   if (d < 15 && now - spawned_at_ < 12000 && !respawns_) return false;
   trail_pos_ = double(idx);
-  trail_dir_ = idx > 0 ? -1 : 1;
+  trail_dir_ = (idx > 0 ? -1 : 1) * ((cfg_.slot & 1) ? -1 : 1);  // odd bots set off the other way
   placed_ = true;
   last_move_ = now;
   body_.x = trail_.at(idx)[0], body_.y = trail_.at(idx)[1], body_.z = trail_.at(idx)[2];
   // Several bots: each one a few metres further along the trail (towards the host's start).
   if (cfg_.slot) {
     int dir = -1;
-    trail_.walk(trail_pos_, dir, 4.0f * float(cfg_.slot), &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
+    trail_.walk(trail_pos_, dir, 8.0f * float(cfg_.slot), &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
   }
   const float* p = &body_.x;
   float pz = body_.z;
@@ -1184,7 +1217,9 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   } else if (cfg_.pose == 0) {
     // Walk to and fro along the trail; when the host is near, walk the way that leads away, or
     // stand if neither does.
-    float step = 2.0f * std::min(dt, 0.5f);  // about 2 m/s, the Deck's walking pace
+    // About 2 m/s, the Deck's walking pace; each bot a bit different so they don't bunch up.
+    float pace = 1.6f + 0.15f * float(cfg_.slot % 6);
+    float step = pace * std::min(dt, 0.5f);
     bool walk = true;
     float d0 = dist_to_host();
     if (d0 < 20) {

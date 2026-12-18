@@ -39,6 +39,7 @@ struct ContractList {
   std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
 };
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
+std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
 std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z);
@@ -161,11 +162,13 @@ class Peer {
   bool dead_ = false, respawn_asked_ = false;
   uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
   uint64_t stunned_at_ = 0;
+  float hit_time_ = 0;
   int stun_step_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;
   uint32_t host_target_ = 0, my_target_ = 0, contract_target_ = 0;
   bool contracts_ok_ = false;
+  std::vector<std::pair<uint32_t, uint32_t>> contracts_;
   bool place_body(uint64_t now);
   uint64_t target_check_at_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);
