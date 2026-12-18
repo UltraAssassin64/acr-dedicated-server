@@ -34,6 +34,8 @@ std::vector<uint8_t> join_request(uint32_t pid);
 // Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
 std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
 std::vector<uint8_t> unhex(const char* h);
+// S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z);
 
 struct PeerConfig {
   uint32_t pid = 0;
@@ -58,6 +60,7 @@ class Peer {
   void poll(uint64_t now_ms);      // receive + timers
   void leave();                    // DELETE our objects, DISCONNECT
   bool finished() const { return state_ == State::Gone; }
+  void set_pose(int p) { cfg_.pose = p; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
   bool refused_busy() const { return refused_code_ == 0x80650002; }
@@ -140,7 +143,7 @@ class Peer {
   Trail trail_;
   NetPosRead host_pos_;
   uint64_t host_pos_at_ = 0, last_move_ = 0, spawned_at_ = 0;
-  bool placed_ = false;
+  bool placed_ = false, relevant_ = false, move_mode_sent_ = false;
   double trail_pos_ = 0;
   int trail_dir_ = 1;
   BodyFrame body_;

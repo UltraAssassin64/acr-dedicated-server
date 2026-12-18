@@ -198,6 +198,9 @@ std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin) {
   put32(a, player);
   a.push_back(skin);
   auto t = unhex(kSkinTail);
+  // One loadout id differs per character: the Deck sent 0f1d89 with the Count (3f) and 0f1ded
+  // with the Renegade (42). Other characters keep the Count's until we have their captures.
+  if (skin == 0x42) t[31] = 0xed;
   a.insert(a.end(), t.begin(), t.end());
   return a;
 }
@@ -765,12 +768,11 @@ void Peer::create_objects_c() {
 void Peer::ask_spawn() {
   spawn_asked_ = true;
   send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
-  // AskSpawnPointToServer: {u32 station index, u32 0, u32 0, u8 0, u32 1 (first spawn), u32 player, u32 count}
+  // AskSpawnPointToServer: {u32 station index, u32 0, u32 0, u32 1 (first spawn, 5 = respawn), u32 player, u32 count}
   std::vector<uint8_t> a;
   put32(a, my_station_ & 0x3fffff);
   put32(a, 0);
   put32(a, 0);
-  a.push_back(0);
   put32(a, 1);
   put32(a, player_);
   put32(a, 1);
@@ -787,10 +789,12 @@ void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   out.push_back(rmc_call(0x587, spawn_mgr_, 123, t));  // TellServerSpawnIsDone
   out.push_back(update(player_, 2, unhex("893fff000000")));
   send_msgs(out);
-  send_msgs({rmc_call(0x3007, player_, 41, unhex("00010081")), rmc_call(0x207, player_, 58, unhex("0001")),
-             rmc_call(0x207, player_, 17, unhex("0001")), update(player_, 2, unhex("b000"))});
-  send_msgs({rmc_call(0x3007, player_, 41, unhex("00010000"))});
-  send_msgs({rmc_call(0x3007, player_, 41, unhex("00010081"))});
+  // The Deck's args exactly (the u16 method id comes before them): WantsNotifyGameplayInfo (41),
+  // PerformBehindLook (58), SetMoveReplicationMode (17).
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
+             rmc_call(0x207, player_, 17, unhex("01")), update(player_, 2, unhex("b000"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010000"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081"))});
   LOGI("[bot %s] got spawn point %s, told the host it spawned", cfg_.name.c_str(), hex(answer).c_str());
 }
 
@@ -900,6 +904,11 @@ void Peer::timers(uint64_t now) {
       send_msgs({update(player_, 1, d)}, false);
     }
     if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn();
+    // The Deck switched its move replication mode back to 0 about 4 s after spawning.
+    if (spawned_ && !move_mode_sent_ && now - spawned_at_ >= 4300) {
+      move_mode_sent_ = true;
+      send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
+    }
     if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
       skin_sent_ = true;
       spawn_at_ = now;
@@ -933,6 +942,24 @@ void Peer::leave() {
   LOGI("[bot %s] leaving the match", cfg_.name.c_str());
 }
 
+// S2C_GettingRelevant (RMC 25 on our own player), as the Deck sent it once its body was in the
+// world: {u8 0, f32 -1, u16 14, u16 4, f32 x, y, z}.
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
+  std::vector<uint8_t> a{0x00};
+  auto f32 = [&](float f) {
+    uint32_t v;
+    std::memcpy(&v, &f, 4);
+    put32(a, v);
+  };
+  f32(-1.0f);
+  put16(a, 14);
+  put16(a, 4);
+  f32(x);
+  f32(y);
+  f32(z);
+  return a;
+}
+
 // Our player's movement frame: a spot (or a walk) on the trail the host's player left, sent
 // with the host's own clock so the host plays it back like any remote player.
 std::vector<uint8_t> Peer::body_frame(uint64_t now) {
@@ -954,6 +981,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     body_.x = p[0], body_.y = p[1], body_.z = p[2];
     LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), p[0], p[1], p[2],
          double(d), trail_.size());
+    send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(p[0], p[1], p[2]))});
+    relevant_ = true;
   }
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;

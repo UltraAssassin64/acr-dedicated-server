@@ -320,6 +320,15 @@ static void test_friend_requests() {
 
 // Bot network peer: framing, join request and name splicing against the two-PC peer capture.
 static void test_bot_move() {
+  {
+    using namespace acr::bots;
+    auto f = [](uint32_t bits) { float v; std::memcpy(&v, &bits, 4); return v; };
+    CHECK(getting_relevant_args(f(0xc19d4a35u), f(0x4225c35eu), f(0x36c60000u)) ==
+          acr::bots::unhex("00000080bf0e000400354a9dc15ec325420000c636"));
+    // Character pick of the Renegade, as the Deck sent it.
+    CHECK(skin_pick_args(0x05c00101, 0x42) ==
+          acr::bots::unhex("0101c005423d000f00000000000000000000000000000000000000000000000000000000ed1d0f0065230f000000000000000000aaf0a15f000000ff729371ca000000ff00"));
+  }
   using namespace acr::bots;
   auto H = [](const char* h) { return acr::bots::unhex(h); };
   auto tf = [](uint32_t bits) { float f; std::memcpy(&f, &bits, 4); return f; };

@@ -448,7 +448,8 @@ void App::Impl::run_command(const std::string& line) {
                                  "copy your movement (a body inside yours)",
                                  "stand at the spot farthest from you that you walked",
                                  "send no position"};
-    LOGI("[bot] after spawning, new bots %s", what[bot_pose]);
+    for (auto& p : peers) p->set_pose(bot_pose);
+    LOGI("[bot] after spawning, bots %s (also the %zu already in)", what[bot_pose], peers.size());
   } else if (sub == "skin" && !args.empty()) {
     bot_skins = args[0] == "on";
     LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
