@@ -166,7 +166,8 @@ class Peer {
   bool dead_ = false, respawn_asked_ = false;
   uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
   uint64_t stunned_at_ = 0, qualities_at_ = 0;
-  bool stun_bits_sent_ = false;
+  bool stun_bits_sent_ = false, escape_sent_ = false;
+  uint32_t stunner_ = 0;
   float hit_time_ = 0;
   int stun_step_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;

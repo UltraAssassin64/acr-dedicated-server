@@ -712,6 +712,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           stunned_at_ = now_;
           stun_step_ = 1;
           stun_bits_sent_ = false;
+          escape_sent_ = false;
+          stunner_ = target;
           LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), target);
         } else {
           dead_ = true;
@@ -1050,6 +1052,23 @@ void Peer::timers(uint64_t now) {
       stun_bits_sent_ = true;
       send_msgs({update(player_, 2, unhex("b400"))});
     }
+    // ... and told everyone it escaped (U2A_NotifyEscape, RMC 71 on NetGameInfo) ~0.9 s in:
+    // {u32 stunned player, u32 stunner, u32 4, u16 0, f32 session time, u8 0, u8 0x40}.
+    if (stun_step_ == 1 && now - stunned_at_ >= 900 && !escape_sent_ && game_info_) {
+      escape_sent_ = true;
+      std::vector<uint8_t> e;
+      put32(e, player_);
+      put32(e, stunner_);
+      put32(e, 4);
+      put16(e, 0);
+      float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+      uint32_t fb;
+      std::memcpy(&fb, &now_s, 4);
+      put32(e, fb);
+      e.push_back(0);
+      e.push_back(0x40);
+      send_msgs({rmc_call(0x807, game_info_, 71, e)});
+    }
     if (stun_step_ == 1 && now - stunned_at_ >= 1700) {
       stun_step_ = 2;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010080"))});
@@ -1269,7 +1288,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (!host_pos_.has_pos || !trail_.size()) return {};
   float hx = host_pos_.x, hy = host_pos_.y;
   auto dist_to_host = [&]() { return std::hypot(body_.x - hx, body_.y - hy); };
-  if (!placed_ && !place_body(now)) return {};
+  if (!placed_ && (dead_ || !place_body(now))) return {};  // a dead bot is placed at respawn
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
   if (dead_ || stun_step_) {
