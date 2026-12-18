@@ -37,6 +37,7 @@ std::vector<uint8_t> unhex(const char* h);
 struct ContractList {
   bool ok = false;
   std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
+  bool guessed = false;  // not the known layout; contracts picked out by pattern
 };
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
@@ -155,13 +156,17 @@ class Peer {
   int ready_sent_ = 0;
   double trail_pos_ = 0;
   int trail_dir_ = 1;
+  uint64_t turned_at_ = 0;  // last turn to keep away from another bot
   BodyFrame body_;
+  // Distance from (x, y) to the nearest other bot body in this server (large when none).
+  float nearest_bot(float x, float y) const;
   std::vector<uint8_t> body_frame(uint64_t now);
   void ask_spawn(uint32_t reason);
   void tell_respawned(const std::vector<uint8_t>& answer);
   bool dead_ = false, respawn_asked_ = false;
   uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
-  uint64_t stunned_at_ = 0;
+  uint64_t stunned_at_ = 0, qualities_at_ = 0;
+  bool stun_bits_sent_ = false;
   float hit_time_ = 0;
   int stun_step_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;

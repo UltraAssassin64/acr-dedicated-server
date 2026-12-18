@@ -250,7 +250,14 @@ static std::vector<uint8_t> raw_payload(const std::vector<uint8_t>& data) {
 
 // ---------------------------------------------------------------------------------------------
 
+// Every bot of this server (one thread), so bodies can keep apart from each other.
+static std::vector<Peer*>& all_peers() {
+  static std::vector<Peer*> v;
+  return v;
+}
+
 Peer::Peer(PeerConfig c) : cfg_(std::move(c)) {
+  all_peers().push_back(this);
   std::random_device rd;
   my_sig_ = (rd() & 0xffffff00u) | 0x5a;
   my_session_ = (uint8_t)(rd() % 254 + 1);
@@ -258,6 +265,8 @@ Peer::Peer(PeerConfig c) : cfg_(std::move(c)) {
 }
 
 Peer::~Peer() {
+  auto& v = all_peers();
+  v.erase(std::remove(v.begin(), v.end(), this), v.end());
   if (log_) std::fclose(log_);
 }
 
@@ -702,9 +711,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (stun) {
           stunned_at_ = now_;
           stun_step_ = 1;
+          stun_bits_sent_ = false;
           LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), target);
         } else {
           dead_ = true;
+          stun_step_ = 0;
           died_at_ = now_;
           death_step_ = 0;
           LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
@@ -741,8 +752,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
             std::snprintf(b, sizeof b, " %08x->%08x", e.first, e.second);
             s += b;
           }
-          if (cfg_.slot == 0)
-            LOGI("[bot %s] contracts:%s (raw %s)", cfg_.name.c_str(), s.empty() ? " none" : s.c_str(), hex(d).c_str());
+          if (cfg_.slot == 0 || cs.guessed)
+            LOGI("[bot %s] contracts%s:%s (raw %s)", cfg_.name.c_str(), cs.guessed ? " (guessed)" : "",
+                 s.empty() ? " none" : s.c_str(), hex(d).c_str());
         } else {
           LOGW("[bot %s] could not read the contract list: %s", cfg_.name.c_str(), hex(d).c_str());
         }
@@ -839,18 +851,21 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   respawn_asked_ = false;
   std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
   t[4] &= 0xfc;
-  send_msgs({rmc_call(0x587, spawn_mgr_, 123, t), update(player_, 2, unhex("b800"))});
-  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
-             rmc_call(0x207, player_, 17, unhex("01"))});
   dead_ = false;
   respawned_at_ = now_;
   post_respawn_step_ = 1;
   placed_ = false;  // a new spot on the trail, announced again
   place_body(now_);
   uint32_t ms = uint32_t((host_pos_.t + float(now_ - host_pos_at_) / 1000.0f) * 1000.0f);
-  send_msgs({rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms))});
-  send_msgs({rmc_call(0x807, player_, 21, transition_args(hit_time_, 0x13, 1, float(ms) / 1000.0f,
-                                                          unhex("060a0e08000000000000000000")))});
+  // The Deck's order: TellServerSpawnIsDone, S2C_PostRespawn, bit field 0x80; then
+  // WantsNotifyGameplayInfo, S2C_Transition (0x13), PerformBehindLook, SetMoveReplicationMode.
+  send_msgs({rmc_call(0x587, spawn_mgr_, 123, t),
+             rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms)),
+             update(player_, 2, unhex("b800"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
+             rmc_call(0x807, player_, 21, transition_args(hit_time_, 0x13, 1, float(ms) / 1000.0f,
+                                                          unhex("060a0e08000000000000000000"))),
+             rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
   respawns_++;
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
@@ -1030,6 +1045,11 @@ void Peer::timers(uint64_t now) {
       }
     }
     // Stunned (the host in capture 2): WantsNotifyGameplayInfo 010080 after ~1.7 s, 010000 after ~6 s.
+    // The stunned host also set m_BitField to 0x40 about 0.5 s in and cleared it at the end.
+    if (stun_step_ == 1 && now - stunned_at_ >= 500 && !stun_bits_sent_) {
+      stun_bits_sent_ = true;
+      send_msgs({update(player_, 2, unhex("b400"))});
+    }
     if (stun_step_ == 1 && now - stunned_at_ >= 1700) {
       stun_step_ = 2;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010080"))});
@@ -1037,12 +1057,23 @@ void Peer::timers(uint64_t now) {
     if (stun_step_ == 2 && now - stunned_at_ >= 6000) {
       stun_step_ = 0;
       float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
-      send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")),
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
                  rmc_call(0x807, player_, 21, transition_args(hit_time_, 9, 0x0102, now_s, unhex("04bb01")))});
     }
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
       post_respawn_step_ = 2;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
+    }
+    // m_BitField 0x80 stays set from the respawn until ~5.2 s later (the Deck: b800 with
+    // TellServerSpawnIsDone, b000 after). Left set, the body seems to stay out of play.
+    if (post_respawn_step_ == 2 && now - respawned_at_ >= 5200) {
+      post_respawn_step_ = 3;
+      send_msgs({update(player_, 2, unhex("b000"))});
+    }
+    // m_uploadQualities (ds2 member 16) every 10 s, as the Deck did all match long.
+    if (spawned_ && now - qualities_at_ >= 10000) {
+      qualities_at_ = now;
+      send_msgs({update(player_, 2, unhex("847fc080"))});
     }
     // Our m_MainTargetData (ds2 member 13): the Deck set it to its contract target about 2 s
     // after contracts changed; the target's HUD shows the pursuer from it. We don't decode the
@@ -1116,10 +1147,31 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
     r.ok = len == 2 || len == 0;
     return r;
   }
+  // Known layout (one contract): {u16 1, u16 count, {u8 2, u32 hunter, u32 target}*}. Lists with
+  // more players have not been seen whole yet, so check every handle and, when the plain
+  // layout doesn't hold, pick out {02, player, player} triples wherever they are.
+  auto is_player = [](uint32_t h) { return (h >> 22) == 0x17 && (h & 0xff) == 1; };
   size_t count = rd16(in, 2);
-  if (4 + count * 9 > in.size()) return r;
-  for (size_t i = 0; i < count; i++) r.list.push_back({rd32(in, 4 + 9 * i + 1), rd32(in, 4 + 9 * i + 5)});
-  r.ok = true;
+  bool plain = 4 + count * 9 <= in.size();
+  for (size_t i = 0; plain && i < count; i++) {
+    size_t o = 4 + 9 * i;
+    plain = in[o] == 2 && is_player(rd32(in, o + 1)) && is_player(rd32(in, o + 5));
+  }
+  if (plain) {
+    for (size_t i = 0; i < count; i++) r.list.push_back({rd32(in, 4 + 9 * i + 1), rd32(in, 4 + 9 * i + 5)});
+    r.ok = true;
+    return r;
+  }
+  for (size_t o = 4; o + 9 <= in.size();) {
+    if (in[o] == 2 && is_player(rd32(in, o + 1)) && is_player(rd32(in, o + 5))) {
+      r.list.push_back({rd32(in, o + 1), rd32(in, o + 5)});
+      o += 9;
+    } else {
+      o++;
+    }
+  }
+  r.ok = !r.list.empty();
+  r.guessed = true;
   return r;
 }
 
@@ -1183,16 +1235,24 @@ bool Peer::place_body(uint64_t now) {
   trail_.farthest_from(hx, hy, &idx, &d);
   // Wait a little while the host has not walked far yet, so bots don't appear on top of it.
   if (d < 15 && now - spawned_at_ < 12000 && !respawns_) return false;
+  // Pick the trail spot that is far from the host and from the other bots: score =
+  // min(distance to host, 2 x distance to the nearest bot). With no other bot this is the
+  // farthest spot.
+  {
+    float best = -1;
+    size_t n = trail_.size();
+    for (size_t i = 0; i < n; i++) {
+      const float* q = trail_.at(i);
+      float dh = std::hypot(q[0] - hx, q[1] - hy);
+      float sc = std::min(dh, 2.0f * nearest_bot(q[0], q[1]));
+      if (sc > best) best = sc, idx = i;
+    }
+  }
   trail_pos_ = double(idx);
   trail_dir_ = (idx > 0 ? -1 : 1) * ((cfg_.slot & 1) ? -1 : 1);  // odd bots set off the other way
   placed_ = true;
   last_move_ = now;
   body_.x = trail_.at(idx)[0], body_.y = trail_.at(idx)[1], body_.z = trail_.at(idx)[2];
-  // Several bots: each one a few metres further along the trail (towards the host's start).
-  if (cfg_.slot) {
-    int dir = -1;
-    trail_.walk(trail_pos_, dir, 8.0f * float(cfg_.slot), &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
-  }
   const float* p = &body_.x;
   float pz = body_.z;
   LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), body_.x, body_.y,
@@ -1233,6 +1293,16 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
       float ahead = probe(trail_dir_), back = probe(-trail_dir_);
       if (back > ahead) trail_dir_ = -trail_dir_;
       walk = std::max(ahead, back) > d0 + 0.5f;
+    } else if (nearest_bot(body_.x, body_.y) < 6 && now - turned_at_ > 4000) {
+      // Another bot close by: turn round if the way ahead keeps us near it.
+      double p = trail_pos_;
+      int dd = trail_dir_;
+      float x = 0, y = 0, z = 0, fx = 0, fy = 0;
+      trail_.walk(p, dd, 3.0f, &x, &y, &z, &fx, &fy);
+      if (nearest_bot(x, y) < nearest_bot(body_.x, body_.y) + 1.0f) {
+        trail_dir_ = -trail_dir_;
+        turned_at_ = now;
+      }
     }
     body_.speed = walk ? 0.2f : 0;
     if (walk) trail_.walk(trail_pos_, trail_dir_, step, &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
@@ -1250,6 +1320,15 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   body_.t = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
   body_.ground = true;
   return player_ds1(body_);
+}
+
+float Peer::nearest_bot(float x, float y) const {
+  float best = 1e6f;
+  for (const Peer* o : all_peers()) {
+    if (o == this || !o->placed_ || o->dead_) continue;
+    best = std::min(best, float(std::hypot(o->body_.x - x, o->body_.y - y)));
+  }
+  return best;
 }
 
 std::string Peer::status() const {
