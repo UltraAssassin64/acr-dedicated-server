@@ -680,8 +680,16 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       uint32_t target = rd32(m, 11);
       uint16_t method = rd16(m, 15);
       std::vector<uint8_t> args(m.size() > 17 ? m.begin() + 17 : m.end(), m.end());
-      if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
+      if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
+        tell_respawned(args);
+      } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
         tell_spawned(args);  // AnswerSpawnPointToDuplica
+      } else if (method == 40 && args.size() >= 4 && rd32(args, 0) == player_ && player_ && spawned_ && !dead_) {
+        // M2All_WantsKill naming our player: we were killed.
+        dead_ = true;
+        died_at_ = now_;
+        death_step_ = 0;
+        LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
       } else if (method == 18 && target == player_ && player_ && host_player_) {
         // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
         out.push_back(rmc_call(0x587, host_player_, 18, unhex("0103000000")));
@@ -765,19 +773,35 @@ void Peer::create_objects_c() {
   LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);
 }
 
-void Peer::ask_spawn() {
+void Peer::ask_spawn(uint32_t reason) {
   spawn_asked_ = true;
-  send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
+  if (reason == 1) send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
   // AskSpawnPointToServer: {u32 station index, u32 0, u32 0, u32 1 (first spawn, 5 = respawn), u32 player, u32 count}
   std::vector<uint8_t> a;
   put32(a, my_station_ & 0x3fffff);
   put32(a, 0);
   put32(a, 0);
-  put32(a, 1);
+  put32(a, reason);
   put32(a, player_);
-  put32(a, 1);
+  put32(a, ++spawn_requests_);
   send_msgs({rmc_call(0x587, spawn_mgr_, 122, a)});
-  LOGI("[bot %s] asked the host for a spawn point", cfg_.name.c_str());
+  LOGI("[bot %s] asked the host for a %s point", cfg_.name.c_str(), reason == 5 ? "respawn" : "spawn");
+}
+
+void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
+  if (answer.size() < 5) return;
+  respawn_asked_ = false;
+  std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
+  t[4] &= 0xfc;
+  send_msgs({rmc_call(0x587, spawn_mgr_, 123, t), update(player_, 2, unhex("b800"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
+             rmc_call(0x207, player_, 17, unhex("01"))});
+  dead_ = false;
+  respawned_at_ = now_;
+  post_respawn_step_ = 1;
+  placed_ = false;  // a new spot on the trail, announced again
+  respawns_++;
+  LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
 
 void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
@@ -909,7 +933,7 @@ void Peer::timers(uint64_t now) {
       if (d.empty()) d = unhex(kPlayerDs1);
       send_msgs({update(player_, 1, d)}, false);
     }
-    if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn();
+    if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn(1);
     // After spawning the Deck moved its m_PlayerReadyData (ds2 member 4: u8 state, 1 bit) to
     // 5 (skins + crowd ready), then 6 (in game) with m_BitFieldData 0. The host only gives
     // contracts to players in state 6.
@@ -921,6 +945,42 @@ void Peer::timers(uint64_t now) {
       ready_sent_ = 2;
       send_msgs({update(player_, 2, unhex("b00a0680"))});
       LOGI("[bot %s] in game (ready state 6)", cfg_.name.c_str());
+    }
+    // Death and respawn, as the Deck did when it was killed (capture 2): WantsNotifyGameplayInfo
+    // 010001 at +0.2 s, S2C_NotifyDamageKill at +1 s, bit field 84 then 80 at +8.2 s, then a
+    // respawn request (reason 5) at +9 s.
+    if (dead_) {
+      uint64_t a = now - died_at_;
+      if (death_step_ == 0 && a >= 200) {
+        death_step_ = 1;
+        send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))});
+      }
+      if (death_step_ == 1 && a >= 1000) {
+        death_step_ = 2;
+        send_msgs({rmc_call(0x607, player_, 28, unhex("80806002c040b00140"))});
+      }
+      if (death_step_ == 2 && a >= 8200) {
+        death_step_ = 3;
+        send_msgs({update(player_, 2, unhex("b840"))});
+      }
+      if (death_step_ == 3 && a >= 8300) {
+        death_step_ = 4;
+        send_msgs({update(player_, 2, unhex("b800"))});
+      }
+      if (death_step_ == 4 && a >= 9100 && spawn_mgr_) {
+        death_step_ = 5;
+        respawn_asked_ = true;
+        respawn_at_ = now;
+        ask_spawn(5);
+      }
+      if (death_step_ == 5 && now - respawn_at_ >= 5000) {  // no answer: ask again
+        respawn_at_ = now;
+        ask_spawn(5);
+      }
+    }
+    if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
+      post_respawn_step_ = 2;
+      send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
     // The Deck switched its move replication mode back to 0 about 4 s after spawning.
     if (spawned_ && !move_mode_sent_ && now - spawned_at_ >= 4300) {
@@ -1003,7 +1063,9 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   }
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
-  if (cfg_.pose == 0) {
+  if (dead_) {
+    body_.speed = 0;
+  } else if (cfg_.pose == 0) {
     // Walk to and fro along the trail; when the host is near, walk the way that leads away, or
     // stand if neither does.
     float step = 2.0f * std::min(dt, 0.5f);  // about 2 m/s, the Deck's walking pace

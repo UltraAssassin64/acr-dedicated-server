@@ -64,7 +64,7 @@ def read_pos(d):
     by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
     x,y=struct.unpack("<hh",by(2,32)); t=struct.unpack("<f",by(50,32))[0]
     return x/100,y/100,round(t,2)
-host_walk=[0.0]; last_host=[0.0]; bot_pos=[]
+host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
 def handle(m):
     global t_join
     got.append(m)
@@ -98,6 +98,7 @@ def handle(m):
             print("TELL SPAWNED", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
         elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
+        elif meth in (28,41): print("RMC", meth, m[17:].hex())
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
         p=read_pos(m[6:])
         if p and (p[0] or p[1]): bot_pos.append(p)
@@ -108,6 +109,9 @@ while time.time()<t_end:
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
         last_host[0]=time.time(); host_walk[0]+=0.2
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(-10+host_walk[0],40.0,100+host_walk[0]))
+    if t_join and not killed[0] and time.time()-t_join>9 and jsig is not None:
+        killed[0]=True; print("KILL the bot")
+        rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00e1ca804300000000000000000d0401"))
     try: d,a=s.recvfrom(4096)
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:

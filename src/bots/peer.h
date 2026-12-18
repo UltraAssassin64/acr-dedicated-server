@@ -149,7 +149,12 @@ class Peer {
   int trail_dir_ = 1;
   BodyFrame body_;
   std::vector<uint8_t> body_frame(uint64_t now);
-  void ask_spawn();
+  void ask_spawn(uint32_t reason);
+  void tell_respawned(const std::vector<uint8_t>& answer);
+  bool dead_ = false, respawn_asked_ = false;
+  uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
+  int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
+  uint32_t spawn_requests_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);
   // counters for status
   uint64_t rx_msgs_ = 0, tx_msgs_ = 0, migrations_in_ = 0, rmc_in_ = 0, resends_ = 0;
