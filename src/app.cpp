@@ -336,6 +336,8 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     LOGW("[bot] no match is running: host a match first (private Wanted), then type bot join");
     return;
   }
+  if (session) bots::nav_set_match_map(session->attr(101));  // the match's map (101 = map id)
+
   int count = 1;
   std::vector<std::string> names;
   for (auto& a : args) {

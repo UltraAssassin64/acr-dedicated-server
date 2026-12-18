@@ -2266,6 +2266,45 @@ void nav_hex(Out& o, uint32_t a, uint32_t n) {
   for (uint32_t i = 0; i < n; ++i) o.f("%02x", rdb(a + i));
 }
 
+// `skins [file]`: the game's character (skin) table, for naming bot characters. Master list =
+// [@26b64fc]: +14 array of refs, +1a u16 count; ref {+0 data, +8 sign bit = loaded}; data +c = skin id
+// (the id C2S_Skin_WantToSelectSkin and NetPlayer SkinData carry). Prints each id with the
+// readable strings its first 0x100 bytes point to (names / paths) and the raw head.
+void cmd_skins(const std::vector<std::string>& a, Out& o) {
+  uint32_t list = rd(rel(0x26b64fc));
+  if (!list || !readable(list, 0x1c)) { o.f("no skin table yet (be in the menus or a match)\n"); return; }
+  uint32_t arr = rd(list + 0x14), n = rdw(list + 0x1a) & 0x3fff;
+  Out b;
+  b.f("# acr skin table: %u entries\n", n);
+  for (uint32_t i = 0; i < n && readable(arr + i * 4, 4); ++i) {
+    uint32_t ref = rd(arr + i * 4);
+    if (!readable(ref, 12)) continue;
+    uint32_t data = (rd(ref + 8) & 0x80000000u) ? rd(ref) : 0;
+    if (!data || !readable(data, 0x100)) { b.f("[%u] not loaded\n", i); continue; }
+    b.f("[%u] id %u (0x%02x) at %08x:", i, rd(data + 0xc), rd(data + 0xc), data);
+    for (uint32_t off = 0; off < 0x100; off += 4) {
+      uint32_t p = rd(data + off);
+      if (!readable(p, 4)) continue;
+      const char* c = reinterpret_cast<const char*>(p);
+      int len = 0;
+      while (len < 64 && readable(p + len, 1) && c[len] >= 0x20 && c[len] < 0x7f) ++len;
+      if (len >= 4 && readable(p + len, 1) && c[len] == 0) b.f(" +%x \"%.*s\"", off, len, c);
+    }
+    b.f("\n   ");
+    nav_hex(b, data, 0x60);
+    b.f("\n");
+  }
+  if (a.size() >= 2) {
+    FILE* f = fopen(a[1].c_str(), "wb");
+    if (!f) { o.f("error: can't write %s\n", a[1].c_str()); return; }
+    fwrite(b.s.data(), 1, b.s.size(), f);
+    fclose(f);
+    o.f("%u skins written to %s\n", n, a[1].c_str());
+  } else {
+    o.s += b.s;
+  }
+}
+
 void cmd_nav(const std::vector<std::string>& a, Out& o) {
   uint32_t mgrs[64];
   int nm = nav_find(mgrs, 64);
@@ -2749,6 +2788,7 @@ const char kHelp[] =
     "doclasses [methods]       Net-Z object classes (id = handle >> 22), data sets, method names\n"
     "contracts                 the contract table   targets [refresh]   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "nav | nav at [x y z] | nav dump <file>   the game's navmesh: managers, triangle under a point, text dump of it all\n"
+    "skins [file]                  the game's character table (ids + names) for bot characters\n"
     "nav build | nav route <x> <y> <z> | bot routes on|off   route graph from the navmesh, test a route from you, bots follow routes\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
@@ -2784,6 +2824,7 @@ std::string run(const std::string& line) {
   else if (c == "bots") cmd_bots(o);
   else if (c == "targets") cmd_targets(a, 1, o);
   else if (c == "nav") cmd_nav(a, o);
+  else if (c == "skins") cmd_skins(a, o);
   else if (c == "netlog") cmd_netlog(a, o);
   else if (c == "peerlog") o.s += a.size() < 2 ? peerlog_status() : a[1] == "off" ? peerlog_stop() : peerlog_start(a[1].c_str());
   else if (c == "msgs") cmd_msgs(o);

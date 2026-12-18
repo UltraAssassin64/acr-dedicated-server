@@ -1,6 +1,7 @@
 #include "bots/nav.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,41 @@ static std::vector<std::unique_ptr<NavMap>>& maps() {
   return v;
 }
 static size_t g_current = 0;
+static uint32_t g_match_map = 0;
+static std::string g_folder;  // where maps.txt lives (the folder loaded last)
+
+static std::string file_name(const std::string& p) { return std::filesystem::path(p).filename().string(); }
+
+// "<id> <file name>" lines of maps.txt -> ids on the loaded maps; file names starting with digits too.
+static void nav_read_ids() {
+  for (auto& m : maps()) {
+    std::string n = file_name(m->path());
+    if (!n.empty() && std::isdigit((unsigned char)n[0])) m->map_id = (uint32_t)std::strtoul(n.c_str(), nullptr, 10);
+  }
+  if (g_folder.empty()) return;
+  std::ifstream f((std::filesystem::path(g_folder) / "maps.txt").string());
+  for (std::string ln; std::getline(f, ln);) {
+    std::istringstream s(ln);
+    uint32_t id = 0;
+    std::string name;
+    if (!(s >> id >> name)) continue;
+    for (auto& m : maps())
+      if (file_name(m->path()) == name) m->map_id = id;
+  }
+}
+
+void nav_set_match_map(uint32_t id) {
+  g_match_map = id;
+  if (!id) return;
+  auto& v = maps();
+  for (size_t i = 0; i < v.size(); i++) {
+    if (v[i]->map_id == id) {
+      if (i != g_current) LOGI("[nav] map %u: using %s", id, v[i]->path().c_str());
+      g_current = i;
+      return;
+    }
+  }
+}
 
 NavMap& nav_map() {
   static NavMap none;
@@ -30,7 +66,8 @@ int nav_load(const std::string& p) {
   std::vector<std::string> files;
   if (fs::is_directory(p, ec)) {
     for (auto& e : fs::directory_iterator(p, ec))
-      if (e.is_regular_file() && e.path().extension() == ".txt") files.push_back(e.path().string());
+      if (e.is_regular_file() && e.path().extension() == ".txt" && e.path().filename() != "maps.txt")
+        files.push_back(e.path().string());
     std::sort(files.begin(), files.end());
   } else {
     files.push_back(p);
@@ -46,6 +83,8 @@ int nav_load(const std::string& p) {
     n++;
   }
   if (files.empty()) LOGW("[nav] no navmesh dumps (*.txt) in %s", p.c_str());
+  g_folder = fs::is_directory(p, ec) ? p : fs::path(p).parent_path().string();
+  nav_read_ids();
   return n;
 }
 
@@ -53,13 +92,31 @@ bool NavMap::has_ground(float x, float y, float z) const {
   return g_ && nav_locate(g_.get(), x, y, z, 2.0f, false) >= 0;
 }
 
+// Remember which map id a dump belongs to (maps.txt in its folder).
+static void nav_learn(NavMap& m) {
+  if (!g_match_map || m.map_id) return;
+  for (auto& o : maps())
+    if (o->map_id == g_match_map) return;  // another dump already has this id
+  m.map_id = g_match_map;
+  std::string dir = std::filesystem::path(m.path()).parent_path().string();
+  std::ofstream f((std::filesystem::path(dir.empty() ? "." : dir) / "maps.txt").string(), std::ios::app);
+  if (f) f << g_match_map << " " << file_name(m.path()) << "\n";
+  LOGI("[nav] map %u is %s (saved in maps.txt)", g_match_map, m.path().c_str());
+}
+
 bool nav_select(float x, float y, float z) {
   auto& v = maps();
-  if (g_current < v.size() && v[g_current]->has_ground(x, y, z)) return true;
+  if (g_current < v.size() && v[g_current]->has_ground(x, y, z)) {
+    nav_learn(*v[g_current]);
+    return true;
+  }
   for (size_t i = 0; i < v.size(); i++) {
-    if (i != g_current && v[i]->has_ground(x, y, z)) {
+    // A dump made for another map id is not this match's, whatever its coordinates.
+    if (i == g_current || (g_match_map && v[i]->map_id && v[i]->map_id != g_match_map)) continue;
+    if (v[i]->has_ground(x, y, z)) {
       g_current = i;
       LOGI("[nav] this match is on %s", v[i]->path().c_str());
+      nav_learn(*v[i]);
       return true;
     }
   }

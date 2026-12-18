@@ -17,6 +17,7 @@ class NavMap {
   bool has_ground(float x, float y, float z) const;
   const NavGraph* graph() const { return g_.get(); }
   const std::string& path() const { return path_; }
+  uint32_t map_id = 0;
   // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
   // b is not on a's walkable part.
   bool walk_route(const float* a, const float* b, std::vector<float>& out);
@@ -42,6 +43,10 @@ NavMap& nav_map();
 int nav_load(const std::string& file_or_folder);
 // Makes the map with ground under (x, y, z) current; true if one has (or the current one does).
 bool nav_select(float x, float y, float z);
+// The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). Picks the dump
+// with that id at once: its file name starts with the id, or <folder>/maps.txt has "<id> <file>".
+// A dump picked by position while the id is unknown gets the id written to maps.txt.
+void nav_set_match_map(uint32_t map_id);
 // "name (n triangles)" per loaded map, current first.
 std::string nav_list();
 
