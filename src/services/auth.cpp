@@ -6,8 +6,8 @@
 
 namespace acr {
 
-static std::string secure_url(const ServerContext& ctx) {
-  return "prudps:/address=" + ctx.cfg.public_ip + ";port=" + std::to_string(ctx.cfg.secure_port) +
+static std::string secure_url(const ServerContext& ctx, uint32_t client_ip) {
+  return "prudps:/address=" + ctx.cfg.address_for(client_ip) + ";port=" + std::to_string(ctx.cfg.secure_port) +
          ";CID=1;PID=" + std::to_string(Store::kSecureServerPid) + ";sid=1;stream=3;type=2";
 }
 
@@ -32,7 +32,7 @@ static std::vector<uint8_t> make_ticket(ServerContext& ctx, uint32_t pid) {
 }
 
 static void login_response(Call& c, uint32_t pid) {
-  c.out.u32(rmc::kResultSuccess).u32(pid).buffer(make_ticket(c.ctx, pid)).string(secure_url(c.ctx));
+  c.out.u32(rmc::kResultSuccess).u32(pid).buffer(make_ticket(c.ctx, pid)).string(secure_url(c.ctx, c.conn->endpoint.ip));
   c.out.u32(0).string("").string("");
 }
 
@@ -64,6 +64,11 @@ void register_auth(Dispatcher& d) {
     std::string user = r.string();
     r.string();
     std::string password = r.string();
+    if (!c.ctx.cfg.user_allowed(user)) {
+      LOGW("auth: '%s' from %s is not in allowed_users; login refused", user.c_str(), c.conn->endpoint.str().c_str());
+      c.error = rmc::kErrInvalidUsername;
+      return;
+    }
     auto pid = c.ctx.store.login(user, password);
     if (!pid) {
       LOGI("auth: wrong password for '%s'", user.c_str());

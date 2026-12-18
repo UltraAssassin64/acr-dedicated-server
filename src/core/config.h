@@ -18,6 +18,9 @@ struct Config {
   uint16_t relay_slots = 32;             // 0 disables the relay
   std::string access_key = "rsp8iTUt";   // PRUDP checksum key (PC); Xbox 360 build uses its own
   std::string data_dir = "data";         // accounts, profiles, wallets
+  std::string bots_file;                 // bot roster; default <data_dir>/bots.txt
+  std::string bot_navmesh;               // navmesh dump for network bots (client console: nav dump <file>)
+  uint32_t bots_fill_to = 0;             // fill matches with bots up to this many players (0 = off)
   std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped
   std::string gamesettings_name = "gamesettings_c16233.cxb";
   uint32_t start_credits = 15;
@@ -33,6 +36,20 @@ struct Config {
   std::string client_manifest_extra;     // optional file appended to the manifest (game_file lines)
   std::string log_file;
   bool verbose = false;
+  // Internet play. public_ip is what players outside your network use (your router's public
+  // address, or "auto" = ask the router via UPnP). Players on the server's own network are handed
+  // lan_ip instead (empty = this PC's address on that network), so they don't depend on the
+  // router looping traffic back.
+  std::string lan_ip;
+  bool upnp = false;                     // open the server's ports on the router while it runs
+  std::string upnp_extra_udp = "7959";   // more UDP ports for this PC (7959 = the game's own port)
+  std::string allowed_users;             // comma separated user names; empty = anyone can log in
+
+  // Address to hand a client that connects from client_ip (host byte order, 0 = unknown).
+  std::string address_for(uint32_t client_ip) const;
+  // public_ip is a real internet address and client_ip is on the server's own network.
+  bool behind_same_router(uint32_t client_ip) const;
+  bool user_allowed(const std::string& name) const;
 
   bool load(const std::string& path);
   static Config from_map(const std::map<std::string, std::string>& kv);

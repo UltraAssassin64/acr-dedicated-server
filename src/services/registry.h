@@ -48,8 +48,9 @@ struct ServerContext {
   void notify(uint32_t to_pid, uint32_t source_pid, uint32_t type, uint32_t p1, uint32_t p2,
               const std::string& s = "", uint32_t p3 = 1);
   bool is_online(uint32_t pid) const { return online.count(pid) != 0; }
-  // Relay URL for a player, or "" when the relay is off or full.
-  std::string relay_url(uint32_t pid) const;
+  // Relay URL for a player, as seen by a player at viewer_ip (0 = public), or "" when off or full.
+  std::string relay_url(uint32_t pid, uint32_t viewer_ip = 0) const;
+  uint32_t ip_of(uint32_t pid) const;  // address a player connects from (0 if offline)
 };
 
 struct Call {
@@ -77,6 +78,7 @@ void register_auth(Dispatcher& d);
 void register_secure(Dispatcher& d);
 void register_game_services(Dispatcher& d);
 void register_game_session(Dispatcher& d);
+void register_bots_service(Dispatcher& d);
 
 // PRUDP glue for the two Rendez-Vous servers.
 class RmcHandler : public prudp::Handler {

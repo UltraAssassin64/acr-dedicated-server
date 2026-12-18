@@ -80,8 +80,8 @@ bool OnlineConfigServer::load_client_files() {
   return true;
 }
 
-std::string OnlineConfigServer::config_json() const {
-  const std::string& ip = cfg_.public_ip;
+std::string OnlineConfigServer::config_json(uint32_t client_ip) const {
+  const std::string ip = cfg_.address_for(client_ip);
   std::string auth = std::to_string(cfg_.auth_port);
   auto entry = [](const std::string& name, const std::string& value) {
     return "{\"Name\":\"" + name + "\",\"Values\":[\"" + value + "\"]}";
@@ -101,13 +101,13 @@ std::string OnlineConfigServer::config_json() const {
   return j;
 }
 
-OnlineConfigServer::Response OnlineConfigServer::handle(const std::string& full) const {
+OnlineConfigServer::Response OnlineConfigServer::handle(const std::string& full, uint32_t client_ip) const {
   Response r;
   std::string path = full.substr(0, full.find_first_of("?#"));
   if (full.find("GetOnlineConfig") != std::string::npos) {
     r.code = 200;
     r.type = "application/json; charset=utf-8";
-    r.body = config_json();
+    r.body = config_json(client_ip);
   } else if (!manifest_.empty() && path.rfind(kClientPrefix, 0) == 0) {
     std::string rel = path.substr(std::string(kClientPrefix).size());
     if (rel == "manifest.txt") {
@@ -130,7 +130,7 @@ void OnlineConfigServer::respond(Client& c) {
   auto sp1 = c.buf.find(' ');
   auto sp2 = c.buf.find(' ', sp1 + 1);
   std::string path = (sp1 == std::string::npos || sp2 == std::string::npos) ? "" : c.buf.substr(sp1 + 1, sp2 - sp1 - 1);
-  Response r = handle(path);
+  Response r = handle(path, c.from.ip);
   if (r.code == 200) LOGI("[http] %s GET %s (%zu bytes)", c.from.str().c_str(), path.c_str(), r.body.size());
   else LOGD("[http] %s 404 %s", c.from.str().c_str(), path.c_str());
   c.out = "HTTP/1.1 " + std::string(r.code == 200 ? "200 OK" : "404 Not Found") + "\r\nContent-Type: " + r.type +

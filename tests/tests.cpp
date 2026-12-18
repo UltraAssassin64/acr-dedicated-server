@@ -1,19 +1,27 @@
 // Unit tests with vectors taken from real client traffic. No framework: exit code != 0 on failure.
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+#include "bots/move.h"
+#include "bots/peer.h"
+#include "core/log.h"
 #include "crypto/kerberos.h"
 #include "crypto/md5.h"
 #include "crypto/sha256.h"
 #include "dist/client_manifest.h"
 #include "http/online_config.h"
+#include "nat/upnp.h"
+#include "net/socket.h"
 #include <filesystem>
 #include <fstream>
 #include "prudp/packet.h"
 #include "rmc/message.h"
 #include "rmc/stream.h"
+#include "services/registry.h"
 #include "store/store.h"
 
 static int g_fail = 0;
@@ -197,7 +205,222 @@ static void test_client_file_server() {
   fs::remove_all(dir);
 }
 
+// Internet play: players on the server's own network get its LAN address, everyone else public_ip.
+static void test_internet_addresses() {
+  using acr::net::parse_ipv4;
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("192.168.1.90")));
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("10.0.0.5")));
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("172.20.1.1")));
+  CHECK(acr::net::is_lan_ipv4(parse_ipv4("127.0.0.1")));
+  CHECK(!acr::net::is_lan_ipv4(parse_ipv4("172.32.0.1")));
+  CHECK(!acr::net::is_lan_ipv4(parse_ipv4("25.19.211.95")));
+  CHECK(!acr::net::is_lan_ipv4(parse_ipv4("203.0.113.7")));
+
+  acr::Config c;
+  c.public_ip = "203.0.113.7";
+  c.lan_ip = "192.168.1.90";
+  CHECK(c.address_for(parse_ipv4("198.51.100.4")) == "203.0.113.7");
+  CHECK(c.address_for(parse_ipv4("192.168.1.20")) == "192.168.1.90");
+  CHECK(c.address_for(parse_ipv4("127.0.0.1")) == "127.0.0.1");
+  CHECK(c.address_for(0) == "203.0.113.7");
+  CHECK(c.behind_same_router(parse_ipv4("192.168.1.20")));
+  CHECK(!c.behind_same_router(parse_ipv4("198.51.100.4")));
+  acr::OnlineConfigServer http(c);
+  CHECK(http.config_json(parse_ipv4("198.51.100.4")).find("address=203.0.113.7;") != std::string::npos);
+  CHECK(http.config_json(parse_ipv4("192.168.1.20")).find("address=192.168.1.90;") != std::string::npos);
+
+  // A LAN-only server (public_ip private) hands everyone the same address, as before.
+  acr::Config l;
+  l.public_ip = "192.168.1.90";
+  CHECK(l.address_for(parse_ipv4("192.168.1.20")) == "192.168.1.90");
+  CHECK(!l.behind_same_router(parse_ipv4("192.168.1.20")));
+
+  CHECK(c.user_allowed("anyone") == true);
+  c.allowed_users = "M, PlayerTwo";
+  CHECK(c.user_allowed("m"));
+  CHECK(c.user_allowed("PlayerTwo"));
+  CHECK(!c.user_allowed("stranger"));
+
+  auto ports = acr::parse_port_list("7959, 9100,x,70000");
+  CHECK(ports.size() == 2 && ports[0] == 7959 && ports[1] == 9100);
+}
+
+// Friend requests: the game lists requests sent TO it with GetDetailedList(2, reversed = true)
+// (TaskRDV_GetFriendshipInvites) and the ones it sent with (2, false).
+static void test_friend_requests() {
+  acr::ServerContext ctx;
+  std::filesystem::remove_all("acr_test_friends");  // fresh accounts every run
+  ctx.store.open("acr_test_friends", 15);
+  auto a = ctx.store.login("friend_a", "pw");
+  auto b = ctx.store.login("friend_b", "pw");
+  auto c3 = ctx.store.login("friend_c", "pw");
+  CHECK(a && b && c3);
+  if (!a || !b || !c3) return;
+  acr::Dispatcher d;
+  acr::register_game_services(d);
+  auto conn = [](uint32_t pid) { auto c = std::make_shared<acr::prudp::Connection>(); c->pid = pid; return c; };
+  auto ca = conn(*a), cb = conn(*b), cc = conn(*c3);
+  auto call = [&](const acr::prudp::ConnectionPtr& c, uint32_t method, const std::vector<uint8_t>& body) {
+    acr::rmc::Message m;
+    m.proto = 20;
+    m.method = method;
+    m.call_id = 1;
+    m.body = body;
+    auto resp = acr::rmc::parse(d.dispatch(c, ctx, m, "test"));
+    return resp ? resp->body : std::vector<uint8_t>{};
+  };
+  auto list = [&](const acr::prudp::ConnectionPtr& c, uint8_t rel, bool reversed) {
+    acr::rmc::Writer w;
+    w.u8(rel).boolean(reversed);
+    auto body = call(c, 12, w.take());  // Reader keeps a reference
+    acr::rmc::Reader r(body);
+    std::vector<uint32_t> pids;
+    for (uint32_t n = r.u32(); n--;) {
+      pids.push_back(r.u32());
+      r.string(); r.u8(); r.u32(); r.string();
+    }
+    return pids;
+  };
+  auto u32 = [](uint32_t v) { acr::rmc::Writer w; w.u32(v); return w.take(); };
+  // A sends B a request (20.3 AddFriendWithDetails(pid, details, message)).
+  {
+    acr::rmc::Writer w;
+    w.u32(*b).u32(0).string("hi");
+    auto body = call(ca, 3, w.take());
+    acr::rmc::Reader r(body);
+    CHECK(r.u32() == *b);
+    r.string();
+    CHECK(r.u8() == 2);  // pending
+  }
+  CHECK(list(cb, 2, true) == std::vector<uint32_t>{*a});   // B sees the request it received
+  CHECK(list(cb, 2, false).empty());
+  CHECK(list(ca, 2, false) == std::vector<uint32_t>{*b});  // A sees the request it sent
+  CHECK(list(ca, 2, true).empty());
+  // A cannot accept its own request; B can.
+  CHECK(call(ca, 5, u32(*b)) == std::vector<uint8_t>{0});
+  CHECK(call(cb, 5, u32(*a)) == std::vector<uint8_t>{1});
+  CHECK(list(ca, 1, false) == std::vector<uint32_t>{*b});
+  CHECK(list(cb, 1, false) == std::vector<uint32_t>{*a});
+  CHECK(list(ca, 2, false).empty() && list(cb, 2, true).empty());
+  // Two requests crossing: C asks A, then A adds C back -> friends without an accept.
+  {
+    acr::rmc::Writer w;
+    w.u32(*a).u32(0).string("");
+    call(cc, 3, w.take());
+    acr::rmc::Writer w2;
+    w2.u32(*c3).u32(0).string("");
+    auto body = call(ca, 3, w2.take());
+    acr::rmc::Reader r(body);
+    r.u32(); r.string();
+    CHECK(r.u8() == 1);
+  }
+  CHECK(ctx.store.by_pid(*a)->friends.count(*c3) && ctx.store.by_pid(*c3)->friends.count(*a));
+  CHECK(list(cc, 2, false).empty() && list(ca, 2, true).empty());
+}
+
+// Bot network peer: framing, join request and name splicing against the two-PC peer capture.
+static void test_bot_move() {
+  {
+    using namespace acr::bots;
+    auto f = [](uint32_t bits) { float v; std::memcpy(&v, &bits, 4); return v; };
+    CHECK(getting_relevant_args(f(0xc19d4a35u), f(0x4225c35eu), f(0x36c60000u)) ==
+          acr::bots::unhex("00000080bf0e000400354a9dc15ec325420000c636"));
+    // Contract lists the host sent (capture 2) and an empty one.
+    auto cl = read_contracts(acr::bots::unhex("c3400040004000804030014040b00140"));
+    CHECK(cl.ok && cl.list.size() == 1 && cl.list[0].first == 0x05c00001 && cl.list[0].second == 0x05c00201);
+    cl = read_contracts(acr::bots::unhex("c080000000"));
+    CHECK(cl.ok && cl.list.empty());
+    // Longer lists, packed the same way: three contracts, and one with an unknown extra byte.
+    auto pack = [](const std::vector<uint8_t>& in) {
+      std::vector<int> bits = {1, 1};
+      auto byte = [&](uint8_t v) { for (int i = 7; i >= 0; i--) bits.push_back((v >> i) & 1); };
+      byte(uint8_t(in.size())), byte(uint8_t(in.size() >> 8));
+      for (auto v : in) byte(v);
+      std::vector<uint8_t> out((bits.size() + 7) / 8);
+      for (size_t i = 0; i < bits.size(); i++) out[i / 8] |= uint8_t(bits[i] << (7 - (i & 7)));
+      return out;
+    };
+    cl = read_contracts(pack(acr::bots::unhex("01000300020100c0050102c005020102c0050103c005020103c0050100c005")));
+    CHECK(cl.ok && !cl.guessed && cl.list.size() == 3 && cl.list[1].first == 0x05c00201 && cl.list[2].second == 0x05c00001);
+    cl = read_contracts(pack(acr::bots::unhex("010002007f020100c0050102c005020102c0050100c005")));
+    CHECK(cl.ok && cl.guessed && cl.list.size() == 2 && cl.list[1].first == 0x05c00201);
+    // PostRespawn as the Deck sent it (at -4.00 37.00, facing -0.62 -0.78, 266.845 s).
+    CHECK(post_respawn_args(-4.0f, 37.0f, 0.0f, -0.62f, -0.78f, 266845) ==
+          acr::bots::unhex("70fe740e0100c2ffb2ff01005d1204000000000000"));
+    // Character pick of the Renegade, as the Deck sent it.
+    CHECK(skin_pick_args(0x05c00101, 0x42) ==
+          acr::bots::unhex("0101c005423d000f00000000000000000000000000000000000000000000000000000000ed1d0f0065230f000000000000000000aaf0a15f000000ff729371ca000000ff00"));
+  }
+  using namespace acr::bots;
+  auto H = [](const char* h) { return acr::bots::unhex(h); };
+  auto tf = [](uint32_t bits) { float f; std::memcpy(&f, &bits, 4); return f; };
+  // The idle frame every joiner sends before it spawns.
+  BodyFrame idle;
+  idle.ground = false;
+  CHECK(player_ds1(idle) == H("c000000000400000000000"));
+  // The Deck standing, then walking (capture 2): position + ground data, byte for byte.
+  BodyFrame a;
+  a.x = -19.66f; a.y = 41.44f; a.z = 0; a.t = tf(1129971647u); a.fx = 0.953125f; a.fy = 0.28125f;
+  CHECK(player_ds1(a) == H("d4be0c0400402fffd650d8000043d12005fffaca18"));
+  BodyFrame b;
+  b.x = 17.72f; b.y = 23.96f; b.z = 0; b.t = tf(1133314900u); b.fx = 0.9453125f; b.fy = -0.3125f; b.speed = 0.2f;
+  CHECK(player_ds1(b) == H("fb01970240401500e350d8c8c843cec002a01c6a18"));
+  // Reading the host's frames, including one with a target point and extra members.
+  auto r = read_player_ds1(H("d27d2803c0602c8f5150ebfcd103940018484843f8680591ea2a1da47a500781806a82f437f8d07fada078"));
+  CHECK(r.has_pos && std::fabs(r.x + 29.99f) < 0.001f && std::fabs(r.y - 40.0f) < 0.001f && std::fabs(r.t - 197.241f) < 0.01f);
+  CHECK(!read_player_ds1(H("9d324c34ec30")).has_pos);
+  auto rt = read_player_ds1(player_ds1(b));
+  CHECK(rt.has_pos && std::fabs(rt.x - 17.72f) < 0.006f && std::fabs(rt.z) < 0.006f);
+  // Walking a trail: turns at the ends, keeps to the points.
+  Trail tr;
+  for (int i = 0; i <= 10; i++) tr.add(float(i), 0, 0);
+  CHECK(tr.size() == 11);
+  double pos = 8;
+  int dir = 1;
+  float x = 0, y = 0, z = 0, fx = 0, fy = 0;
+  tr.walk(pos, dir, 3.5f, &x, &y, &z, &fx, &fy);
+  CHECK(dir == -1 && std::fabs(x - 8.5f) < 0.01f && fx < -0.9f);
+  size_t far = 0;
+  float dist = 0;
+  CHECK(tr.farthest_from(1, 0, &far, &dist) && far == 10 && std::fabs(dist - 9) < 0.01f);
+}
+
+static void test_bot_peer() {
+  using namespace acr::bots;
+  auto H = [](const char* h) { return acr::bots::unhex(h); };
+  CHECK(do_frame(H("150100000000")) == H("060000001501000000001c"));
+  auto fr = do_unframe(H("060000001501000000001c"));
+  CHECK(fr.size() == 1 && fr[0] == H("150100000000"));
+  CHECK(do_frame(H("0a3b003c0400000200c000030080040e003602000000000000")) ==
+        H("190000000a3b003c0400000200c000030080040e0036020000000000002e"));
+  CHECK(join_request(9507) == H("0002020a0300010073bf0400d1020000000000001600020201313030302032464433463139382032"
+                                    "353233000100000000000000000000"));
+  CHECK(do_bundle(std::vector<std::vector<uint8_t>>{H("020100c00501c000000000400000000000")}) ==
+        H("0f11000000020100c00501c000000000400000000000" "00000000"));
+  // The Deck's session-member name block, renamed to the host's: must give the host's own bytes.
+  auto d = H("c1000c8d4c8cc00040000001c01193951dda5b9ac008");
+  CHECK(splice_bit_string(d, "2523", "2524"));
+  CHECK(splice_bit_string(d, "FNTwink", "UltraAssaSSin64"));
+  // The host's own block has the same name bits at the same offset (one other field differs).
+  CHECK(acr::hex(d).find("03c0155b1d1c98505cdcd854d4da5b8d8d") != std::string::npos);
+  auto back = d;
+  CHECK(splice_bit_string(back, "UltraAssaSSin64", "FNTwink") && splice_bit_string(back, "2524", "2523"));
+  CHECK(back == H("c1000c8d4c8cc00040000001c01193951dda5b9ac008"));
+  CHECK(!splice_bit_string(d, "FNTwink", "x"));
+  // Character pick: handle first (an extra byte before it crashed the host's handler).
+  CHECK(skin_pick_args(0x05c00201, 0x3f) ==
+        H("0102c0053f3d000f00000000000000000000000000000000000000000000000000000000891d0f0065230f000000000000000000aaf0a1"
+          "5f000000ff729371ca000000ff00"));
+  // Two PRUDP packets in one datagram (an ACK and a reliable DATA from the capture's host side).
+  auto dg = H("11114a335201aacc04000000006c11114a335201aacc05000000006d");
+  bool ok = false;
+  auto pk = split_datagram(dg.data(), dg.size(), &ok);
+  CHECK(pk.size() == 2 && ok && pk[0].seq == 4 && pk[1].seq == 5 && pk[0].type == acr::prudp::DATA);
+}
+
 int main() {
+  test_friend_requests();
+  test_internet_addresses();
   test_sha256();
   test_client_manifest();
   test_client_file_server();
@@ -207,6 +430,8 @@ int main() {
   test_ticket_from_capture();
   test_rmc();
   test_stats();
+  test_bot_peer();
+  test_bot_move();
   if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
   std::printf("all tests passed\n");
   return 0;

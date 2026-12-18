@@ -1,0 +1,223 @@
+#include "bots/move.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace acr::bots {
+
+namespace {
+
+struct BitWriter {
+  std::vector<uint8_t> b;
+  size_t n = 0;
+  void bit(bool v) {
+    if ((n & 7) == 0) b.push_back(0);
+    if (v) b.back() |= uint8_t(0x80 >> (n & 7));
+    n++;
+  }
+  void small(uint32_t v, int bits) {  // fewer than 8 bits: the value's low bits, high first
+    for (int i = bits - 1; i >= 0; i--) bit((v >> i) & 1);
+  }
+  void bytes(const void* p, size_t count) {  // whole bytes in memory order
+    auto* c = static_cast<const uint8_t*>(p);
+    for (size_t i = 0; i < count; i++) small(c[i], 8);
+  }
+  void u8(uint8_t v) { bytes(&v, 1); }
+  void u16(uint16_t v) {
+    uint8_t c[2] = {uint8_t(v), uint8_t(v >> 8)};
+    bytes(c, 2);
+  }
+  void f32(float f) {
+    uint32_t v;
+    std::memcpy(&v, &f, 4);
+    uint8_t c[4] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
+    bytes(c, 4);
+  }
+  void skip(uint32_t n_) {
+    int k = 0;
+    uint32_t base = 0;
+    while (n_ != 0 && 2 * base < n_) {
+      k++;
+      base = (1u << k) - 1;
+    }
+    for (int i = 0; i < k; i++) bit(false);
+    bit(true);
+    small(n_ - base, k);
+  }
+};
+
+struct BitReader {
+  const std::vector<uint8_t>& b;
+  size_t n = 0;
+  bool bad = false;
+  explicit BitReader(const std::vector<uint8_t>& d) : b(d) {}
+  bool bit() {
+    if (n >= b.size() * 8) {
+      bad = true;
+      return false;
+    }
+    bool v = (b[n >> 3] >> (7 - (n & 7))) & 1;
+    n++;
+    return v;
+  }
+  uint32_t small(int bits) {
+    uint32_t v = 0;
+    for (int i = 0; i < bits; i++) v = (v << 1) | uint32_t(bit());
+    return v;
+  }
+  uint16_t u16() {
+    uint32_t lo = small(8), hi = small(8);
+    return uint16_t(lo | (hi << 8));
+  }
+  float f32() {
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) v |= small(8) << (8 * i);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+  }
+  uint32_t skip() {
+    int k = 0;
+    while (!bit()) {
+      if (bad || ++k > 16) {
+        bad = true;
+        return 0;
+      }
+    }
+    return small(k) + ((1u << k) - 1);
+  }
+};
+
+int16_t clamp16(double v) {
+  long iv = std::lround(v);
+  return int16_t(int(std::max(-0x8000L, std::min(0x7fffL, iv))));
+}
+int8_t dir8(float v) {  // the game: v > 0.9921875 -> 127, else (int)(v * 128)
+  if (v > 0.9921875f) return 127;
+  return int8_t(std::max(-128, int(v * 128.0)));
+}
+
+}  // namespace
+
+std::vector<uint8_t> player_ds1(const BodyFrame& f) {
+  BitWriter w;
+  // member 0: NetPos
+  w.bit(true);
+  w.skip(0);
+  w.u16(uint16_t(clamp16(double(f.x) * 100.0)));
+  w.u16(uint16_t(clamp16(double(f.y) * 100.0)));
+  int iz = int(std::lround(double(f.z) * 100.0)) + 1;
+  iz = std::max(-0x4000, std::min(0x3fff, iz));
+  w.u16(uint16_t(iz & 0x7fff));  // bit 15 clear: no target point
+  w.f32(f.t);
+  w.bit(false);  // no extra payload
+  if (f.ground) {
+    // member 1: HumanGroundData, right after NetPos (skip 0)
+    w.bit(true);
+    w.skip(0);
+    uint8_t sp = uint8_t(std::max(0, std::min(127, int(f.speed * 127.0f))));
+    w.u8(sp);
+    w.u8(sp);
+    w.u8(0x08);  // mode 0 (on the ground), the flag every standing/walking frame had
+    w.u8(uint8_t(dir8(f.fx)));
+    w.u8(uint8_t(dir8(f.fy)));
+    w.u8(0);
+    w.f32(f.t);
+  }
+  w.bit(false);  // end of members
+  return w.b;
+}
+
+NetPosRead read_player_ds1(const std::vector<uint8_t>& d) {
+  NetPosRead r;
+  BitReader rd(d);
+  if (!rd.bit()) return r;
+  uint32_t idx = rd.skip();
+  if (rd.bad || idx != 0) return r;
+  int16_t x = int16_t(rd.u16()), y = int16_t(rd.u16());
+  uint16_t zr = rd.u16();
+  int z15 = zr & 0x7fff;
+  if (z15 & 0x4000) z15 -= 0x8000;
+  float t = rd.f32();
+  if (rd.bad) return r;
+  r.has_pos = true;
+  r.x = x / 100.0f;
+  r.y = y / 100.0f;
+  r.z = (z15 - 1) / 100.0f;
+  r.t = t;
+  return r;
+}
+
+void Trail::add(float x, float y, float z) {
+  size_t n = pts_.size() / 3;
+  if (n) {
+    const float* p = at(n - 1);
+    float dx = x - p[0], dy = y - p[1], dz = z - p[2];
+    if (dx * dx + dy * dy + dz * dz < 1.0f) return;
+  }
+  if (n >= 8000) pts_.erase(pts_.begin(), pts_.begin() + 3 * 1000);
+  pts_.push_back(x);
+  pts_.push_back(y);
+  pts_.push_back(z);
+}
+
+bool Trail::farthest_from(float hx, float hy, size_t* idx, float* dist) const {
+  size_t n = pts_.size() / 3;
+  if (!n) return false;
+  float best = -1;
+  for (size_t i = 0; i < n; i++) {
+    float dx = at(i)[0] - hx, dy = at(i)[1] - hy, d = dx * dx + dy * dy;
+    if (d > best) {
+      best = d;
+      *idx = i;
+    }
+  }
+  *dist = std::sqrt(best);
+  return true;
+}
+
+void Trail::walk(double& pos, int& dir, float metres, float* x, float* y, float* z, float* fx, float* fy) const {
+  size_t n = pts_.size() / 3;
+  if (!n) return;
+  double last = double(n - 1);
+  pos = std::max(0.0, std::min(last, pos));
+  if (dir != 1 && dir != -1) dir = 1;
+  for (int guard = 0; metres > 0 && n > 1 && guard < 10000; guard++) {
+    if (dir > 0 && pos >= last) dir = -1;
+    else if (dir < 0 && pos <= 0) dir = 1;
+    size_t i = size_t(std::floor(pos));
+    double fr = pos - double(i);
+    if (dir < 0 && fr == 0) {
+      i--;
+      fr = 1;
+    }
+    if (i + 1 >= n) i = n - 2;
+    const float *a = at(i), *b = at(i + 1);
+    float len = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+    double left = dir > 0 ? (1 - fr) * len : fr * len;
+    if (len < 1e-3f || metres >= left) {
+      pos = dir > 0 ? double(i + 1) : double(i);
+      metres -= float(left);
+    } else {
+      pos += dir * metres / len;
+      metres = 0;
+    }
+  }
+  size_t i = std::min(size_t(std::floor(pos)), n - 1);
+  size_t j = std::min(i + 1, n - 1);
+  double fr = pos - double(i);
+  const float *a = at(i), *b = at(j);
+  *x = float(a[0] + (b[0] - a[0]) * fr);
+  *y = float(a[1] + (b[1] - a[1]) * fr);
+  *z = float(a[2] + (b[2] - a[2]) * fr);
+  if (j != i) {
+    float hx = (b[0] - a[0]) * dir, hy = (b[1] - a[1]) * dir, l = std::sqrt(hx * hx + hy * hy);
+    if (l > 1e-3f) {
+      *fx = hx / l;
+      *fy = hy / l;
+    }
+  }
+}
+
+}  // namespace acr::bots

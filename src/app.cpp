@@ -1,5 +1,8 @@
 #include "app.h"
+#include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -8,9 +11,18 @@
 #include "http/online_config.h"
 #include "nat/nat_check.h"
 #include "nat/relay.h"
+#include "nat/upnp.h"
+#include <chrono>
+#include <mutex>
+#include <thread>
 #include "net/socket.h"
 #include "prudp/server.h"
 #include "services/registry.h"
+#include "services/game_session.h"
+#include "bots/nav.h"
+#include "bots/peer.h"
+#include <deque>
+#include <sstream>
 
 namespace acr {
 
@@ -22,7 +34,76 @@ struct App::Impl {
   std::unique_ptr<OnlineConfigServer> http;
   std::unique_ptr<NatCheckServer> nat;
   Relay relay;
+  // Router port mappings (upnp = true). A router can take ~0.5 s per mapping, so mapping and
+  // renewing run on their own thread and never stall the server; removed at shutdown.
+  Upnp upnp;
+  bool upnp_found = false;
+  std::mutex upnp_mu;  // guards mapped
+  std::vector<std::pair<const char*, uint16_t>> mapped;
+  std::thread upnp_thread;
+  std::atomic<bool> upnp_busy{false};
+  std::chrono::steady_clock::time_point renew_at;
+  static constexpr uint32_t kLease = 4 * 3600;
+
+  // Bots that join a match as their own network station (`bot join` in the server window).
+  std::vector<std::unique_ptr<bots::Peer>> peers;
+  std::mutex cmd_mu;
+  std::deque<std::string> commands;
+  net::Endpoint bot_host_override;
+  bool bot_logs = true, bot_skins = true;
+  int bot_pose = 0;
+  struct Retry { bots::PeerConfig cfg; uint64_t at; int left; };
+  std::vector<Retry> retries;  // bots the host turned away while busy
+  size_t next_skin = 0;
+  void run_command(const std::string& line);
+  void bot_join(std::vector<std::string> args);
+  bool find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session);
+
+  void map_ports(bool log);
+  void map_async(bool log) {
+    if (upnp_busy.exchange(true)) return;
+    if (upnp_thread.joinable()) upnp_thread.join();
+    renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(kLease / 2);
+    upnp_thread = std::thread([this, log] {
+      map_ports(log);
+      upnp_busy = false;
+    });
+  }
+  ~Impl() {
+    if (upnp_thread.joinable()) upnp_thread.join();
+    std::lock_guard<std::mutex> lk(upnp_mu);
+    for (auto& m : mapped) upnp.remove(m.first, m.second);
+    if (!mapped.empty()) LOGI("[upnp] removed %zu port mappings from the router", mapped.size());
+  }
 };
+
+// Ports the server needs from outside, most important first (a router may cap the number).
+static std::vector<std::pair<const char*, uint16_t>> wanted_ports(const Config& c) {
+  std::vector<std::pair<const char*, uint16_t>> v;
+  if (c.http_port) v.push_back({"TCP", c.http_port});
+  for (uint16_t p : {c.auth_port, c.secure_port, c.nat_port1, c.nat_port2}) v.push_back({"UDP", p});
+  for (uint16_t p : parse_port_list(c.upnp_extra_udp)) v.push_back({"UDP", p});
+  for (uint16_t i = 0; i < c.relay_slots; i++) v.push_back({"UDP", (uint16_t)(c.relay_port_base + i)});
+  return v;
+}
+
+int App::clear_router_ports(const Config& cfg) {
+  Upnp u;
+  if (!u.discover()) return -1;
+  int n = 0;
+  for (auto& w : wanted_ports(cfg)) n += u.remove(w.first, w.second) ? 1 : 0;
+  LOGI("[upnp] router %s: removed %d of %zu port mappings", u.router().c_str(), n, wanted_ports(cfg).size());
+  return n;
+}
+
+void App::Impl::map_ports(bool log) {
+  std::vector<std::pair<const char*, uint16_t>> ok;
+  for (auto& w : wanted_ports(ctx.cfg))
+    if (upnp.add(w.first, w.second, kLease, "acr-dedicated")) ok.push_back(w);
+  if (log) LOGI("[upnp] router %s: %zu port mappings to this PC (%s)", upnp.router().c_str(), ok.size(), upnp.internal_ip().c_str());
+  std::lock_guard<std::mutex> lk(upnp_mu);
+  mapped = ok;
+}
 
 App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->ctx.cfg = cfg;
@@ -36,6 +117,12 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->nat = std::make_unique<NatCheckServer>(c);
   d_->auth->set_packet_logging(c.verbose);
   d_->secure->set_packet_logging(c.verbose);
+  {
+    // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
+    std::error_code ec;
+    std::string nav = c.bot_navmesh.empty() ? (std::filesystem::path(c.data_dir) / "nav").string() : c.bot_navmesh;
+    if (!c.bot_navmesh.empty() || std::filesystem::is_directory(nav, ec)) bots::nav_load(nav);
+  }
 }
 
 App::~App() = default;
@@ -66,6 +153,7 @@ bool App::start() {
   const Config& c = ctx.cfg;
   LOGI("acr-dedicated %s", ACR_VERSION);
   if (!ctx.store.open(c.data_dir, c.start_credits)) return false;
+  ctx.store.load_bots(c.bots_file.empty() ? c.data_dir + "/bots.txt" : c.bots_file);
   std::ifstream gs(c.gamesettings_path, std::ios::binary);
   if (gs) {
     ctx.gamesettings.assign(std::istreambuf_iterator<char>(gs), {});
@@ -82,7 +170,47 @@ bool App::start() {
     if (!d_->relay.start(c.bind_ip, c.relay_port_base, c.relay_slots)) return false;
     ctx.relay = &d_->relay;
   }
+  if (c.upnp) {
+    if (d_->upnp.discover()) {
+      d_->upnp_found = true;
+      std::string ext = d_->upnp.external_ip();
+      if (ctx.cfg.public_ip == "auto" && !ext.empty()) ctx.cfg.public_ip = ext;
+      if (!ext.empty() && net::is_lan_ipv4(net::parse_ipv4(ext)))
+        LOGW("[upnp] the router's own public address is %s, a private one: your provider shares one address between "
+             "customers (CGNAT), so players outside cannot reach this server. Use a VPN such as Hamachi instead.",
+             ext.c_str());
+    } else {
+      LOGW("[upnp] no router answered (UPnP off on the router?). Forward the ports below by hand.");
+    }
+  }
+  if (ctx.cfg.public_ip == "auto") {
+    uint32_t lan = net::local_ip_towards(0x08080808);  // sends nothing: only asks which interface is used
+    ctx.cfg.public_ip = lan ? net::ipv4_str(lan) : "127.0.0.1";
+    LOGW("public_ip = auto, but the router did not give its public address; using %s (this network only)",
+         ctx.cfg.public_ip.c_str());
+  }
   LOGI("public address handed to clients: %s", c.public_ip.c_str());
+  if (ctx.cfg.behind_same_router(net::local_ip_towards(0x08080808)) || ctx.cfg.upnp) {
+    LOGI("internet play: players outside your network use %s; players on it get this PC's own address", c.public_ip.c_str());
+    if (d_->upnp_found) {
+      LOGI("[upnp] asking the router %s to open the ports (in the background)", d_->upnp.router().c_str());
+      d_->map_async(true);
+    } else {
+      std::string list;
+      for (auto& w : wanted_ports(c)) {
+        if (w.second >= c.relay_port_base && w.second < c.relay_port_base + c.relay_slots && w.second != c.relay_port_base) continue;
+        if (!list.empty()) list += ", ";
+        list += std::string(w.first) + " " + std::to_string(w.second);
+        if (c.relay_slots > 1 && w.second == c.relay_port_base)
+          list += "-" + std::to_string(c.relay_port_base + c.relay_slots - 1);
+      }
+      LOGI("internet play: forward these ports on your router to this PC: %s", list.c_str());
+    }
+    if (c.allowed_users.empty())
+      LOGW("allowed_users is empty: anyone who finds this server can create an account. Set allowed_users = name1,name2");
+    else
+      LOGI("only these users may log in: %s", c.allowed_users.c_str());
+  }
   return true;
 }
 
@@ -90,16 +218,272 @@ void App::poll(int timeout_ms) {
   std::vector<intptr_t> fds = {d_->auth->fd(), d_->secure->fd(), d_->nat->fd1(), d_->nat->fd2()};
   if (d_->http->fd() >= 0) fds.push_back(d_->http->fd());
   for (auto f : d_->relay.fds()) fds.push_back(f);
-  net::wait_readable(fds, timeout_ms);
+  for (auto& p : d_->peers) fds.push_back(p->fd());
+  net::wait_readable(fds, d_->peers.empty() ? timeout_ms : (std::min)(timeout_ms, 10));
   d_->auth->poll();
   d_->secure->poll();
   d_->nat->poll();
   d_->relay.poll();
   if (d_->http->fd() >= 0) d_->http->poll();
+  if (d_->upnp_found && std::chrono::steady_clock::now() >= d_->renew_at) d_->map_async(false);
+  std::deque<std::string> cmds;
+  {
+    std::lock_guard<std::mutex> lk(d_->cmd_mu);
+    cmds.swap(d_->commands);
+  }
+  for (auto& c : cmds) d_->run_command(c);
+  if (!d_->peers.empty()) {
+    uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (auto& p : d_->peers) p->poll(now);
+  }
+  if (!d_->retries.empty()) {
+    uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (auto it = d_->retries.begin(); it != d_->retries.end();) {
+      if (now < it->at) { ++it; continue; }
+      auto peer = std::make_unique<bots::Peer>(it->cfg);
+      if (peer->start()) {
+        d_->peers.push_back(std::move(peer));
+        it->at = UINT64_MAX;  // keeps the tries count until this attempt ends
+        ++it;
+      } else {
+        it = d_->retries.erase(it);
+      }
+    }
+  }
+  if (!d_->peers.empty()) {
+    uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (auto it = d_->peers.begin(); it != d_->peers.end();) {
+      if ((*it)->finished()) {
+        if ((*it)->refused_busy()) {
+          int left = 12;
+          for (auto& r : d_->retries) if (r.cfg.pid == (*it)->config().pid) left = r.left;
+          d_->retries.erase(std::remove_if(d_->retries.begin(), d_->retries.end(),
+                                           [&](const Impl::Retry& r) { return r.cfg.pid == (*it)->config().pid; }),
+                            d_->retries.end());
+          if (left > 0) {
+            auto c = (*it)->config();
+            c.delay_ms = 0;
+            d_->retries.push_back({c, now + 5000, left - 1});
+            LOGI("[bot] %s: trying again in 5 s (%d tries left; bot leave stops it)", c.name.c_str(), left);
+          }
+        }
+        else {
+          uint32_t pid = (*it)->config().pid;
+          d_->retries.erase(std::remove_if(d_->retries.begin(), d_->retries.end(),
+                                           [&](const Impl::Retry& r) { return r.cfg.pid == pid; }),
+                            d_->retries.end());
+        }
+        LOGI("[bot] %s is out of the match", (*it)->config().name.c_str());
+        it = d_->peers.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
+
+void App::command(const std::string& line) {
+  std::lock_guard<std::mutex> lk(d_->cmd_mu);
+  d_->commands.push_back(line);
+}
+
+// The newest match (game session type 1) whose host is online, and the host game's peer address
+// from the URLs it registered (address=...;port=...).
+bool App::Impl::find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session) {
+  GameSession* best = nullptr;
+  for (auto& kv : ctx.sessions->all) {
+    GameSession& s = kv.second;
+    if (s.type != 1 || !s.host || !ctx.is_online(s.host)) continue;
+    if (!best || s.id > best->id) best = &s;
+  }
+  if (session) *session = best;
+  if (bot_host_override.ip) {  // set by hand: also works without a match on this server
+    host = bot_host_override;
+    return true;
+  }
+  if (!best) return false;
+  host_pid = best->host;
+  std::vector<std::string> urls;
+  if (auto it = ctx.sessions->urls.find(host_pid); it != ctx.sessions->urls.end()) urls = it->second;
+  if (auto o = ctx.online.find(host_pid); urls.empty() && o != ctx.online.end()) urls = o->second->station_urls;
+  for (auto& u : urls) {
+    auto field = [&](const char* k) -> std::string {
+      auto a = u.find(k);
+      if (a == std::string::npos) return "";
+      a += std::strlen(k);
+      return u.substr(a, u.find(';', a) - a);
+    };
+    std::string addr = field("address="), port = field("port=");
+    if (addr.empty() || port.empty() || u.find("type=3") != std::string::npos) continue;
+    host.ip = net::parse_ipv4(addr);
+    host.port = (uint16_t)std::atoi(port.c_str());
+    if (host.ip && host.port) return true;
+  }
+  // No direct URL: the host's own address and the game's default peer port.
+  host.ip = ctx.ip_of(host_pid);
+  host.port = 3074;
+  return host.ip != 0;
+}
+
+void App::Impl::bot_join(std::vector<std::string> args) {
+  net::Endpoint host;
+  uint32_t host_pid = 0;
+  GameSession* session = nullptr;
+  if (!find_match_host(host, host_pid, &session)) {
+    LOGW("[bot] no match is running: host a match first (private Wanted), then type bot join");
+    return;
+  }
+  if (session) bots::nav_set_match_map(session->attr(101));  // the match's map (101 = map id)
+
+  int count = 1;
+  std::vector<std::string> names;
+  for (auto& a : args) {
+    if (!a.empty() && std::isdigit((unsigned char)a[0])) count = (std::max)(1, (std::min)(7, std::atoi(a.c_str())));
+    else names.push_back(a);
+  }
+  if (!names.empty()) count = (int)names.size();
+  // Bot accounts not already in the match.
+  std::vector<Account*> free;
+  for (uint32_t pid : ctx.store.bot_pids()) {
+    bool busy = false;
+    for (auto& p : peers) busy |= p->config().pid == pid;
+    Account* a = ctx.store.by_pid(pid);
+    if (!busy && a) free.push_back(a);
+  }
+  static const uint8_t kSkins[] = {0x42, 0x3f, 0x3a, 0x3c, 0x36};  // Renegade, Count, Corsair, Deacon, ...
+  for (int i = 0; i < count; i++) {
+    Account* a = nullptr;
+    if (i < (int)names.size()) {
+      a = ctx.store.by_name(names[i]);
+      if (!a || !a->bot) {
+        LOGW("[bot] %s is not a bot account (see the bot roster, data/bots.txt)", names[i].c_str());
+        continue;
+      }
+      bool busy = false;
+      for (auto& p : peers) busy |= p->config().pid == a->pid;
+      if (busy) {
+        LOGW("[bot] %s is already in the match", a->name.c_str());
+        continue;
+      }
+    } else {
+      if (free.empty()) {
+        LOGW("[bot] no free bot accounts left");
+        break;
+      }
+      a = free.front();
+    }
+    free.erase(std::remove(free.begin(), free.end(), a), free.end());
+    if (peers.size() >= 7) {
+      LOGW("[bot] 7 bots are already in the match");
+      break;
+    }
+    bots::PeerConfig pc;
+    pc.pid = a->pid;
+    pc.name = a->name;
+    pc.host = host;
+    pc.local_ip = net::local_ip_towards(host.ip);
+    if (!pc.local_ip || (host.ip >> 24) == 127) pc.local_ip = host.ip;
+    pc.skin = bot_skins ? kSkins[next_skin++ % sizeof kSkins] : 0;
+    pc.delay_ms = (uint32_t)(i * 2500);
+    pc.pose = bot_pose;
+    pc.slot = int(peers.size());
+    if (bot_logs) pc.log_path = "bot-" + a->name + ".peerlog.txt";
+    auto peer = std::make_unique<bots::Peer>(pc);
+    if (!peer->start()) {
+      LOGE("[bot] could not open a socket for %s", a->name.c_str());
+      continue;
+    }
+    if (session) session->participants.insert(a->pid);
+    peers.push_back(std::move(peer));
+  }
+}
+
+void App::Impl::run_command(const std::string& line) {
+  std::istringstream in(line);
+  std::vector<std::string> w;
+  for (std::string t; in >> t;) w.push_back(t);
+  if (w.empty()) return;
+  for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
+  if (w[0] == "help" || w[0] == "?") {
+    LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
+         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle  bot nav [file|folder]");
+    return;
+  }
+  if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
+    if (peers.empty()) LOGI("[bot] no bots in a match. Host a match, then type: bot join");
+    for (auto& p : peers) LOGI("[bot] %s", p->status().c_str());
+    return;
+  }
+  if (w[0] != "bot") {
+    LOGW("unknown command '%s' (type help)", w[0].c_str());
+    return;
+  }
+  std::string sub = w[1];
+  std::vector<std::string> args(w.begin() + 2, w.end());
+  if (sub == "join" || sub == "add") {
+    bot_join(args);
+  } else if (sub == "leave" || sub == "remove") {
+    bool all = args.empty() || args[0] == "all";
+    retries.clear();
+    for (auto& p : peers) {
+      bool match = all;
+      for (auto& a : args) {
+        std::string x = a, y = p->config().name;
+        for (auto& c : x) c = (char)std::tolower((unsigned char)c);
+        for (auto& c : y) c = (char)std::tolower((unsigned char)c);
+        match |= x == y;
+      }
+      if (match) p->leave();
+    }
+  } else if (sub == "host") {
+    if (args.empty() || args[0] == "auto") {
+      bot_host_override = {};
+      LOGI("[bot] bots join the newest match's host (from its registered address)");
+    } else {
+      auto c = args[0].find(':');
+      bot_host_override.ip = net::parse_ipv4(args[0].substr(0, c));
+      bot_host_override.port = (uint16_t)(c == std::string::npos ? 3074 : std::atoi(args[0].c_str() + c + 1));
+      LOGI("[bot] bots join the host at %s", bot_host_override.str().c_str());
+    }
+  } else if (sub == "log" && !args.empty()) {
+    bot_logs = args[0] == "on";
+    LOGI("[bot] traffic logs (bot-<name>.peerlog.txt) %s", bot_logs ? "on" : "off");
+  } else if (sub == "pose" && !args.empty()) {
+    const std::string& p = args[0];
+    bot_pose = p == "mirror" ? 1 : p == "stand" ? 2 : p == "idle" ? 3 : 0;
+    static const char* what[] = {"walk where you walked, starting at the spot farthest from you",
+                                 "copy your movement (a body inside yours)",
+                                 "stand at the spot farthest from you that you walked",
+                                 "send no position"};
+    for (auto& p : peers) p->set_pose(bot_pose);
+    LOGI("[bot] after spawning, bots %s (also the %zu already in)", what[bot_pose], peers.size());
+  } else if (sub == "nav") {
+    if (args.empty()) {
+      LOGI("[bot] navmeshes: %s", bots::nav_list().c_str());
+      if (!bots::nav_map().loaded()) LOGI("[bot] without one, bots walk where you walked. Load: bot nav <file or folder>");
+    } else if (bots::nav_load(args[0]) > 0) {
+      LOGI("[bot] bots now pick their own spots and routes on the navmesh (pose walk); maps: %s", bots::nav_list().c_str());
+    }
+  } else if (sub == "skin" && !args.empty()) {
+    bot_skins = args[0] == "on";
+    LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
+  } else {
+    LOGW("unknown bot command '%s' (type help)", sub.c_str());
+  }
 }
 
 void App::run(const std::atomic<bool>& stop) {
   while (!stop) poll(20);
+  // Take the bots out of the match first, or the host keeps their stations (and refuses new
+  // joins as "busy") until they time out.
+  if (!d_->peers.empty()) {
+    LOGI("[bot] taking %zu bot(s) out of the match", d_->peers.size());
+    for (auto& p : d_->peers) p->leave();
+    for (int i = 0; i < 25; i++) poll(20);
+  }
 }
 
 }  // namespace acr

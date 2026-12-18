@@ -1,0 +1,195 @@
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+#include "bots/move.h"
+#include "net/socket.h"
+#include "prudp/packet.h"
+
+namespace acr::bots {
+
+// A bot that joins a running match as its own Net-Z station, exactly like a second PC does
+// (decoded from the two-PC peer capture, /re/peer-protocol.md). The host sees a normal remote
+// player: own station, own NetSessionMember / NetChatter / NetPlayer / NetSoundReplicator.
+//
+// Transport: PRUDP v0 on the DO stream (vport 0x11), empty access key, NO payload encryption,
+// payload = compression byte (0 raw / zlib) + data. DATA data = {u32 len, ObjDup message} + one
+// checksum byte (same sum as the packet checksum, key "") over the length and the message.
+
+// ---- helpers (exposed for unit tests) ----
+std::vector<uint8_t> do_frame(const std::vector<uint8_t>& msg);           // u32 len + msg + checksum
+std::vector<std::vector<uint8_t>> do_unframe(const std::vector<uint8_t>& data);
+std::vector<uint8_t> do_bundle(const std::vector<std::vector<uint8_t>>& msgs);  // type 15
+// Splits a datagram holding several PRUDP packets (each with HAS_SIZE) into packets.
+std::vector<prudp::Packet> split_datagram(const uint8_t* d, size_t len, bool* all_ok = nullptr);
+// Replaces the first bit-packed string (u16 LE length + chars, at any bit offset) equal to `from`
+// with `to`, shifting the rest of the bit stream. Returns false if `from` is not found.
+bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, const std::string& to);
+// The joiner's JOIN_REQUEST message (type 0), as the Deck sent it, for `pid`.
+std::vector<uint8_t> join_request(uint32_t pid);
+// Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
+std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
+std::vector<uint8_t> unhex(const char* h);
+struct ContractList {
+  bool ok = false;
+  std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
+  bool guessed = false;  // not the known layout; contracts picked out by pattern
+};
+ContractList read_contracts(const std::vector<uint8_t>& ds2);
+std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
+std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
+// S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z);
+
+struct PeerConfig {
+  uint32_t pid = 0;
+  std::string name;
+  net::Endpoint host;       // the host game's peer socket (port 3074)
+  uint32_t local_ip = 0;    // address the host can reach us on (our URLs)
+  uint8_t skin = 0;         // character id for the skin pick (0 = no pick)
+  std::string log_path;     // peerlog-format traffic log (tools/peerlog_decode.py), empty = none
+  // after spawning: 0 walk the host's trail, 20+ m away (default), 1 copy the host player's movement
+  // (a body inside yours), 2 stand at the trail point farthest from the host, 3 old idle frame (no position)
+  int pose = 0;
+  bool give_back_npcs = true;  // migrate objects the host hands us straight back
+  uint32_t delay_ms = 0;
+  int slot = 0;                // bot number in the match (spreads the bodies out)       // wait before joining (several bots join one after another)
+};
+
+class Peer {
+ public:
+  explicit Peer(PeerConfig c);
+  ~Peer();
+  bool start();                    // binds a UDP socket and sends the NAT probe
+  intptr_t fd() const { return sock_.fd(); }
+  void poll(uint64_t now_ms);      // receive + timers
+  void leave();                    // DELETE our objects, DISCONNECT
+  bool finished() const { return state_ == State::Gone; }
+  void set_pose(int p) { cfg_.pose = p; }
+  std::string status() const;
+  // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
+  bool refused_busy() const { return refused_code_ == 0x80650002; }
+  const PeerConfig& config() const { return cfg_; }
+
+ private:
+  enum class State { Probe, Syn, Connect, Participants, Joining, Joined, Live, Leaving, Gone };
+  struct Pending {
+    std::vector<uint8_t> wire;
+    uint64_t last = 0;
+    int tries = 0;
+  };
+
+  // transport
+  void send_packet(prudp::Packet& p);
+  void send_raw(const std::vector<uint8_t>& wire);
+  void send_reliable_data(const std::vector<uint8_t>& data);
+  void send_unreliable_data(const std::vector<uint8_t>& data);
+  void send_msg(const std::vector<uint8_t>& msg, bool reliable = true);
+  void send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliable = true);
+  void on_datagram(const uint8_t* d, size_t n);
+  void on_packet(const prudp::Packet& p);
+  void on_reliable_payload(const std::vector<uint8_t>& payload, uint8_t frag);
+  void ack(const prudp::Packet& p, const std::vector<uint8_t>& payload = {});
+  void log_line(char dir, const uint8_t* d, size_t n);
+
+  // Net-Z
+  void on_data(const std::vector<uint8_t>& data);
+  void on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uint8_t>>& out);
+  std::vector<uint8_t> station_ds1(uint8_t version) const;
+  std::vector<uint8_t> rmc_call(uint32_t flags, uint32_t target, uint16_t method, const std::vector<uint8_t>& args);
+  std::vector<uint8_t> update(uint32_t obj, uint8_t ds, const std::vector<uint8_t>& data) const;
+  std::vector<uint8_t> create(uint32_t obj, const std::vector<uint8_t>& data) const;
+  uint32_t id_for(uint32_t cls);
+  void create_objects_a();
+  void create_objects_b();
+  void create_objects_c();
+  void timers(uint64_t now);
+  std::string url1() const;
+  std::string url2() const;
+
+  PeerConfig cfg_;
+  net::UdpSocket sock_;
+  FILE* log_ = nullptr;
+  uint64_t now_ = 0, t0_ = 0, state_at_ = 0;
+  State state_ = State::Probe;
+
+  uint32_t my_sig_ = 0, host_sig_ = 0;
+  uint8_t my_session_ = 0;
+  uint16_t rel_out_ = 1, unrel_out_ = 0, ping_out_ = 1;
+  uint16_t rel_in_ = 1;  // next reliable seq expected from the host
+  std::map<uint16_t, prudp::Packet> rel_buf_;
+  std::map<uint16_t, Pending> pending_;
+  std::vector<uint8_t> frag_acc_;
+  uint32_t nonce_ = 0;
+  int probe_tries_ = 0, syn_tries_ = 0;
+  uint64_t last_probe_ = 0, last_ping_ = 0, last_rx_ = 0;
+
+  uint32_t my_station_ = 0, host_station_ = 0;
+  uint16_t call_id_ = 1;
+  uint32_t session_clock_ = 0, game_info_ = 0;
+  std::map<uint16_t, uint32_t> idgen_calls_;   // call id -> generator handle
+  std::map<uint32_t, uint32_t> id_start_;      // class id -> first id granted
+  int idgen_asked_ = 0, idgen_answered_ = 0;
+  std::set<uint16_t> my_migrations_;           // call ids of migrations we started
+  std::map<uint32_t, uint64_t> given_back_;    // obj -> when we last gave it back
+  uint32_t nsm_ = 0, chatter_ = 0, player_ = 0, sound_ = 0;
+  int phase_ = 0;              // object creation steps done
+  uint64_t phase_at_ = 0;
+  int clock_sent_ = 0;
+  uint64_t last_clock_ = 0, last_ds1_ = 0;
+  bool skin_sent_ = false;
+  uint32_t refused_code_ = 0;
+  // spawn
+  uint32_t spawn_mgr_ = 0, host_player_ = 0;
+  bool spawn_asked_ = false, spawn_told_ = false, spawned_ = false;
+  uint64_t spawn_at_ = 0;
+  std::vector<uint8_t> host_ds1_;
+  // body: walks where the host's player walked
+  Trail trail_;
+  NetPosRead host_pos_;
+  uint64_t host_pos_at_ = 0, last_move_ = 0, spawned_at_ = 0;
+  bool placed_ = false, relevant_ = false, move_mode_sent_ = false;
+  int ready_sent_ = 0;
+  double trail_pos_ = 0;
+  int trail_dir_ = 1;
+  uint64_t turned_at_ = 0;  // last turn to keep away from another bot
+  BodyFrame body_;
+  // Distance from (x, y) to the nearest other bot body in this server (large when none).
+  float nearest_bot(float x, float y) const;
+  std::vector<uint8_t> body_frame(uint64_t now);
+  void ask_spawn(uint32_t reason);
+  void tell_respawned(const std::vector<uint8_t>& answer);
+  bool dead_ = false, respawn_asked_ = false;
+  uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
+  uint64_t stunned_at_ = 0, qualities_at_ = 0;
+  bool stun_bits_sent_ = false, escape_sent_ = false;
+  uint32_t stunner_ = 0;
+  float hit_time_ = 0;
+  int stun_step_ = 0;
+  int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
+  uint32_t spawn_requests_ = 0;
+  uint32_t host_target_ = 0, my_target_ = 0, contract_target_ = 0;
+  bool contracts_ok_ = false;
+  std::vector<std::pair<uint32_t, uint32_t>> contracts_;
+  bool place_body(uint64_t now);
+  // Navmesh brain (when the server has a navmesh): its own spot, its own goals, its own pace.
+  bool nav_place(uint64_t now);
+  void nav_step(uint64_t now, float dt);
+  bool nav_new_goal(uint64_t now);
+  std::vector<float> route_;  // waypoints xyz
+  size_t route_i_ = 0;        // next waypoint
+  uint64_t goal_at_ = 0, nav_checked_at_ = 0;
+  uint32_t seed_ = 1;
+  int routes_ok_ = 0, routes_failed_ = 0;
+  bool on_nav_ = false;  // a loaded navmesh has ground under the host
+  uint64_t target_check_at_ = 0;
+  void tell_spawned(const std::vector<uint8_t>& answer);
+  // counters for status
+  uint64_t rx_msgs_ = 0, tx_msgs_ = 0, migrations_in_ = 0, rmc_in_ = 0, resends_ = 0;
+};
+
+}  // namespace acr::bots

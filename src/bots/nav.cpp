@@ -1,0 +1,264 @@
+#include "bots/nav.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <tuple>
+
+#include "core/log.h"
+
+namespace acr::bots {
+
+static std::vector<std::unique_ptr<NavMap>>& maps() {
+  static std::vector<std::unique_ptr<NavMap>> v;
+  return v;
+}
+static size_t g_current = 0;
+static uint32_t g_match_map = 0;
+static std::string g_folder;  // where maps.txt lives (the folder loaded last)
+
+static std::string file_name(const std::string& p) { return std::filesystem::path(p).filename().string(); }
+
+// "<id> <file name>" lines of maps.txt -> ids on the loaded maps; file names starting with digits too.
+static void nav_read_ids() {
+  for (auto& m : maps()) {
+    std::string n = file_name(m->path());
+    if (!n.empty() && std::isdigit((unsigned char)n[0])) m->map_id = (uint32_t)std::strtoul(n.c_str(), nullptr, 10);
+  }
+  if (g_folder.empty()) return;
+  std::ifstream f((std::filesystem::path(g_folder) / "maps.txt").string());
+  for (std::string ln; std::getline(f, ln);) {
+    std::istringstream s(ln);
+    uint32_t id = 0;
+    std::string name;
+    if (!(s >> id >> name)) continue;
+    for (auto& m : maps())
+      if (file_name(m->path()) == name) m->map_id = id;
+  }
+}
+
+void nav_set_match_map(uint32_t id) {
+  g_match_map = id;
+  if (!id) return;
+  auto& v = maps();
+  for (size_t i = 0; i < v.size(); i++) {
+    if (v[i]->map_id == id) {
+      if (i != g_current) LOGI("[nav] map %u: using %s", id, v[i]->path().c_str());
+      g_current = i;
+      return;
+    }
+  }
+}
+
+NavMap& nav_map() {
+  static NavMap none;
+  auto& v = maps();
+  return g_current < v.size() ? *v[g_current] : none;
+}
+
+int nav_load(const std::string& p) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  std::vector<std::string> files;
+  if (fs::is_directory(p, ec)) {
+    for (auto& e : fs::directory_iterator(p, ec))
+      if (e.is_regular_file() && e.path().extension() == ".txt" && e.path().filename() != "maps.txt")
+        files.push_back(e.path().string());
+    std::sort(files.begin(), files.end());
+  } else {
+    files.push_back(p);
+  }
+  int n = 0;
+  for (auto& f : files) {
+    auto& v = maps();
+    v.erase(std::remove_if(v.begin(), v.end(), [&](auto& m) { return m->path() == f; }), v.end());
+    auto m = std::make_unique<NavMap>();
+    if (!m->load(f)) continue;
+    v.push_back(std::move(m));
+    g_current = v.size() - 1;  // the newest load is current until a host position picks one
+    n++;
+  }
+  if (files.empty()) LOGW("[nav] no navmesh dumps (*.txt) in %s", p.c_str());
+  g_folder = fs::is_directory(p, ec) ? p : fs::path(p).parent_path().string();
+  nav_read_ids();
+  return n;
+}
+
+bool NavMap::has_ground(float x, float y, float z) const {
+  return g_ && nav_locate(g_.get(), x, y, z, 2.0f, false) >= 0;
+}
+
+// Remember which map id a dump belongs to (maps.txt in its folder).
+static void nav_learn(NavMap& m) {
+  if (!g_match_map || m.map_id) return;
+  for (auto& o : maps())
+    if (o->map_id == g_match_map) return;  // another dump already has this id
+  m.map_id = g_match_map;
+  std::string dir = std::filesystem::path(m.path()).parent_path().string();
+  std::ofstream f((std::filesystem::path(dir.empty() ? "." : dir) / "maps.txt").string(), std::ios::app);
+  if (f) f << g_match_map << " " << file_name(m.path()) << "\n";
+  LOGI("[nav] map %u is %s (saved in maps.txt)", g_match_map, m.path().c_str());
+}
+
+bool nav_select(float x, float y, float z) {
+  auto& v = maps();
+  if (g_current < v.size() && v[g_current]->has_ground(x, y, z)) {
+    nav_learn(*v[g_current]);
+    return true;
+  }
+  for (size_t i = 0; i < v.size(); i++) {
+    // A dump made for another map id is not this match's, whatever its coordinates.
+    if (i == g_current || (g_match_map && v[i]->map_id && v[i]->map_id != g_match_map)) continue;
+    if (v[i]->has_ground(x, y, z)) {
+      g_current = i;
+      LOGI("[nav] this match is on %s", v[i]->path().c_str());
+      nav_learn(*v[i]);
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string nav_list() {
+  std::string s;
+  auto& v = maps();
+  for (size_t i = 0; i < v.size(); i++) {
+    if (!s.empty()) s += ", ";
+    s += v[i]->path() + " (" + std::to_string(v[i]->graph()->tris) + " triangles)" + (i == g_current ? " [current]" : "");
+  }
+  return s.empty() ? "none" : s;
+}
+
+bool NavMap::load(const std::string& path) {
+  std::ifstream f(path);
+  if (!f) {
+    LOGW("[nav] can't open %s", path.c_str());
+    return false;
+  }
+  NavInput in;
+  std::map<std::tuple<int, int, int>, int> idx;  // (manager id, mesh, triangle) -> triangle index
+  int mid = -1, mesh = -1, ntri = 0, base = 0;
+  std::vector<float> V;
+  std::vector<int> I;
+  std::vector<std::pair<int, std::string>> links;
+  auto flush = [&]() {
+    for (int t = 0; t < ntri; t++) {
+      for (int k = 0; k < 3; k++) {
+        size_t vi = t * 3 + k < (int)I.size() ? size_t(I[t * 3 + k]) : 0;
+        for (int q = 0; q < 3; q++) in.tv.push_back(vi * 3 + q < V.size() ? V[vi * 3 + q] : 0.0f);
+      }
+      idx[{mid, mesh, t}] = base + t;
+    }
+    base += ntri;
+    V.clear();
+    I.clear();
+    ntri = 0;
+  };
+  std::string ln;
+  bool header = false;
+  while (std::getline(f, ln)) {
+    std::istringstream s(ln);
+    std::string w;
+    s >> w;
+    if (w == "#") header |= ln.find("navmesh dump") != std::string::npos;
+    else if (w == "mgr") {
+      if (mesh >= 0) flush();
+      mesh = -1;
+      std::string a, id;
+      s >> a >> id >> mid;
+    } else if (w == "mesh") {
+      if (mesh >= 0) flush();
+      s >> mesh;
+    } else if (w == "v") {
+      float x, y, z;
+      s >> x >> y >> z;
+      V.push_back(x), V.push_back(y), V.push_back(z);
+    } else if (w == "t") {
+      ntri++;
+    } else if (w == "i") {
+      for (int x; s >> x;) I.push_back(x);
+    } else if (w == "link") {
+      std::string n, raw, tag, e8;
+      s >> n >> raw >> tag;
+      if (tag == "e8" && (s >> e8)) links.push_back({mid, e8});
+    }
+  }
+  if (mesh >= 0) flush();
+  if (!header || in.tv.empty()) {
+    LOGW("[nav] %s is not a navmesh dump (from the client console: nav dump <file>)", path.c_str());
+    return false;
+  }
+  for (auto& l : links) {
+    std::vector<int> v;
+    auto& h = l.second;
+    auto rd = [&](size_t o) {
+      return (int)std::strtol(h.substr(o + 2, 2).c_str(), nullptr, 16) * 256 +
+             (int)std::strtol(h.substr(o, 2).c_str(), nullptr, 16);
+    };
+    for (size_t k = 0; k + 12 <= h.size(); k += 12) {
+      auto it = idx.find({rd(k + 8), rd(k + 4), rd(k)});
+      v.push_back(it == idx.end() ? -1 : it->second);
+    }
+    in.links.push_back(v);
+  }
+  g_.reset(nav_build_graph(in));
+  path_ = path;
+  // Walk-only parts: like g->comp but without freerun jumps, which a bot can't play out yet.
+  std::vector<int> ofs(g_->tris + 1, 0), nb;
+  for (int t = 0; t < g_->tris; t++) {
+    for (int j = g_->ofs[t]; j < g_->ofs[t + 1]; j++)
+      if (g_->kind[j] != 2) nb.push_back(g_->nb[j]);
+    ofs[t + 1] = (int)nb.size();
+  }
+  int n = nav_components(g_->tris, ofs, nb, wcomp_);
+  std::vector<int> size(n, 0);
+  for (int c : wcomp_) size[c]++;
+  main_walk_ = int(std::max_element(size.begin(), size.end()) - size.begin());
+  LOGI("[nav] loaded %s: %d triangles, %d walkable parts (largest %d triangles), %d freerun links", path.c_str(),
+       g_->tris, n, n ? size[main_walk_] : 0, g_->jumps);
+  return true;
+}
+
+int NavMap::locate(float x, float y, float z, float radius) const {
+  if (!g_) return -1;
+  int t = nav_locate(g_.get(), x, y, z, 2.5f, true);
+  if (t >= 0) return t;
+  float best = radius * radius;
+  for (int i = 0; i < g_->tris; i++) {
+    const float* c = &g_->c[i * 3];
+    float dx = c[0] - x, dy = c[1] - y, dz = (c[2] - z) * 2;
+    float d = dx * dx + dy * dy + dz * dz;
+    if (d < best) best = d, t = i;
+  }
+  return t;
+}
+
+bool NavMap::walk_route(const float* a, const float* b, std::vector<float>& out) {
+  if (!g_) return false;
+  int ta = locate(a[0], a[1], a[2], 4), tb = locate(b[0], b[1], b[2], 4);
+  if (ta < 0 || tb < 0 || wcomp_[ta] != wcomp_[tb]) return false;
+  std::vector<uint8_t> jump;
+  int expanded = 0;
+  if (!nav_route(g_.get(), w_, a, &g_->c[tb * 3], out, &expanded, &jump)) return false;
+  for (auto j : jump)
+    if (j) return false;
+  return out.size() >= 3;
+}
+
+bool NavMap::random_point(uint32_t& seed, float* out) const {
+  if (!g_ || main_walk_ < 0) return false;
+  for (int tries = 0; tries < 2000; tries++) {
+    seed = seed * 1664525u + 1013904223u;
+    int t = int((seed >> 8) % uint32_t(g_->tris));
+    if (wcomp_[t] != main_walk_) continue;
+    out[0] = g_->c[t * 3], out[1] = g_->c[t * 3 + 1], out[2] = g_->c[t * 3 + 2];
+    return true;
+  }
+  return false;
+}
+
+}  // namespace acr::bots

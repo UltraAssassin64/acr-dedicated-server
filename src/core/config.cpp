@@ -1,5 +1,9 @@
 #include "core/config.h"
 #include "core/log.h"
+#include "net/socket.h"
+#include <algorithm>
+#include <cctype>
+#include <sstream>
 #include <fstream>
 #include <type_traits>
 
@@ -33,6 +37,9 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("relay_slots", c.relay_slots);
   get("access_key", c.access_key);
   get("data_dir", c.data_dir);
+  get("bots_file", c.bots_file);
+  get("bots_fill_to", c.bots_fill_to);
+  get("bot_navmesh", c.bot_navmesh);
   get("gamesettings_path", c.gamesettings_path);
   get("gamesettings_name", c.gamesettings_name);
   get("start_credits", c.start_credits);
@@ -47,7 +54,38 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("client_manifest_extra", c.client_manifest_extra);
   get("log_file", c.log_file);
   get("verbose", c.verbose);
+  get("lan_ip", c.lan_ip);
+  get("upnp", c.upnp);
+  get("upnp_extra_udp", c.upnp_extra_udp);
+  get("allowed_users", c.allowed_users);
   return c;
+}
+
+bool Config::behind_same_router(uint32_t client_ip) const {
+  uint32_t pub = net::parse_ipv4(public_ip);
+  return client_ip && net::is_lan_ipv4(client_ip) && pub && !net::is_lan_ipv4(pub);
+}
+
+std::string Config::address_for(uint32_t client_ip) const {
+  if (!behind_same_router(client_ip)) return public_ip;
+  if ((client_ip >> 24) == 127) return "127.0.0.1";
+  if (!lan_ip.empty()) return lan_ip;
+  uint32_t l = net::local_ip_towards(client_ip);
+  return l ? net::ipv4_str(l) : public_ip;
+}
+
+static std::string lower(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+  return s;
+}
+
+bool Config::user_allowed(const std::string& name) const {
+  if (allowed_users.empty()) return true;
+  std::stringstream ss(allowed_users);
+  std::string item;
+  while (std::getline(ss, item, ','))
+    if (lower(trim(item)) == lower(name)) return true;
+  return false;
 }
 
 bool Config::load(const std::string& path) {

@@ -53,6 +53,28 @@ Open these ports (UDP unless noted):
 Accounts are created on first login: whatever user name and password a player enters becomes their
 account. Data lives in `data_dir` as plain text files.
 
+### Playing over the internet
+
+A server at home can serve players at home and outside at once:
+
+```ini
+# auto, or your public address
+public_ip = auto
+# open the ports on the router while the server runs
+upnp = true
+# only these names can log in
+allowed_users = me,friend
+```
+
+With `upnp = true` the server asks the router to forward its ports (and UDP 7959, the game's own
+port, for the PC it runs on) and removes the forwards when it stops (Ctrl+C or closing its
+window); the log lists the mappings. If the server crashed or was killed, run
+`acr-dedicated --upnp-clear` (same config) to remove the leftover forwards.
+Without UPnP, the log prints the ports to forward by hand. Players outside set the client's Host to
+the public address; players at home can keep the server PC's local address. If the router's own
+public address is private (CGNAT), outside players cannot reach the server: use a VPN such as
+Hamachi or Tailscale and give its address as `public_ip`.
+
 ### Game settings file
 
 At login the client downloads a rules file (`gamesettings_c16233.cxb`, about 135 KB) containing
@@ -75,6 +97,24 @@ python3 tools/gamesettings.py add-npc-targets data/gamesettings_custom.cxb data/
 
 Point `gamesettings_path` at the new file and give it a new `gamesettings_name`
 (for example `gamesettings_c16233_custom.cxb`) so clients don't reuse a cached copy.
+
+### Bot players (experimental)
+
+Bots join a match as their own network player, the same way a second PC does: each one is a
+separate Net-Z station run by the server, with its own name (from the bot roster, `data/bots.txt`).
+Host a match (for example private Wanted), then type in the server window:
+
+```
+bot join            one bot (bot join 3 for three, or bot join FNSlut BenDover)
+bots                what each bot is doing
+bot leave [name]    remove one bot, or all of them
+help                every command
+```
+
+Each bot writes its traffic to `bot-<name>.peerlog.txt`, readable with `tools/peerlog_decode.py --do`
+(`bot log off` turns that off). After spawning, a bot walks back and forth along the path your own player walked, keeping 20 m or more away (`bot pose walk`, the default; `bot pose stand` stands at the farthest spot instead). Without a map it only goes where you have been.
+
+Give the bots a map with a navmesh dump of that level: in a match, type `nav dump <file>` in the client console, then put the file in `<data_dir>/nav/` (for example `data/nav/KnightsHospital.txt`), one file per map. The server loads every dump in that folder at start (or the file or folder named by `bot_navmesh` in the ini, or `bot nav <file or folder>` in the server window) and uses the one whose ground is under the host's player, so the right map is picked by itself. On a map with no dump, bots fall back to walking where you walked. With a navmesh, each bot picks its own spot away from you and the other bots, then walks its own routes to its own goals at its own pace (walking only for now; climbing and jumps come later). Fighting comes next.
 
 ## Connecting the PC version
 

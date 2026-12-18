@@ -1,0 +1,53 @@
+// Navmesh for network bots: the game's own navmesh triangles, read from a dump the client
+// console writes (`nav dump <file>` in a match), turned into a route graph (navgraph.h).
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "bots/navgraph.h"
+
+namespace acr::bots {
+
+class NavMap {
+ public:
+  // Reads a `nav dump` file. False (and a log line) when it can't.
+  bool load(const std::string& path);
+  bool loaded() const { return g_ != nullptr; }
+  bool has_ground(float x, float y, float z) const;
+  const NavGraph* graph() const { return g_.get(); }
+  const std::string& path() const { return path_; }
+  uint32_t map_id = 0;
+  // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
+  // b is not on a's walkable part.
+  bool walk_route(const float* a, const float* b, std::vector<float>& out);
+  // Snap a point to the mesh: the triangle centre nearest (x, y, z) within `radius`, any part
+  // that allows walking. -1 if none.
+  int locate(float x, float y, float z, float radius) const;
+  // A random walkable triangle centre (of the main part); false if the map is empty.
+  bool random_point(uint32_t& seed, float* out) const;
+  int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
+
+ private:
+  std::unique_ptr<NavGraph> g_;
+  NavAStar w_;
+  std::vector<int> wcomp_;  // walk-only connected part per triangle (walk + seam links)
+  int main_walk_ = -1;
+  std::string path_;
+};
+
+// The map the bots use now. With several maps loaded (a folder of dumps) it is the one whose
+// navmesh lies under the host's player (nav_select).
+NavMap& nav_map();
+// Loads one dump file, or every *.txt dump in a folder. Returns how many maps loaded.
+int nav_load(const std::string& file_or_folder);
+// Makes the map with ground under (x, y, z) current; true if one has (or the current one does).
+bool nav_select(float x, float y, float z);
+// The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). Picks the dump
+// with that id at once: its file name starts with the id, or <folder>/maps.txt has "<id> <file>".
+// A dump picked by position while the id is unknown gets the id written to maps.txt.
+void nav_set_match_map(uint32_t map_id);
+// "name (n triangles)" per loaded map, current first.
+std::string nav_list();
+
+}  // namespace acr::bots

@@ -1,0 +1,1477 @@
+#include "bots/peer.h"
+#include <zlib.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <random>
+#include "core/log.h"
+#include "bots/nav.h"
+
+namespace acr::bots {
+
+// ---------------------------------------------------------------------------------------------
+// Templates from the two-PC capture (the Deck joining a private Wanted match hosted by the main
+// PC). They were byte-identical across two separate joins with different characters, apart from
+// the joiner's name / pid string (spliced in below) and the station index in the chatter.
+// ---------------------------------------------------------------------------------------------
+static const char kTplName[] = "FNTwink";
+static const char kTplPidHex[] = "2523";
+
+static const char kNsmCreate[] =
+    "010001c1000c8d4c8cc00040000001c01193951dda5b9ac009b06464a0001c8f8124155e142be000001fee526e394000001fe000000000"
+    "0000000ce00000004000000000000000000000000000000000000000400000000000000000000007e00000000000000000000000000000"
+    "00";
+static const char kChatterCreate[] = "010001c8c9400000000000004070010000";
+static const char kChatterDs2[] = "c8c9400000000000004070014000";
+static const char kNsmDs2A[] =
+    "a60c8c94000391f02482abc2857c000003fdca4dc728000003fc00000000000000019c0000000800000000000000000000000000000000"
+    "000000080000000000000000000000fc000000000000000000000000000000";
+static const char kNsmDs2Name[] = "c1000c8d4c8cc00040000001c01193951dda5b9ac008";
+static const char kPlayerCreate[] =
+    "01c000000000400000000018000043f8000000000006000000000000fe0000000000018000000000000000000000000000008000000000"
+    "000000006000000000201800000006000000000001d80000000008000180600000000c0180e008c9ca8eed2dcd6000800646a646601fff"
+    "fffbfe0000000000000001bfff800036c00030000000000000000c0000000300000000c0000000003a10100c005ff02c00000003000000"
+    "0080000000400000002000000010000000080000000700c000000000000000000000000000000000000036fff000000000000000000000"
+    "000000000000";
+static const char kSoundCreate[] = "01000100";
+static const char kPlayerDs1[] = "c000000000400000000000";
+static const char kPlayerDs2First[] = "88000000000000000089ff029ffc";
+static const char kPlayerDs2Second[] = "8468404030017fc080";
+static const char kPlayerDs2Third[] = "9408";
+static const char kPlayerDs2Fourth[] =
+    "840f83c0000000000000000000000000000000000000000000000000000000000000224743c01948c3c000000000000000002abc2857c0"
+    "00003fdca4dc728000003fc0";
+static const char kStationTail[] = "01000001000001000000000000000000000000000000000000";
+// Skin pick (RMC 102 on NetGameInfo) after the player handle and the character byte.
+static const char kSkinTail[] =
+    "3d000f00000000000000000000000000000000000000000000000000000000891d0f0065230f000000000000000000aaf0a15f000000ff72"
+    "9371ca000000ff00";
+static const uint8_t kOutcomeOk[] = {0x01, 0x00, 0x06, 0x00};
+
+enum : uint8_t {
+  kJoinRequest = 0, kJoinResponse = 1, kUpdate = 2, kDelete = 4, kAction = 5, kCallOutcome = 8, kRmcCall = 10,
+  kRmcResponse = 11, kFetch = 13, kBundle = 15, kMigration = 17, kCreateDuplica = 18, kCreatePromote = 19,
+  kGetParticipants = 20, kParticipants = 21, kEos = 0xff,
+};
+enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28,
+                  kClsChatter = 35 };
+static constexpr uint8_t kVport = 0x11;      // DO stream, port 1
+static constexpr uint8_t kNatVport = 0x51;   // NAT probe stream
+
+std::vector<uint8_t> unhex(const char* h) {
+  std::vector<uint8_t> v;
+  auto nib = [](char c) { return (uint8_t)(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10); };
+  for (; h[0] && h[1]; h += 2) v.push_back((uint8_t)(nib(h[0]) << 4 | nib(h[1])));
+  return v;
+}
+
+static uint16_t rd16(const std::vector<uint8_t>& b, size_t o) {
+  return o + 2 <= b.size() ? (uint16_t)(b[o] | b[o + 1] << 8) : 0;
+}
+static uint32_t rd32(const std::vector<uint8_t>& b, size_t o) {
+  return o + 4 <= b.size() ? (uint32_t)b[o] | (uint32_t)b[o + 1] << 8 | (uint32_t)b[o + 2] << 16 | (uint32_t)b[o + 3] << 24
+                           : 0;
+}
+static void put16(std::vector<uint8_t>& b, uint16_t v) {
+  b.push_back((uint8_t)v);
+  b.push_back((uint8_t)(v >> 8));
+}
+static void put32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+static void put64(std::vector<uint8_t>& b, uint64_t v) {
+  for (int i = 0; i < 8; i++) b.push_back((uint8_t)(v >> (8 * i)));
+}
+static void put_qstring(std::vector<uint8_t>& b, const std::string& s) {
+  put16(b, (uint16_t)(s.size() + 1));
+  b.insert(b.end(), s.begin(), s.end());
+  b.push_back(0);
+}
+
+std::vector<uint8_t> do_frame(const std::vector<uint8_t>& msg) {
+  std::vector<uint8_t> f;
+  put32(f, (uint32_t)msg.size());
+  f.insert(f.end(), msg.begin(), msg.end());
+  f.push_back(prudp::checksum("", f.data(), f.size()));
+  return f;
+}
+
+std::vector<std::vector<uint8_t>> do_unframe(const std::vector<uint8_t>& d) {
+  std::vector<std::vector<uint8_t>> out;
+  size_t o = 0;
+  while (o + 4 <= d.size()) {
+    uint32_t n = rd32(d, o);
+    if (n == 0 || o + 4 + n > d.size()) break;
+    out.emplace_back(d.begin() + o + 4, d.begin() + o + 4 + n);
+    o += 4 + n + 1;  // + checksum byte
+  }
+  return out;
+}
+
+std::vector<uint8_t> do_bundle(const std::vector<std::vector<uint8_t>>& msgs) {
+  std::vector<uint8_t> b{kBundle};
+  for (auto& m : msgs) {
+    put32(b, (uint32_t)m.size());
+    b.insert(b.end(), m.begin(), m.end());
+  }
+  put32(b, 0);
+  return b;
+}
+
+std::vector<prudp::Packet> split_datagram(const uint8_t* d, size_t len, bool* all_ok) {
+  std::vector<prudp::Packet> out;
+  if (all_ok) *all_ok = true;
+  size_t o = 0;
+  while (o + 11 <= len) {
+    const uint8_t* p = d + o;
+    uint8_t type = p[2] & 7, flags = p[2] >> 3;
+    size_t q = 10 + ((type == prudp::SYN || type == prudp::CONNECT) ? 4 : 0) + (type == prudp::DATA ? 1 : 0);
+    size_t total = len - o;
+    if (flags & prudp::F_HAS_SIZE) {
+      if (o + q + 2 > len) break;
+      total = q + 2 + (size_t)(p[q] | p[q + 1] << 8) + 1;
+      if (o + total > len) break;
+    }
+    bool ok = false;
+    auto pk = prudp::Packet::decode(p, total, "", &ok);
+    if (!pk) break;
+    if (!ok && all_ok) *all_ok = false;
+    out.push_back(std::move(*pk));
+    o += total;
+  }
+  return out;
+}
+
+// ---- bit-packed strings ----
+static std::vector<bool> to_bits(const std::vector<uint8_t>& b) {
+  std::vector<bool> v;
+  v.reserve(b.size() * 8);
+  for (uint8_t x : b)
+    for (int i = 7; i >= 0; i--) v.push_back((x >> i) & 1);
+  return v;
+}
+static std::vector<uint8_t> from_bits(const std::vector<bool>& v) {
+  std::vector<uint8_t> b((v.size() + 7) / 8, 0);
+  for (size_t i = 0; i < v.size(); i++)
+    if (v[i]) b[i / 8] |= (uint8_t)(0x80 >> (i % 8));
+  return b;
+}
+static std::vector<bool> string_bits(const std::string& s) {
+  std::vector<uint8_t> b;
+  put16(b, (uint16_t)s.size());
+  b.insert(b.end(), s.begin(), s.end());
+  return to_bits(b);
+}
+
+bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, const std::string& to) {
+  auto bits = to_bits(blob);
+  auto pat = string_bits(from);
+  auto it = std::search(bits.begin(), bits.end(), pat.begin(), pat.end());
+  if (it == bits.end()) return false;
+  auto rep = string_bits(to);
+  size_t at = (size_t)(it - bits.begin());
+  bits.erase(bits.begin() + at, bits.begin() + at + pat.size());
+  bits.insert(bits.begin() + at, rep.begin(), rep.end());
+  // Same number of padding bits as before: the length changes by whole bytes.
+  blob = from_bits(bits);
+  return true;
+}
+
+static void set_bits(std::vector<uint8_t>& b, size_t first_bit, int count, uint32_t value) {
+  for (int i = 0; i < count; i++) {
+    size_t bit = first_bit + i;
+    if (bit / 8 >= b.size()) return;
+    bool on = (value >> (count - 1 - i)) & 1;
+    uint8_t mask = (uint8_t)(0x80 >> (bit % 8));
+    b[bit / 8] = (uint8_t)(on ? (b[bit / 8] | mask) : (b[bit / 8] & ~mask));
+  }
+}
+
+static std::string pid_hex(uint32_t pid) {
+  char s[16];
+  std::snprintf(s, sizeof s, "%X", pid);
+  return s;
+}
+
+std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin) {
+  std::vector<uint8_t> a;  // {u32 player, u8 character, rest as the Deck sent it}
+  put32(a, player);
+  a.push_back(skin);
+  auto t = unhex(kSkinTail);
+  // One loadout id differs per character: the Deck sent 0f1d89 with the Count (3f) and 0f1ded
+  // with the Renegade (42). Other characters keep the Count's until we have their captures.
+  if (skin == 0x42) t[31] = 0xed;
+  a.insert(a.end(), t.begin(), t.end());
+  return a;
+}
+
+std::vector<uint8_t> join_request(uint32_t pid) {
+  // AuthenticationInfo (3 x u8, 4 x u32) then StationIdentification (2 strings, 2 x u32).
+  std::vector<uint8_t> m = unhex("0002020a0300010073bf0400d102000000000000");
+  put_qstring(m, std::string("\x02\x02\x01", 3) + "1000 2FD3F198 " + pid_hex(pid));
+  put_qstring(m, "");
+  put32(m, 0);
+  put32(m, 0);
+  return m;
+}
+
+static bool inflate_payload(const std::vector<uint8_t>& p, std::vector<uint8_t>& out) {
+  out.clear();
+  if (p.empty()) return true;
+  if (p[0] == 0) {
+    out.assign(p.begin() + 1, p.end());
+    return true;
+  }
+  z_stream zs{};
+  if (inflateInit(&zs) != Z_OK) return false;
+  zs.next_in = const_cast<Bytef*>(p.data() + 1);
+  zs.avail_in = (uInt)(p.size() - 1);
+  uint8_t tmp[8192];
+  int rc;
+  do {
+    zs.next_out = tmp;
+    zs.avail_out = sizeof tmp;
+    rc = inflate(&zs, Z_NO_FLUSH);
+    if (rc != Z_OK && rc != Z_STREAM_END) {
+      inflateEnd(&zs);
+      return false;
+    }
+    out.insert(out.end(), tmp, tmp + (sizeof tmp - zs.avail_out));
+  } while (rc != Z_STREAM_END);
+  inflateEnd(&zs);
+  return true;
+}
+
+static std::vector<uint8_t> raw_payload(const std::vector<uint8_t>& data) {
+  std::vector<uint8_t> p{0};
+  p.insert(p.end(), data.begin(), data.end());
+  return p;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+// Every bot of this server (one thread), so bodies can keep apart from each other.
+static std::vector<Peer*>& all_peers() {
+  static std::vector<Peer*> v;
+  return v;
+}
+
+Peer::Peer(PeerConfig c) : cfg_(std::move(c)) {
+  all_peers().push_back(this);
+  std::random_device rd;
+  my_sig_ = (rd() & 0xffffff00u) | 0x5a;
+  my_session_ = (uint8_t)(rd() % 254 + 1);
+  seed_ = rd() | 1;
+  nonce_ = rd() & 0xffff;
+}
+
+Peer::~Peer() {
+  auto& v = all_peers();
+  v.erase(std::remove(v.begin(), v.end(), this), v.end());
+  if (log_) std::fclose(log_);
+}
+
+std::string Peer::url1() const {
+  return "prudp:/address=" + net::ipv4_str(cfg_.local_ip) + ";port=" + std::to_string(sock_.port()) +
+         ";RVCID=" + std::to_string(cfg_.pid);
+}
+std::string Peer::url2() const {
+  return "prudp:/address=" + net::ipv4_str(cfg_.local_ip) + ";port=" + std::to_string(sock_.port()) +
+         ";PID=" + std::to_string(cfg_.pid) + ";sid=15;RVCID=" + std::to_string(cfg_.pid) + ";type=3";
+}
+
+bool Peer::start() {
+  if (!sock_.bind("0.0.0.0", 0)) return false;
+  if (!cfg_.log_path.empty()) {
+    log_ = std::fopen(cfg_.log_path.c_str(), "w");
+    if (log_) std::fprintf(log_, "# bot %s pid %u peer log (tools/peerlog_decode.py)\n", cfg_.name.c_str(), cfg_.pid);
+  }
+  t0_ = 0;
+  LOGI("[bot %s] joining the match hosted at %s from %s:%u", cfg_.name.c_str(), cfg_.host.str().c_str(),
+       net::ipv4_str(cfg_.local_ip).c_str(), sock_.port());
+  return true;
+}
+
+void Peer::log_line(char dir, const uint8_t* d, size_t n) {
+  if (!log_) return;
+  std::fprintf(log_, "%llu 0 %c %s len %lu %s\n", (unsigned long long)now_, dir, cfg_.host.str().c_str(), (unsigned long)n,
+               hex(d, n).c_str());
+  std::fflush(log_);
+}
+
+void Peer::send_raw(const std::vector<uint8_t>& wire) {
+  log_line('S', wire.data(), wire.size());
+  sock_.send(cfg_.host, wire.data(), wire.size());
+}
+
+void Peer::send_packet(prudp::Packet& p) {
+  p.src = p.dst = kVport;
+  auto wire = p.encode("");
+  bool reliable = (p.flags & prudp::F_RELIABLE) && !(p.flags & prudp::F_ACK);
+  if (reliable) pending_[p.seq] = Pending{wire, now_, 0};
+  send_raw(wire);
+}
+
+void Peer::send_reliable_data(const std::vector<uint8_t>& data) {
+  // Keep fragments well under a typical MTU.
+  const size_t kChunk = 1000;
+  size_t n = (data.size() + kChunk - 1) / kChunk;
+  if (n == 0) n = 1;
+  for (size_t i = 0; i < n; i++) {
+    prudp::Packet p;
+    p.type = prudp::DATA;
+    p.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+    p.session = my_session_;
+    p.signature = host_sig_;
+    p.seq = rel_out_++;
+    p.fragment = (uint8_t)(i + 1 == n ? 0 : i + 1);
+    size_t a = i * kChunk, b = (std::min)(data.size(), a + kChunk);
+    p.payload = raw_payload(std::vector<uint8_t>(data.begin() + a, data.begin() + b));
+    send_packet(p);
+  }
+}
+
+void Peer::send_unreliable_data(const std::vector<uint8_t>& data) {
+  prudp::Packet p;
+  p.type = prudp::DATA;
+  p.flags = prudp::F_HAS_SIZE;
+  p.session = my_session_;
+  p.signature = host_sig_;
+  p.seq = unrel_out_++;
+  p.payload = raw_payload(data);
+  send_packet(p);
+}
+
+void Peer::send_msg(const std::vector<uint8_t>& msg, bool reliable) {
+  tx_msgs_++;
+  auto f = do_frame(msg);
+  reliable ? send_reliable_data(f) : send_unreliable_data(f);
+}
+
+void Peer::send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliable) {
+  if (msgs.empty()) return;
+  tx_msgs_ += msgs.size() - 1;
+  send_msg(do_bundle(msgs), reliable);
+}
+
+void Peer::ack(const prudp::Packet& in, const std::vector<uint8_t>& payload) {
+  prudp::Packet a;
+  a.type = in.type;
+  a.flags = prudp::F_ACK | prudp::F_HAS_SIZE;
+  a.session = my_session_;
+  a.signature = host_sig_;
+  a.seq = in.seq;
+  a.fragment = in.fragment;
+  a.payload = payload;
+  send_packet(a);
+}
+
+void Peer::poll(uint64_t now) {
+  now_ = now;
+  if (!t0_) {
+    t0_ = now;
+    last_rx_ = now;
+  }
+  uint8_t buf[4096];
+  for (int i = 0; i < 256; i++) {
+    net::Endpoint from;
+    int n = sock_.recv(buf, sizeof buf, from);
+    if (n == 0) break;
+    if (n < 0) continue;  // e.g. ICMP port unreachable on Windows
+    if (!(from == cfg_.host)) {
+      LOGD("[bot %s] datagram from unexpected %s", cfg_.name.c_str(), from.str().c_str());
+      continue;
+    }
+    last_rx_ = now;
+    log_line('R', buf, (size_t)n);
+    on_datagram(buf, (size_t)n);
+  }
+  timers(now);
+}
+
+void Peer::on_datagram(const uint8_t* d, size_t n) {
+  for (auto& p : split_datagram(d, n)) on_packet(p);
+}
+
+void Peer::on_packet(const prudp::Packet& p) {
+  if (state_ == State::Gone) return;
+  if (p.type == prudp::USER && p.src == kNatVport) {
+    if (!p.payload.empty() && p.payload[0] == 1 && state_ == State::Probe) {
+      state_ = State::Syn;
+      syn_tries_ = 0;
+      state_at_ = 0;
+    } else if (!p.payload.empty() && p.payload[0] == 0 && p.payload.size() >= 9) {
+      prudp::Packet r;  // the host probes us: answer with our pid and its nonce
+      r.type = prudp::USER;
+      r.payload = {1};
+      put32(r.payload, cfg_.pid);
+      r.payload.insert(r.payload.end(), p.payload.begin() + 5, p.payload.begin() + 9);
+      put32(r.payload, 0);
+      r.src = r.dst = kNatVport;
+      send_raw(r.encode(""));
+    }
+    return;
+  }
+  if (p.src != kVport) return;
+  switch (p.type) {
+    case prudp::SYN:
+      if (p.flags & prudp::F_ACK) {
+        if (state_ != State::Syn) return;
+        host_sig_ = p.conn_signature;
+        prudp::Packet c;
+        c.type = prudp::CONNECT;
+        c.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+        c.session = my_session_;
+        c.signature = host_sig_;
+        c.conn_signature = my_sig_;
+        c.seq = rel_out_++;
+        c.payload = raw_payload(unhex("080000000000000000000000"));
+        send_packet(c);
+        state_ = State::Connect;
+        LOGI("[bot %s] connected to the host (sig %08x)", cfg_.name.c_str(), host_sig_);
+      } else {
+        // The host opens its own direction of the link: answer with our signature.
+        prudp::Packet a;
+        a.type = prudp::SYN;
+        a.flags = prudp::F_ACK | prudp::F_HAS_SIZE;
+        a.seq = p.seq;
+        a.conn_signature = my_sig_;
+        send_packet(a);
+      }
+      return;
+    case prudp::CONNECT:
+      if (p.flags & prudp::F_ACK) {
+        pending_.erase(p.seq);
+        if (state_ == State::Connect) {
+          state_ = State::Participants;
+          std::vector<uint8_t> m{kGetParticipants};
+          put32(m, 2);
+          put_qstring(m, url1());
+          put_qstring(m, url2());
+          send_msg(m);
+        }
+      } else {
+        if (!host_sig_) host_sig_ = p.conn_signature;
+        ack(p, {0});
+        if ((int16_t)(p.seq - rel_in_) >= 0) rel_buf_[p.seq] = p;
+      }
+      break;
+    case prudp::DATA:
+      if (p.flags & prudp::F_ACK) {
+        pending_.erase(p.seq);
+        return;
+      }
+      if (p.flags & prudp::F_RELIABLE) {
+        ack(p);
+        if ((int16_t)(p.seq - rel_in_) >= 0) rel_buf_[p.seq] = p;
+      } else {
+        std::vector<uint8_t> data;
+        if (p.fragment == 0 && inflate_payload(p.payload, data)) on_data(data);
+        return;
+      }
+      break;
+    case prudp::PING:
+      if (p.flags & prudp::F_NEED_ACK) ack(p);
+      return;
+    case prudp::DISCONNECT:
+      if (p.flags & prudp::F_ACK) {
+        pending_.erase(p.seq);
+        if (state_ == State::Leaving) state_ = State::Gone;
+      } else {
+        ack(p);
+        LOGI("[bot %s] the host closed the link", cfg_.name.c_str());
+        state_ = State::Gone;
+      }
+      return;
+    default:
+      return;
+  }
+  // Deliver reliable packets in order (CONNECT takes a sequence number too).
+  while (true) {
+    auto it = rel_buf_.find(rel_in_);
+    if (it == rel_buf_.end()) break;
+    prudp::Packet q = std::move(it->second);
+    rel_buf_.erase(it);
+    rel_in_++;
+    if (q.type == prudp::DATA) on_reliable_payload(q.payload, q.fragment);
+  }
+}
+
+void Peer::on_reliable_payload(const std::vector<uint8_t>& payload, uint8_t frag) {
+  std::vector<uint8_t> data;
+  if (!inflate_payload(payload, data)) {
+    LOGW("[bot %s] could not unpack a packet from the host", cfg_.name.c_str());
+    return;
+  }
+  if (frag != 0) {
+    frag_acc_.insert(frag_acc_.end(), data.begin(), data.end());
+    return;
+  }
+  if (!frag_acc_.empty()) {
+    frag_acc_.insert(frag_acc_.end(), data.begin(), data.end());
+    data.swap(frag_acc_);
+    frag_acc_.clear();
+  }
+  on_data(data);
+}
+
+void Peer::on_data(const std::vector<uint8_t>& data) {
+  std::vector<std::vector<uint8_t>> out;
+  for (auto& m : do_unframe(data)) on_message(m, out);
+  send_msgs(out);
+  if (state_ == State::Joined && phase_ == 0 && idgen_asked_ > 0 && idgen_answered_ >= idgen_asked_) {
+    phase_ = 1;
+    phase_at_ = now_ + 300;
+  }
+}
+
+std::vector<uint8_t> Peer::rmc_call(uint32_t flags, uint32_t target, uint16_t method,
+                                    const std::vector<uint8_t>& args) {
+  std::vector<uint8_t> m{kRmcCall};
+  put16(m, call_id_++);
+  put32(m, flags);
+  put32(m, my_station_);
+  put32(m, target);
+  put16(m, method);
+  m.insert(m.end(), args.begin(), args.end());
+  return m;
+}
+
+std::vector<uint8_t> Peer::update(uint32_t obj, uint8_t ds, const std::vector<uint8_t>& data) const {
+  std::vector<uint8_t> m{kUpdate};
+  put32(m, obj);
+  m.push_back(ds);
+  m.insert(m.end(), data.begin(), data.end());
+  return m;
+}
+
+std::vector<uint8_t> Peer::create(uint32_t obj, const std::vector<uint8_t>& data) const {
+  std::vector<uint8_t> m{kCreateDuplica};
+  put32(m, obj);
+  put32(m, my_station_);
+  m.push_back(2);
+  m.insert(m.end(), data.begin(), data.end());
+  return m;
+}
+
+std::vector<uint8_t> Peer::station_ds1(uint8_t version) const {
+  std::vector<uint8_t> d{version};
+  put_qstring(d, url1());
+  put_qstring(d, url2());
+  auto tail = unhex(kStationTail);
+  d.insert(d.end(), tail.begin(), tail.end());
+  return d;
+}
+
+uint32_t Peer::id_for(uint32_t cls) {
+  auto it = id_start_.find(cls);
+  uint32_t idx = it != id_start_.end() ? it->second : (((my_station_ & 0x3fffff) - 1) * 0x100 + 1);
+  return cls << 22 | (idx & 0x3fffff);
+}
+
+static void outcome_ok(std::vector<std::vector<uint8_t>>& out, uint16_t call) {
+  std::vector<uint8_t> m{kCallOutcome};
+  put16(m, call);
+  m.insert(m.end(), kOutcomeOk, kOutcomeOk + 4);
+  out.push_back(m);
+}
+
+void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uint8_t>>& out) {
+  if (m.empty()) return;
+  rx_msgs_++;
+  switch (m[0]) {
+    case kBundle: {
+      size_t o = 1;
+      while (o + 4 <= m.size()) {
+        uint32_t n = rd32(m, o);
+        if (n == 0 || o + 4 + n > m.size()) break;
+        on_message(std::vector<uint8_t>(m.begin() + o + 4, m.begin() + o + 4 + n), out);
+        o += 4 + n;
+      }
+      break;
+    }
+    case kParticipants:
+      if (state_ == State::Participants) {
+        send_msg(join_request(cfg_.pid));  // on its own, not in a bundle (as the Deck sent it)
+        state_ = State::Joining;
+      }
+      break;
+    case kJoinResponse:
+      if (m.size() >= 10 && m[1] == 1) {
+        my_station_ = rd32(m, 2);
+        host_station_ = rd32(m, 6);
+        state_ = State::Joined;
+        LOGI("[bot %s] JOINED the match: station %08x (host station %08x)", cfg_.name.c_str(), my_station_,
+             host_station_);
+      } else {
+        if (m.size() >= 6) refused_code_ = rd32(m, 2);
+        LOGW("[bot %s] the host refused the join: %s%s", cfg_.name.c_str(), hex(m).c_str(),
+             refused_busy() ? " (its game is busy and not taking joins right now)" : "");
+        state_ = State::Gone;
+      }
+      break;
+    case kCreatePromote: {  // call, obj, master, flag, data
+      uint16_t call = rd16(m, 1);
+      uint32_t obj = rd32(m, 3), master = rd32(m, 7);
+      if (obj == my_station_) {
+        std::vector<uint8_t> f{kFetch};
+        put16(f, call_id_++);
+        put32(f, host_station_);
+        put32(f, my_station_);
+        out.push_back(f);
+        out.push_back(update(my_station_, 1, station_ds1(0)));
+      }
+      outcome_ok(out, call);
+      std::vector<uint8_t> mg{kMigration};
+      put16(mg, call);
+      put32(mg, master);
+      put32(mg, obj);
+      put32(mg, obj == my_station_ ? obj : my_station_);
+      auto e = unhex("0300000000");
+      mg.insert(mg.end(), e.begin(), e.end());
+      out.push_back(mg);
+      break;
+    }
+    case kMigration: {  // call, from, obj, to, list
+      uint16_t call = rd16(m, 1);
+      uint32_t from = rd32(m, 3), obj = rd32(m, 7), to = rd32(m, 11);
+      if (from == my_station_ && my_migrations_.count(call)) break;  // the host confirming ours
+      migrations_in_++;
+      outcome_ok(out, call);
+      out.push_back(m);
+      bool ours = obj == my_station_ || obj == nsm_ || obj == chatter_ || obj == player_ || obj == sound_;
+      if (to == my_station_ && !ours && cfg_.give_back_npcs && host_station_) {
+        auto g = given_back_.find(obj);
+        if (g == given_back_.end() || now_ - g->second > 2000) {
+          given_back_[obj] = now_;
+          std::vector<uint8_t> mg{kMigration};
+          uint16_t id = call_id_++;
+          my_migrations_.insert(id);
+          put16(mg, id);
+          put32(mg, my_station_);
+          put32(mg, obj);
+          put32(mg, host_station_);
+          mg.push_back(3);
+          put32(mg, 1);
+          put32(mg, host_station_);
+          out.push_back(mg);
+        }
+      }
+      break;
+    }
+    case kCreateDuplica: {
+      uint32_t obj = rd32(m, 1), cls = obj >> 22;
+      if (cls == kClsIdGen) {
+        auto c = rmc_call(0x800, obj, 4, {0x00, 0x01, 0x00, 0x00});
+        idgen_calls_[rd16(c, 1)] = obj;
+        idgen_asked_++;
+        out.push_back(c);
+      } else if (cls == kClsClock) {
+        session_clock_ = obj;
+      } else if (cls == kClsGameInfo) {
+        game_info_ = obj;
+      } else if (cls == kClsSpawn) {
+        spawn_mgr_ = obj;
+      } else if (cls == kClsPlayer && rd32(m, 5) == host_station_ && !host_player_) {
+        host_player_ = obj;
+      }
+      break;
+    }
+    case kRmcResponse: {
+      auto it = idgen_calls_.find(rd16(m, 1));
+      if (it != idgen_calls_.end()) {
+        if (m.size() >= 11) id_start_[it->second & 0x3fffff] = rd32(m, m.size() - 8);
+        idgen_answered_++;
+        idgen_calls_.erase(it);
+      }
+      break;
+    }
+    case kRmcCall: {
+      rmc_in_++;
+      uint32_t target = rd32(m, 11);
+      uint16_t method = rd16(m, 15);
+      std::vector<uint8_t> args(m.size() > 17 ? m.begin() + 17 : m.end(), m.end());
+      if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
+        tell_respawned(args);
+      } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
+        tell_spawned(args);  // AnswerSpawnPointToDuplica
+      } else if (method == 40 && args.size() >= 4 && rd32(args, 0) == player_ && player_ && spawned_ && !dead_) {
+        // M2All_WantsKill naming our player. A pursuer stunned by its target gets the same
+        // message with bit 08 set in args[23] (capture 2: stun 98, kills 90); no death then.
+        // Decide from the contract list when we have it: a stun when we hunt the attacker and
+        // it doesn't hunt us; otherwise the flag bit.
+        bool we_hunt = false, it_hunts = false;
+        for (auto& e : contracts_) {
+          if (e.first == player_ && e.second == target) we_hunt = true;
+          if (e.first == target && e.second == player_) it_hunts = true;
+        }
+        bool stun = (we_hunt || it_hunts) ? (we_hunt && !it_hunts) : (args.size() > 23 && (args[23] & 0x08));
+        LOGI("[bot %s] WantsKill from %08x: flag %02x, we hunt it %d, it hunts us %d", cfg_.name.c_str(), target,
+             args.size() > 23 ? args[23] : 0, we_hunt, it_hunts);
+        if (args.size() >= 10) std::memcpy(&hit_time_, &args[6], 4);
+        if (stun) {
+          stunned_at_ = now_;
+          stun_step_ = 1;
+          stun_bits_sent_ = false;
+          escape_sent_ = false;
+          stunner_ = target;
+          LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), target);
+        } else {
+          dead_ = true;
+          stun_step_ = 0;
+          died_at_ = now_;
+          death_step_ = 0;
+          LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
+        }
+      } else if (method == 18 && target == player_ && player_ && host_player_) {
+        // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
+        out.push_back(rmc_call(0x587, host_player_, 18, unhex("0103000000")));
+        if (!spawned_) {
+          LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
+          spawned_at_ = now_;
+        }
+        spawned_ = true;
+      }
+      break;
+    }
+    case kUpdate:
+      // The host player's m_MainTargetData (ds2 member 13, alone in the update: 8e + u32 + 00).
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() >= 11 && m[5] == 2 && m[6] == 0x8e) {
+        host_target_ = rd32(m, 7);
+        target_check_at_ = now_ + 1000;
+      }
+      // NetGameInfo m_Contracts (ds2 member 0) changed: take our target from it a moment later.
+      if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && (m[6] & 0xc0) == 0xc0) {
+        std::vector<uint8_t> d(m.begin() + 6, m.end());
+        auto cs = read_contracts(d);
+        if (cs.ok) {
+          contracts_ok_ = true;
+          contracts_ = cs.list;
+          contract_target_ = 0;
+          std::string s;
+          for (auto& e : cs.list) {
+            if (e.first == player_) contract_target_ = e.second;
+            char b[32];
+            std::snprintf(b, sizeof b, " %08x->%08x", e.first, e.second);
+            s += b;
+          }
+          if (cfg_.slot == 0 || cs.guessed)
+            LOGI("[bot %s] contracts%s:%s (raw %s)", cfg_.name.c_str(), cs.guessed ? " (guessed)" : "",
+                 s.empty() ? " none" : s.c_str(), hex(d).c_str());
+        } else {
+          LOGW("[bot %s] could not read the contract list: %s", cfg_.name.c_str(), hex(d).c_str());
+        }
+        target_check_at_ = now_ + 1000;
+      }
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 1) {
+        host_ds1_.assign(m.begin() + 6, m.end());
+        auto p = read_player_ds1(host_ds1_);
+        if (p.has_pos && (p.x != 0 || p.y != 0 || p.t != 0)) {
+          host_pos_ = p;
+          host_pos_at_ = now_;
+          if (now_ - nav_checked_at_ > 5000) {  // which map are we on? (any loaded navmesh under the host)
+            nav_checked_at_ = now_;
+            bool on = nav_select(p.x, p.y, p.z);
+            if (on != on_nav_)
+              LOGI("[bot %s] %s", cfg_.name.c_str(), on ? "this map has a navmesh: walking my own routes"
+                                                        : "no navmesh for this map: walking where you walked");
+            on_nav_ = on;
+          }
+          trail_.add(p.x, p.y, p.z);
+        }
+      }
+      break;
+    case kDelete: {
+      uint32_t obj = rd32(m, 1);
+      if (obj && obj == my_station_) {
+        LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
+        state_ = State::Gone;
+      } else if (obj && obj == host_station_) {
+        LOGI("[bot %s] the host left the match", cfg_.name.c_str());
+        state_ = State::Gone;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void Peer::create_objects_a() {
+  nsm_ = id_for(kClsNsm);
+  chatter_ = id_for(kClsChatter);
+  player_ = id_for(kClsPlayer);
+  sound_ = id_for(kClsSound);
+  std::string ph = pid_hex(cfg_.pid);
+  auto nsm = unhex(kNsmCreate);
+  if (!splice_bit_string(nsm, kTplPidHex, ph) || !splice_bit_string(nsm, kTplName, cfg_.name))
+    LOGW("[bot %s] could not put the name into the session member", cfg_.name.c_str());
+  auto chatter = unhex(kChatterCreate);
+  set_bits(chatter, 24 + 74, 8, (my_station_ & 0xff) - 1);
+  std::vector<std::vector<uint8_t>> out;
+  out.push_back(update(my_station_, 1, station_ds1(1)));
+  out.push_back(update(my_station_, 4, {0x03, 0x00}));
+  out.push_back(create(nsm_, nsm));
+  out.push_back(create(chatter_, chatter));
+  out.push_back(update(nsm_, 2, unhex(kNsmDs2A)));
+  send_msgs(out);
+  LOGI("[bot %s] created session member %08x, chatter %08x", cfg_.name.c_str(), nsm_, chatter_);
+}
+
+void Peer::create_objects_b() {
+  auto d = unhex(kNsmDs2Name);
+  splice_bit_string(d, kTplPidHex, pid_hex(cfg_.pid));
+  splice_bit_string(d, kTplName, cfg_.name);
+  send_msgs({update(nsm_, 2, d)});
+}
+
+void Peer::create_objects_c() {
+  auto player = unhex(kPlayerCreate);
+  if (!splice_bit_string(player, kTplName, cfg_.name) || !splice_bit_string(player, kTplPidHex, pid_hex(cfg_.pid)))
+    LOGW("[bot %s] could not put the name into the player", cfg_.name.c_str());
+  auto chatter = unhex(kChatterDs2);
+  set_bits(chatter, 74, 8, (my_station_ & 0xff) - 1);
+  std::vector<std::vector<uint8_t>> out;
+  out.push_back(create(player_, player));
+  out.push_back(create(sound_, unhex(kSoundCreate)));
+  out.push_back(update(nsm_, 2, {0xa4, 0x00}));
+  out.push_back(update(chatter_, 2, chatter));
+  out.push_back(update(player_, 2, unhex(kPlayerDs2First)));
+  out.push_back(update(nsm_, 2, {0xa0, 0x00}));
+  send_msgs(out);
+  LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);
+}
+
+void Peer::ask_spawn(uint32_t reason) {
+  spawn_asked_ = true;
+  if (reason == 1) send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
+  // AskSpawnPointToServer: {u32 station index, u32 0, u32 0, u32 1 (first spawn, 5 = respawn), u32 player, u32 count}
+  std::vector<uint8_t> a;
+  put32(a, my_station_ & 0x3fffff);
+  put32(a, 0);
+  put32(a, 0);
+  put32(a, reason);
+  put32(a, player_);
+  put32(a, ++spawn_requests_);
+  send_msgs({rmc_call(0x587, spawn_mgr_, 122, a)});
+  LOGI("[bot %s] asked the host for a %s point", cfg_.name.c_str(), reason == 5 ? "respawn" : "spawn");
+}
+
+void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
+  if (answer.size() < 5) return;
+  respawn_asked_ = false;
+  std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
+  t[4] &= 0xfc;
+  dead_ = false;
+  respawned_at_ = now_;
+  post_respawn_step_ = 1;
+  placed_ = false;  // a new spot on the trail, announced again
+  place_body(now_);
+  uint32_t ms = uint32_t((host_pos_.t + float(now_ - host_pos_at_) / 1000.0f) * 1000.0f);
+  // The Deck's order: TellServerSpawnIsDone, S2C_PostRespawn, bit field 0x80; then
+  // WantsNotifyGameplayInfo, S2C_Transition (0x13), PerformBehindLook, SetMoveReplicationMode.
+  send_msgs({rmc_call(0x587, spawn_mgr_, 123, t),
+             rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms)),
+             update(player_, 2, unhex("b800"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
+             rmc_call(0x807, player_, 21, transition_args(hit_time_, 0x13, 1, float(ms) / 1000.0f,
+                                                          unhex("060a0e08000000000000000000"))),
+             rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
+  respawns_++;
+  LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
+}
+
+void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
+  if (answer.size() < 5) return;
+  spawn_told_ = true;
+  std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
+  t[4] &= 0xfc;  // the Deck echoed the answer with the low bits of the last byte cleared
+  std::vector<std::vector<uint8_t>> out;
+  out.push_back(rmc_call(0x587, spawn_mgr_, 123, t));  // TellServerSpawnIsDone
+  // m_SkinData (ds2 member 8): the character the body is built with; the Deck sent its own
+  // character here (3f Count / 42 Renegade), so a fixed copy gave every bot the Count's body.
+  {
+    auto sd = unhex("893fff000000");
+    sd[1] = cfg_.skin ? cfg_.skin : 0x3f;
+    out.push_back(update(player_, 2, sd));
+  }
+  send_msgs(out);
+  // The Deck's args exactly (the u16 method id comes before them): WantsNotifyGameplayInfo (41),
+  // PerformBehindLook (58), SetMoveReplicationMode (17).
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
+             rmc_call(0x207, player_, 17, unhex("01")), update(player_, 2, unhex("b000"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010000"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081"))});
+  LOGI("[bot %s] got spawn point %s, told the host it spawned", cfg_.name.c_str(), hex(answer).c_str());
+}
+
+void Peer::timers(uint64_t now) {
+  if (state_ == State::Gone) return;
+  if (now - t0_ < cfg_.delay_ms) {
+    last_rx_ = now;
+    return;
+  }
+  // NAT probe (the Deck sent one before connecting); go on without an answer after a few tries.
+  if (state_ == State::Probe) {
+    if (now - last_probe_ >= 400 || !last_probe_) {
+      if (probe_tries_++ >= 3) {
+        state_ = State::Syn;
+      } else {
+        last_probe_ = now;
+        prudp::Packet r;
+        r.type = prudp::USER;
+        r.payload = {0};
+        put32(r.payload, cfg_.pid);
+        put32(r.payload, nonce_);
+        put32(r.payload, 0);
+        r.src = r.dst = kNatVport;
+        send_raw(r.encode(""));
+      }
+    }
+  }
+  if (state_ == State::Syn && (now - state_at_ >= 500 || !state_at_)) {
+    if (syn_tries_++ >= 20) {
+      LOGW("[bot %s] the host at %s does not answer; giving up", cfg_.name.c_str(), cfg_.host.str().c_str());
+      state_ = State::Gone;
+      return;
+    }
+    state_at_ = now;
+    prudp::Packet s;
+    s.type = prudp::SYN;
+    s.flags = prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+    send_packet(s);
+  }
+  // Resend unacknowledged reliable packets.
+  for (auto& kv : pending_) {
+    auto& pd = kv.second;
+    if (now - pd.last < 300) continue;
+    if (++pd.tries > 40) {
+      LOGW("[bot %s] the host stopped acknowledging; dropping the link", cfg_.name.c_str());
+      state_ = State::Gone;
+      return;
+    }
+    pd.last = now;
+    resends_++;
+    send_raw(pd.wire);
+  }
+  if (now - last_rx_ > 20000 && state_ != State::Probe && state_ != State::Syn) {
+    LOGW("[bot %s] nothing from the host for 20 s; leaving", cfg_.name.c_str());
+    state_ = State::Gone;
+    return;
+  }
+  if (state_ == State::Leaving) {
+    if (now - state_at_ > 2000) state_ = State::Gone;
+    return;
+  }
+  if (host_sig_ && state_ >= State::Participants && now - last_ping_ >= 3000) {
+    if (last_ping_) {
+      prudp::Packet p;
+      p.type = prudp::PING;
+      p.flags = prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+      p.session = my_session_;
+      p.signature = host_sig_;
+      p.seq = ping_out_++;
+      send_packet(p);
+    }
+    last_ping_ = now;
+  }
+  if (my_station_ && session_clock_) {
+    uint64_t gap = clock_sent_ < 10 ? 30 : 5000;
+    if (now - last_clock_ >= gap) {
+      last_clock_ = now;
+      clock_sent_++;
+      std::vector<uint8_t> a;
+      put64(a, now - t0_ + 500);
+      tx_msgs_++;
+      send_unreliable_data(do_frame(rmc_call(0x43c, session_clock_, 14, a)));
+    }
+  }
+  if (phase_ >= 1 && phase_ <= 5 && now >= phase_at_) {
+    switch (phase_) {
+      case 1: create_objects_a(); phase_at_ = now + 60; break;
+      case 2: create_objects_b(); phase_at_ = now + 150; break;
+      case 3:
+        create_objects_c();
+        state_ = State::Live;
+        state_at_ = now;
+        phase_at_ = now + 240;
+        break;
+      case 4: send_msgs({update(player_, 2, unhex(kPlayerDs2Second))}); phase_at_ = now + 300; break;
+      case 5: send_msgs({update(player_, 2, unhex(kPlayerDs2Third)), update(player_, 2, unhex(kPlayerDs2Fourth))}); break;
+    }
+    phase_++;
+  }
+  if (state_ == State::Live) {
+    if (now - last_ds1_ >= 100) {
+      last_ds1_ = now;
+      std::vector<uint8_t> d;
+      if (spawned_ && cfg_.pose == 1 && !host_ds1_.empty()) d = host_ds1_;
+      else if (spawned_ && (cfg_.pose == 0 || cfg_.pose == 2)) d = body_frame(now);
+      if (d.empty()) d = unhex(kPlayerDs1);
+      send_msgs({update(player_, 1, d)}, false);
+    }
+    if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn(1);
+    // After spawning the Deck moved its m_PlayerReadyData (ds2 member 4: u8 state, 1 bit) to
+    // 5 (skins + crowd ready), then 6 (in game) with m_BitFieldData 0. The host only gives
+    // contracts to players in state 6.
+    if (spawned_ && ready_sent_ < 1 && now - spawned_at_ >= 900) {
+      ready_sent_ = 1;
+      send_msgs({update(player_, 2, unhex("9416"))});
+    }
+    if (spawned_ && ready_sent_ < 2 && now - spawned_at_ >= 1000) {
+      ready_sent_ = 2;
+      send_msgs({update(player_, 2, unhex("b00a0680"))});
+      LOGI("[bot %s] in game (ready state 6)", cfg_.name.c_str());
+    }
+    // Death and respawn, as the Deck did when it was killed (capture 2): WantsNotifyGameplayInfo
+    // 010001 at +0.2 s, S2C_NotifyDamageKill at +1 s, bit field 84 then 80 at +8.2 s, then a
+    // respawn request (reason 5) at +9 s.
+    if (dead_) {
+      uint64_t a = now - died_at_;
+      if (death_step_ == 0 && a >= 200) {
+        death_step_ = 1;
+        send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))});
+      }
+      if (death_step_ == 1 && a >= 1000) {
+        death_step_ = 2;
+        send_msgs({rmc_call(0x607, player_, 28, unhex("80806002c040b00140"))});
+      }
+      if (death_step_ == 2 && a >= 8200) {
+        death_step_ = 3;
+        send_msgs({update(player_, 2, unhex("b840"))});
+      }
+      if (death_step_ == 3 && a >= 8300) {
+        death_step_ = 4;
+        send_msgs({update(player_, 2, unhex("b800"))});
+      }
+      if (death_step_ == 4 && a >= 9100 && spawn_mgr_) {
+        death_step_ = 5;
+        respawn_asked_ = true;
+        respawn_at_ = now;
+        ask_spawn(5);
+      }
+      if (death_step_ == 5 && now - respawn_at_ >= 5000) {  // no answer: ask again
+        respawn_at_ = now;
+        ask_spawn(5);
+      }
+    }
+    // Stunned (the host in capture 2): WantsNotifyGameplayInfo 010080 after ~1.7 s, 010000 after ~6 s.
+    // The stunned host also set m_BitField to 0x40 about 0.5 s in and cleared it at the end.
+    if (stun_step_ == 1 && now - stunned_at_ >= 500 && !stun_bits_sent_) {
+      stun_bits_sent_ = true;
+      send_msgs({update(player_, 2, unhex("b400"))});
+    }
+    // ... and told everyone it escaped (U2A_NotifyEscape, RMC 71 on NetGameInfo) ~0.9 s in:
+    // {u32 stunned player, u32 stunner, u32 4, u16 0, f32 session time, u8 0, u8 0x40}.
+    if (stun_step_ == 1 && now - stunned_at_ >= 900 && !escape_sent_ && game_info_) {
+      escape_sent_ = true;
+      std::vector<uint8_t> e;
+      put32(e, player_);
+      put32(e, stunner_);
+      put32(e, 4);
+      put16(e, 0);
+      float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+      uint32_t fb;
+      std::memcpy(&fb, &now_s, 4);
+      put32(e, fb);
+      e.push_back(0);
+      e.push_back(0x40);
+      send_msgs({rmc_call(0x807, game_info_, 71, e)});
+    }
+    if (stun_step_ == 1 && now - stunned_at_ >= 1700) {
+      stun_step_ = 2;
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010080"))});
+    }
+    if (stun_step_ == 2 && now - stunned_at_ >= 6000) {
+      stun_step_ = 0;
+      float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
+                 rmc_call(0x807, player_, 21, transition_args(hit_time_, 9, 0x0102, now_s, unhex("04bb01")))});
+    }
+    if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
+      post_respawn_step_ = 2;
+      send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
+    }
+    // m_BitField 0x80 stays set from the respawn until ~5.2 s later (the Deck: b800 with
+    // TellServerSpawnIsDone, b000 after). Left set, the body seems to stay out of play.
+    if (post_respawn_step_ == 2 && now - respawned_at_ >= 5200) {
+      post_respawn_step_ = 3;
+      send_msgs({update(player_, 2, unhex("b000"))});
+    }
+    // m_uploadQualities (ds2 member 16) every 10 s, as the Deck did all match long.
+    if (spawned_ && now - qualities_at_ >= 10000) {
+      qualities_at_ = now;
+      send_msgs({update(player_, 2, unhex("847fc080"))});
+    }
+    // Our m_MainTargetData (ds2 member 13): the Deck set it to its contract target about 2 s
+    // after contracts changed; the target's HUD shows the pursuer from it. We don't decode the
+    // contract list yet: with two players the bot hunts the host unless the host hunts the bot.
+    if (target_check_at_ && now >= target_check_at_ && spawned_) {
+      target_check_at_ = 0;
+      uint32_t want = contracts_ok_ ? contract_target_ : (host_target_ == player_ ? 0 : host_player_);
+      if (want != my_target_) {
+        my_target_ = want;
+        std::vector<uint8_t> d{0x8e};
+        put32(d, want);
+        d.push_back(0);
+        send_msgs({update(player_, 2, d)});
+        LOGI("[bot %s] target %08x", cfg_.name.c_str(), want);
+      }
+    }
+    // The Deck switched its move replication mode back to 0 about 4 s after spawning.
+    if (spawned_ && !move_mode_sent_ && now - spawned_at_ >= 4300) {
+      move_mode_sent_ = true;
+      send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
+    }
+    if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
+      skin_sent_ = true;
+      spawn_at_ = now;
+      auto a = skin_pick_args(player_, cfg_.skin);
+      send_msgs({rmc_call(0x587, game_info_, 102, a)});
+      LOGI("[bot %s] picked character %02x", cfg_.name.c_str(), cfg_.skin);
+    }
+  }
+}
+
+void Peer::leave() {
+  if (state_ == State::Gone || state_ == State::Leaving) return;
+  if (state_ < State::Joined || !host_sig_) {
+    state_ = State::Gone;
+    return;
+  }
+  // As the Deck did when it quit: remove our station, then close the link.
+  std::vector<uint8_t> d{kDelete};
+  put32(d, my_station_);
+  send_msgs({d});
+  prudp::Packet p;
+  p.type = prudp::DISCONNECT;
+  p.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
+  p.session = my_session_;
+  p.signature = host_sig_;
+  p.seq = rel_out_++;
+  p.payload = {0, 1};
+  send_packet(p);
+  state_ = State::Leaving;
+  state_at_ = now_;
+  LOGI("[bot %s] leaving the match", cfg_.name.c_str());
+}
+
+// NetGameInfo m_Contracts update (ds2, member 0 first): bits {1, skip 0 = 1}, u16 length, then
+// that many bytes: {u16 1, u16 count, count x {u8 2, u32 hunter, u32 target}}.
+ContractList read_contracts(const std::vector<uint8_t>& d) {
+  ContractList r;
+  auto bit = [&](size_t n) { return (d[n >> 3] >> (7 - (n & 7))) & 1; };
+  auto byte_at = [&](size_t n) {
+    uint8_t v = 0;
+    for (int i = 0; i < 8; i++) v = uint8_t((v << 1) | bit(n + i));
+    return v;
+  };
+  if (d.size() < 3 || !bit(0) || !bit(1)) return r;
+  size_t len = byte_at(2) | (size_t(byte_at(10)) << 8);
+  if (18 + len * 8 > d.size() * 8) return r;
+  std::vector<uint8_t> in(len);
+  for (size_t i = 0; i < len; i++) in[i] = byte_at(18 + 8 * i);
+  if (len < 4) {
+    r.ok = len == 2 || len == 0;
+    return r;
+  }
+  // Known layout (one contract): {u16 1, u16 count, {u8 2, u32 hunter, u32 target}*}. Lists with
+  // more players have not been seen whole yet, so check every handle and, when the plain
+  // layout doesn't hold, pick out {02, player, player} triples wherever they are.
+  auto is_player = [](uint32_t h) { return (h >> 22) == 0x17 && (h & 0xff) == 1; };
+  size_t count = rd16(in, 2);
+  bool plain = 4 + count * 9 <= in.size();
+  for (size_t i = 0; plain && i < count; i++) {
+    size_t o = 4 + 9 * i;
+    plain = in[o] == 2 && is_player(rd32(in, o + 1)) && is_player(rd32(in, o + 5));
+  }
+  if (plain) {
+    for (size_t i = 0; i < count; i++) r.list.push_back({rd32(in, 4 + 9 * i + 1), rd32(in, 4 + 9 * i + 5)});
+    r.ok = true;
+    return r;
+  }
+  for (size_t o = 4; o + 9 <= in.size();) {
+    if (in[o] == 2 && is_player(rd32(in, o + 1)) && is_player(rd32(in, o + 5))) {
+      r.list.push_back({rd32(in, o + 1), rd32(in, o + 5)});
+      o += 9;
+    } else {
+      o++;
+    }
+  }
+  r.ok = !r.list.empty();
+  r.guessed = true;
+  return r;
+}
+
+// S2C_PostRespawn (RMC 27 on our player, flags 207), as the Deck sent it after TellServerSpawnIsDone:
+// {s16 x*100, s16 y*100, u16 z*100+1, s16 fx*100, s16 fy*100, u16 1, u32 time ms, u32 0, u8 0}.
+std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms) {
+  std::vector<uint8_t> a;
+  auto s16 = [&](double v) { put16(a, uint16_t(int16_t(std::max(-32768.0, std::min(32767.0, std::round(v)))))); };
+  s16(x * 100.0);
+  s16(y * 100.0);
+  put16(a, uint16_t(int16_t(std::lround(z * 100.0) + 1)));
+  s16(fx * 100.0);
+  s16(fy * 100.0);
+  put16(a, 1);
+  put32(a, time_ms);
+  put32(a, 0);
+  a.push_back(0);
+  return a;
+}
+
+// S2C_Transition (RMC 21 on our player, flags 807): {f32 time of the hit, u16 kind, u16, f32 now,
+// tail}. The Deck sent kind 13 (tail 060a0e08 + 9 zero bytes) right after respawning, and the
+// stunned host kind 9 (u16 0102, tail 04bb01) when it got up.
+std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail) {
+  std::vector<uint8_t> a;
+  uint32_t v;
+  std::memcpy(&v, &hit_time, 4);
+  put32(a, v);
+  put16(a, kind);
+  put16(a, b);
+  std::memcpy(&v, &now_s, 4);
+  put32(a, v);
+  a.insert(a.end(), tail.begin(), tail.end());
+  return a;
+}
+
+// S2C_GettingRelevant (RMC 25 on our own player), as the Deck sent it once its body was in the
+// world: {u8 0, f32 -1, u16 14, u16 4, f32 x, y, z}.
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
+  std::vector<uint8_t> a{0x00};
+  auto f32 = [&](float f) {
+    uint32_t v;
+    std::memcpy(&v, &f, 4);
+    put32(a, v);
+  };
+  f32(-1.0f);
+  put16(a, 14);
+  put16(a, 4);
+  f32(x);
+  f32(y);
+  f32(z);
+  return a;
+}
+
+// Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
+bool Peer::place_body(uint64_t now) {
+  if (on_nav_ && cfg_.pose == 0) return nav_place(now);
+  if (!host_pos_.has_pos || !trail_.size()) return false;
+  float hx = host_pos_.x, hy = host_pos_.y;
+  size_t idx = 0;
+  float d = 0;
+  trail_.farthest_from(hx, hy, &idx, &d);
+  // Wait a little while the host has not walked far yet, so bots don't appear on top of it.
+  if (d < 15 && now - spawned_at_ < 12000 && !respawns_) return false;
+  // Pick the trail spot that is far from the host and from the other bots: score =
+  // min(distance to host, 2 x distance to the nearest bot). With no other bot this is the
+  // farthest spot.
+  {
+    float best = -1;
+    size_t n = trail_.size();
+    for (size_t i = 0; i < n; i++) {
+      const float* q = trail_.at(i);
+      float dh = std::hypot(q[0] - hx, q[1] - hy);
+      float sc = std::min(dh, 2.0f * nearest_bot(q[0], q[1]));
+      if (sc > best) best = sc, idx = i;
+    }
+  }
+  trail_pos_ = double(idx);
+  trail_dir_ = (idx > 0 ? -1 : 1) * ((cfg_.slot & 1) ? -1 : 1);  // odd bots set off the other way
+  placed_ = true;
+  last_move_ = now;
+  body_.x = trail_.at(idx)[0], body_.y = trail_.at(idx)[1], body_.z = trail_.at(idx)[2];
+  const float* p = &body_.x;
+  float pz = body_.z;
+  LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), body_.x, body_.y,
+       pz, double(std::hypot(body_.x - hx, body_.y - hy)), trail_.size());
+  (void)p;
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
+  relevant_ = true;
+  return true;
+}
+
+// Our player's movement frame: a spot (or a walk) on the trail the host's player left, sent
+// with the host's own clock so the host plays it back like any remote player.
+std::vector<uint8_t> Peer::body_frame(uint64_t now) {
+  bool nav = on_nav_ && cfg_.pose == 0;
+  if (!host_pos_.has_pos || (!trail_.size() && !nav)) return {};
+  float hx = host_pos_.x, hy = host_pos_.y;
+  auto dist_to_host = [&]() { return std::hypot(body_.x - hx, body_.y - hy); };
+  if (!placed_ && (dead_ || !place_body(now))) return {};  // a dead bot is placed at respawn
+  float dt = float(now - last_move_) / 1000.0f;
+  last_move_ = now;
+  if (dead_ || stun_step_) {
+    body_.speed = 0;
+  } else if (nav) {
+    nav_step(now, std::min(dt, 0.5f));
+  } else if (cfg_.pose == 0) {
+    // Walk to and fro along the trail; when the host is near, walk the way that leads away, or
+    // stand if neither does.
+    // About 2 m/s, the Deck's walking pace; each bot a bit different so they don't bunch up.
+    float pace = 1.6f + 0.15f * float(cfg_.slot % 6);
+    float step = pace * std::min(dt, 0.5f);
+    bool walk = true;
+    float d0 = dist_to_host();
+    if (d0 < 20) {
+      auto probe = [&](int dir) {
+        double p = trail_pos_;
+        int dd = dir;
+        float x = 0, y = 0, z = 0, fx = 0, fy = 0;
+        trail_.walk(p, dd, 3.0f, &x, &y, &z, &fx, &fy);
+        return std::hypot(x - hx, y - hy);
+      };
+      float ahead = probe(trail_dir_), back = probe(-trail_dir_);
+      if (back > ahead) trail_dir_ = -trail_dir_;
+      walk = std::max(ahead, back) > d0 + 0.5f;
+    } else if (nearest_bot(body_.x, body_.y) < 6 && now - turned_at_ > 4000) {
+      // Another bot close by: turn round if the way ahead keeps us near it.
+      double p = trail_pos_;
+      int dd = trail_dir_;
+      float x = 0, y = 0, z = 0, fx = 0, fy = 0;
+      trail_.walk(p, dd, 3.0f, &x, &y, &z, &fx, &fy);
+      if (nearest_bot(x, y) < nearest_bot(body_.x, body_.y) + 1.0f) {
+        trail_dir_ = -trail_dir_;
+        turned_at_ = now;
+      }
+    }
+    body_.speed = walk ? 0.2f : 0;
+    if (walk) trail_.walk(trail_pos_, trail_dir_, step, &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
+  } else {
+    body_.speed = 0;
+    // Standing: when the host is within 20 m, go to the trail spot farthest from it.
+    size_t idx = 0;
+    float d = 0;
+    if (dist_to_host() < 20 && trail_.farthest_from(hx, hy, &idx, &d) && d > dist_to_host() + 5) {
+      trail_pos_ = double(idx);
+      const float* p = trail_.at(idx);
+      body_.x = p[0], body_.y = p[1], body_.z = p[2];
+    }
+  }
+  body_.t = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+  body_.ground = true;
+  return player_ds1(body_);
+}
+
+// ---- navmesh brain ----
+
+// A spot of its own: random walkable points scored by distance to the host and (double) to
+// the nearest other bot; the best of 80.
+bool Peer::nav_place(uint64_t now) {
+  NavMap& nm = nav_map();
+  float hx = host_pos_.x, hy = host_pos_.y, best = -1, p[3], bp[3] = {0, 0, 0};
+  for (int i = 0; i < 80; i++) {
+    if (!nm.random_point(seed_, p)) break;
+    float sc = std::min(float(std::hypot(p[0] - hx, p[1] - hy)), 2.0f * nearest_bot(p[0], p[1]));
+    sc = std::min(sc, 60.0f) + float(seed_ % 100) / 100.0f;  // past 60 m any spot will do
+    if (sc > best) best = sc, bp[0] = p[0], bp[1] = p[1], bp[2] = p[2];
+  }
+  if (best < 0) return false;
+  placed_ = true;
+  last_move_ = now;
+  body_.x = bp[0], body_.y = bp[1], body_.z = bp[2];
+  body_.fx = 1, body_.fy = 0;
+  route_.clear();
+  route_i_ = 0;
+  goal_at_ = 0;
+  LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
+       body_.z, double(std::hypot(body_.x - hx, body_.y - hy)));
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
+  relevant_ = true;
+  return true;
+}
+
+// A new place to walk to: 15-70 m away, on our walkable part, scored away from the host when
+// it is near and away from other bots.
+bool Peer::nav_new_goal(uint64_t now) {
+  NavMap& nm = nav_map();
+  goal_at_ = now;
+  float hx = host_pos_.x, hy = host_pos_.y;
+  bool host_near = std::hypot(body_.x - hx, body_.y - hy) < 25;
+  float me[3] = {body_.x, body_.y, body_.z}, p[3];
+  std::vector<float> best_route;
+  float best = -1e9f;
+  for (int i = 0, tried = 0; i < 60 && tried < 6; i++) {
+    if (!nm.random_point(seed_, p)) return false;
+    float d = std::hypot(p[0] - me[0], p[1] - me[1]);
+    if (d < 15 || d > 70) continue;
+    float sc = float(seed_ % 1000) / 100.0f;                                  // some taste of its own
+    if (host_near) sc += std::min(float(std::hypot(p[0] - hx, p[1] - hy)), 60.0f);  // away from the host
+    sc += std::min(nearest_bot(p[0], p[1]), 20.0f);
+    if (sc <= best) continue;
+    tried++;
+    std::vector<float> r;
+    if (!nm.walk_route(me, p, r)) {
+      routes_failed_++;
+      continue;
+    }
+    best = sc;
+    best_route.swap(r);
+  }
+  if (best_route.empty()) return false;
+  routes_ok_++;
+  route_.swap(best_route);
+  route_i_ = 1;  // waypoint 0 is where we stand
+  return true;
+}
+
+// One movement step along the route at this bot's pace; a new goal when it arrives, every
+// 40 s, when the host comes close, or when another bot is in the way.
+void Peer::nav_step(uint64_t now, float dt) {
+  float hx = host_pos_.x, hy = host_pos_.y;
+  float dh = std::hypot(body_.x - hx, body_.y - hy);
+  bool done = route_i_ * 3 >= route_.size();
+  bool stale = now - goal_at_ > 40000 || (dh < 12 && now - goal_at_ > 3000) ||
+               (nearest_bot(body_.x, body_.y) < 3 && now - goal_at_ > 2000);
+  if ((done || stale) && now - goal_at_ > 700) {
+    if (!nav_new_goal(now)) route_.clear(), route_i_ = 0;
+    done = route_i_ * 3 >= route_.size();
+  }
+  if (done) {
+    body_.speed = 0;
+    return;
+  }
+  float pace = 1.6f + 0.15f * float(cfg_.slot % 6);
+  float left = pace * dt;
+  while (left > 0 && route_i_ * 3 < route_.size()) {
+    const float* w = &route_[route_i_ * 3];
+    float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
+    if (d > 0.01f) body_.fx = dx / d, body_.fy = dy / d;
+    if (d <= left) {
+      body_.x = w[0], body_.y = w[1], body_.z = w[2];
+      left -= d;
+      route_i_++;
+    } else {
+      float k = left / d;
+      body_.x += dx * k, body_.y += dy * k, body_.z += (w[2] - body_.z) * k;
+      left = 0;
+    }
+  }
+  body_.speed = 0.2f;
+}
+
+float Peer::nearest_bot(float x, float y) const {
+  float best = 1e6f;
+  for (const Peer* o : all_peers()) {
+    if (o == this || !o->placed_ || o->dead_) continue;
+    best = std::min(best, float(std::hypot(o->body_.x - x, o->body_.y - y)));
+  }
+  return best;
+}
+
+std::string Peer::status() const {
+  static const char* names[] = {"probe", "syn", "connect", "participants", "joining", "joined", "live", "leaving", "gone"};
+  char s[400];
+  std::snprintf(s, sizeof s,
+                "%s (pid %u): %s, station %08x player %08x, msgs in %llu out %llu, host calls %llu, migrations %llu, "
+                "resends %llu, ids %d/%d, body %.1f %.1f %.1f (trail %zu, routes %d ok %d failed)",
+                cfg_.name.c_str(), cfg_.pid, names[(int)state_], my_station_, player_, (unsigned long long)rx_msgs_,
+                (unsigned long long)tx_msgs_, (unsigned long long)rmc_in_, (unsigned long long)migrations_in_,
+                (unsigned long long)resends_, idgen_answered_, idgen_asked_, double(body_.x), double(body_.y),
+                double(body_.z), trail_.size(), routes_ok_, routes_failed_);
+  return s;
+}
+
+}  // namespace acr::bots

@@ -19,13 +19,14 @@ class OnlineConfigServer {
   bool start();
   void poll();
   intptr_t fd() const { return listener_.fd(); }
-  std::string config_json() const;
+  // Server addresses as the client at client_ip should use them (0 = public_ip).
+  std::string config_json(uint32_t client_ip = 0) const;
   // Scans client_files_dir and builds the manifest. Called by start(); public for tests.
   bool load_client_files();
   const std::string& client_manifest() const { return manifest_; }
   // Returns the response for a request path (status line code, content type, body).
   struct Response { int code = 404; std::string type = "text/plain"; std::string body = "not found"; };
-  Response handle(const std::string& path) const;
+  Response handle(const std::string& path, uint32_t client_ip = 0) const;
  private:
   struct Client {
     std::string buf;

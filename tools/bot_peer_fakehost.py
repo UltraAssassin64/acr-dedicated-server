@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Scripted Net-Z host for testing `bot join` without the game: run the server, type
+`bot host 127.0.0.1:<port>` and `bot join`, and run this with the same port. It answers the way the
+real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends."""
+import socket, struct, sys, time, zlib
+PORT=int(sys.argv[1])
+s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
+HOSTSIG=0xccaa0152; SESS=0xbe
+def csum(b): 
+    w=len(b)//4; t=sum(struct.unpack_from("<%dI"%w,b)) & 0xffffffff
+    r=sum(b[w*4:]); r+= (t&255)+((t>>8)&255)+((t>>16)&255)+((t>>24)&255)
+    return r&255
+def pkt(t,flags,sess,sig,seq,payload=b"",csig=None,frag=0,vp=0x11):
+    b=bytes([vp,vp,t|(flags<<3),sess])+struct.pack("<IH",sig,seq)
+    if t in (0,1): b+=struct.pack("<I",csig or 0)
+    if t==2: b+=bytes([frag])
+    if flags&8: b+=struct.pack("<H",len(payload))
+    b+=payload; return b+bytes([csum(b)])
+def parse(d):
+    out=[];o=0
+    while o+11<=len(d):
+        p=d[o:]; t=p[2]&7; f=p[2]>>3; q=10+(4 if t in(0,1) else 0)+(1 if t==2 else 0)
+        if f&8: n=struct.unpack_from("<H",p,q)[0]; tot=q+2+n+1; pl=p[q+2:q+2+n]
+        else: tot=len(p); pl=p[q:-1]
+        if csum(p[:tot-1])!=p[tot-1]: print("BAD CHECKSUM", p[:tot].hex())
+        seq=struct.unpack_from("<H",p,8)[0]; sig=struct.unpack_from("<I",p,4)[0]
+        csig=struct.unpack_from("<I",p,10)[0] if t in(0,1) else None
+        frag=p[q-1] if t==2 else 0
+        out.append(dict(t=t,f=f,sess=p[3],sig=sig,seq=seq,csig=csig,pl=pl,frag=frag,vp=p[0])); o+=tot
+    return out
+def frame(m): b=struct.pack("<I",len(m))+m; return b+bytes([csum(b)])
+def unframe(d):
+    o=0;r=[]
+    while o+4<=len(d):
+        n=struct.unpack_from("<I",d,o)[0]
+        if n==0: break
+        fb=d[o:o+4+n]
+        if csum(fb)!=d[o+4+n]: print("BAD FRAME CHECKSUM")
+        r.append(d[o+4:o+4+n]); o+=5+n
+    return r
+def bundle(ms): return b"\x0f"+b"".join(struct.pack("<I",len(m))+m for m in ms)+b"\0\0\0\0"
+peer=None; jsig=None; jsess=None; rel=1; got=[]; done=False
+def send(b): s.sendto(b,peer)
+def rsend(msg):
+    global rel
+    send(pkt(2,14,SESS,jsig,rel,b"\0"+frame(msg))); rel+=1
+def u32(b,o): return struct.unpack_from("<I",b,o)[0]
+JOINER=0x00c00002; HOST=0x00c00001
+gens=[0x01400013,0x01400017,0x0140001c,0x01400023,0x01400005]
+idcalls={}
+t_end=time.time()+float(sys.argv[2]) if len(sys.argv)>2 else time.time()+12; migrated=False; t_join=None
+
+def ds1_pos(x,y,t):
+    # NetPlayer ds1 holding NetPos only (see src/bots/move.h)
+    bits="11"
+    for v in (int(round(x*100))&0xffff, int(round(y*100))&0xffff, 1):
+        for b in struct.pack("<H",v): bits+=f"{b:08b}"
+    for b in struct.pack("<f",t): bits+=f"{b:08b}"
+    bits+="00"; bits+="0"*(-len(bits)%8)
+    return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+def read_pos(d):
+    bits="".join(f"{b:08b}" for b in d)
+    if bits[:2]!="11": return None
+    by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
+    x,y=struct.unpack("<hh",by(2,32)); t=struct.unpack("<f",by(50,32))[0]
+    return x/100,y/100,round(t,2)
+host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
+def handle(m):
+    global t_join
+    got.append(m)
+    t=m[0]
+    if t==0x0f:
+        o=1
+        while o+4<=len(m):
+            n=u32(m,o)
+            if n==0: break
+            handle(m[o+4:o+4+n]); o+=4+n
+        return
+    if t==20:
+        n=struct.unpack_from("<H",m,5)[0]; print("GET_PARTICIPANTS", m[7:6+n].decode(errors="replace"))
+        rsend(bytes.fromhex("150100000000"))
+    elif t==0:
+        print("JOIN_REQUEST", m.hex())
+        # host opens its direction, then accepts
+        send(pkt(0,12,0,0,0))
+        t_join=time.time()
+    elif t==10:
+        call=struct.unpack_from("<H",m,1)[0]; tgt=u32(m,11); meth=struct.unpack_from("<H",m,15)[0]
+        if tgt in gens and meth==4:
+            cls=tgt&0x3fffff
+            rsend(bundle([b"\x02"+struct.pack("<I",tgt)+b"\x01"+bytes.fromhex("01020000feff3f00"),
+                          b"\x0b"+struct.pack("<H",call)+bytes.fromhex("01000600")+struct.pack("<II",0x101,0x201)]))
+        elif meth==102: print("SKIN PICK", m.hex())
+        elif meth==122:
+            print("ASK SPAWN", m[17:].hex())
+            rsend(bundle([bytes.fromhex("0a0100070800000100c000010080067c00")+bytes.fromhex("0ef49a0f8180000000")]))
+        elif meth==123:
+            print("TELL SPAWNED", m[17:].hex())
+            rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
+        elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
+        elif meth in (28,41): print("RMC", meth, m[17:].hex())
+    elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
+        p=read_pos(m[6:])
+        if p and (p[0] or p[1]): bot_pos.append(p)
+    elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
+    elif t==0x11: print("MIGRATION", m.hex())
+    elif t==0x0d: print("FETCH", m.hex())
+while time.time()<t_end:
+    if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
+        last_host[0]=time.time(); host_walk[0]+=0.2
+        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(-10+host_walk[0],40.0,100+host_walk[0]))
+    if t_join and not killed[0] and time.time()-t_join>9 and jsig is not None:
+        killed[0]=True; print("KILL the bot")
+        rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00e1ca804300000000000000000d0401"))
+    try: d,a=s.recvfrom(4096)
+    except socket.timeout:
+        if t_join and not migrated and time.time()-t_join>4:
+            migrated=True
+            rsend(bundle([bytes.fromhex("113f00")+struct.pack("<III",HOST,0x06000018,JOINER)+bytes.fromhex("03010000000200c000")]))
+        continue
+    peer=a
+    for p in parse(d):
+        if p["vp"]==0x51:
+            print("PROBE", p["pl"].hex()); send(pkt(5,0,0,0,0,b"\x01"+struct.pack("<I",9508)+p["pl"][5:9]+b"\0"*4,vp=0x51)); continue
+        t,f=p["t"],p["f"]
+        if t==0 and not f&1:
+            send(pkt(0,9,0,0,0,csig=HOSTSIG))
+        elif t==0 and f&1:
+            print("SYN-ACK from bot csig %08x"%p["csig"]); 
+            send(pkt(1,14,SESS,p["csig"],rel,b"\0"+struct.pack("<III",8,HOST,JOINER),csig=HOSTSIG)); rel+=1
+            rsend(bundle([bytes.fromhex("01")+b"\x01"+struct.pack("<II",JOINER,HOST),
+                bytes.fromhex("130f00")+struct.pack("<II",JOINER,HOST)+b"\x02"+b"\0"*8,
+                bytes.fromhex("110f00")+struct.pack("<III",HOST,JOINER,JOINER)+bytes.fromhex("0300000000")]))
+            rsend(bundle([bytes.fromhex("12")+struct.pack("<II",g,HOST)+b"\x02"+bytes.fromhex("0101000000feff3f00") for g in gens]
+                         +[bytes.fromhex("12")+struct.pack("<II",0x04800003,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x06400001,HOST)+b"\x02\x01",
+                           bytes.fromhex("12")+struct.pack("<II",0x06800001,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x05c00001,HOST)+b"\x02\x01"]))
+        elif t==1 and not f&1:
+            jsig=p["csig"]; jsess=p["sess"]; print("CONNECT from bot sess %02x sig ok %s"%(p["sess"], p["sig"]==HOSTSIG))
+            send(pkt(1,9,SESS,jsig,p["seq"],b"\0"))
+        elif t==1: print("CONNECT-ACK from bot", p["pl"].hex())
+        elif t==2 and f&1: pass
+        elif t==2:
+            if f&2: send(pkt(2,9,SESS,jsig,p["seq"],frag=p["frag"]))
+            pl=p["pl"]; data=pl[1:] if pl[0]==0 else zlib.decompress(pl[1:])
+            for m in unframe(data): handle(m)
+        elif t==4 and f&4: send(pkt(4,9,SESS,jsig,p["seq"]))
+        elif t==3: print("DISCONNECT"); send(pkt(3,9,SESS,jsig,p["seq"]))
+types={}
+for m in got: types[m[0]]=types.get(m[0],0)+1
+if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))
+print("message types from bot:", {hex(k):v for k,v in types.items()})
