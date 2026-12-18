@@ -702,6 +702,14 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       break;
     }
     case kUpdate:
+      // The host player's m_MainTargetData (ds2 member 13, alone in the update: 8e + u32 + 00).
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() >= 11 && m[5] == 2 && m[6] == 0x8e) {
+        host_target_ = rd32(m, 7);
+        target_check_at_ = now_ + 1000;
+      }
+      // NetGameInfo m_Contracts (ds2 member 0) changed: work out our target a moment later.
+      if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && (m[6] & 0xc0) == 0xc0)
+        target_check_at_ = now_ + 1000;
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 1) {
         host_ds1_.assign(m.begin() + 6, m.end());
         auto p = read_player_ds1(host_ds1_);
@@ -981,6 +989,21 @@ void Peer::timers(uint64_t now) {
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
       post_respawn_step_ = 2;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
+    }
+    // Our m_MainTargetData (ds2 member 13): the Deck set it to its contract target about 2 s
+    // after contracts changed; the target's HUD shows the pursuer from it. We don't decode the
+    // contract list yet: with two players the bot hunts the host unless the host hunts the bot.
+    if (target_check_at_ && now >= target_check_at_ && spawned_) {
+      target_check_at_ = 0;
+      uint32_t want = (host_target_ == player_) ? 0 : host_player_;
+      if (want != my_target_) {
+        my_target_ = want;
+        std::vector<uint8_t> d{0x8e};
+        put32(d, want);
+        d.push_back(0);
+        send_msgs({update(player_, 2, d)});
+        LOGI("[bot %s] target %08x", cfg_.name.c_str(), want);
+      }
     }
     // The Deck switched its move replication mode back to 0 about 4 s after spawning.
     if (spawned_ && !move_mode_sent_ && now - spawned_at_ >= 4300) {
