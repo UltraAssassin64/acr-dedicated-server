@@ -50,6 +50,8 @@ struct App::Impl {
   std::deque<std::string> commands;
   net::Endpoint bot_host_override;
   bool bot_logs = true, bot_skins = true;
+  struct Retry { bots::PeerConfig cfg; uint64_t at; int left; };
+  std::vector<Retry> retries;  // bots the host turned away while busy
   size_t next_skin = 0;
   void run_command(const std::string& line);
   void bot_join(std::vector<std::string> args);
@@ -226,8 +228,46 @@ void App::poll(int timeout_ms) {
     uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now().time_since_epoch()).count();
     for (auto& p : d_->peers) p->poll(now);
+  }
+  if (!d_->retries.empty()) {
+    uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (auto it = d_->retries.begin(); it != d_->retries.end();) {
+      if (now < it->at) { ++it; continue; }
+      auto peer = std::make_unique<bots::Peer>(it->cfg);
+      if (peer->start()) {
+        d_->peers.push_back(std::move(peer));
+        it->at = UINT64_MAX;  // keeps the tries count until this attempt ends
+        ++it;
+      } else {
+        it = d_->retries.erase(it);
+      }
+    }
+  }
+  if (!d_->peers.empty()) {
+    uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
     for (auto it = d_->peers.begin(); it != d_->peers.end();) {
       if ((*it)->finished()) {
+        if ((*it)->refused_busy()) {
+          int left = 12;
+          for (auto& r : d_->retries) if (r.cfg.pid == (*it)->config().pid) left = r.left;
+          d_->retries.erase(std::remove_if(d_->retries.begin(), d_->retries.end(),
+                                           [&](const Impl::Retry& r) { return r.cfg.pid == (*it)->config().pid; }),
+                            d_->retries.end());
+          if (left > 0) {
+            auto c = (*it)->config();
+            c.delay_ms = 0;
+            d_->retries.push_back({c, now + 5000, left - 1});
+            LOGI("[bot] %s: trying again in 5 s (%d tries left; bot leave stops it)", c.name.c_str(), left);
+          }
+        }
+        else {
+          uint32_t pid = (*it)->config().pid;
+          d_->retries.erase(std::remove_if(d_->retries.begin(), d_->retries.end(),
+                                           [&](const Impl::Retry& r) { return r.cfg.pid == pid; }),
+                            d_->retries.end());
+        }
         LOGI("[bot] %s is out of the match", (*it)->config().name.c_str());
         it = d_->peers.erase(it);
       } else {
@@ -375,6 +415,7 @@ void App::Impl::run_command(const std::string& line) {
     bot_join(args);
   } else if (sub == "leave" || sub == "remove") {
     bool all = args.empty() || args[0] == "all";
+    retries.clear();
     for (auto& p : peers) {
       bool match = all;
       for (auto& a : args) {

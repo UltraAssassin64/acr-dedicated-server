@@ -55,6 +55,8 @@ class Peer {
   void leave();                    // DELETE our objects, DISCONNECT
   bool finished() const { return state_ == State::Gone; }
   std::string status() const;
+  // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
+  bool refused_busy() const { return refused_code_ == 0x80650002; }
   const PeerConfig& config() const { return cfg_; }
 
  private:
@@ -124,6 +126,7 @@ class Peer {
   int clock_sent_ = 0;
   uint64_t last_clock_ = 0, last_ds1_ = 0;
   bool skin_sent_ = false;
+  uint32_t refused_code_ = 0;
   // counters for status
   uint64_t rx_msgs_ = 0, tx_msgs_ = 0, migrations_in_ = 0, rmc_in_ = 0, resends_ = 0;
 };

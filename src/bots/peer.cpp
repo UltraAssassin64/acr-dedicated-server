@@ -589,7 +589,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         LOGI("[bot %s] JOINED the match: station %08x (host station %08x)", cfg_.name.c_str(), my_station_,
              host_station_);
       } else {
-        LOGW("[bot %s] the host refused the join: %s", cfg_.name.c_str(), hex(m).c_str());
+        if (m.size() >= 6) refused_code_ = rd32(m, 2);
+        LOGW("[bot %s] the host refused the join: %s%s", cfg_.name.c_str(), hex(m).c_str(),
+             refused_busy() ? " (its game is busy and not taking joins right now)" : "");
         state_ = State::Gone;
       }
       break;
