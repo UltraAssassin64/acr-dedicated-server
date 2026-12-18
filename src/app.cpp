@@ -380,6 +380,7 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.skin = bot_skins ? kSkins[next_skin++ % sizeof kSkins] : 0;
     pc.delay_ms = (uint32_t)(i * 2500);
     pc.pose = bot_pose;
+    pc.slot = int(peers.size());
     if (bot_logs) pc.log_path = "bot-" + a->name + ".peerlog.txt";
     auto peer = std::make_unique<bots::Peer>(pc);
     if (!peer->start()) {

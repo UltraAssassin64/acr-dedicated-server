@@ -34,6 +34,12 @@ std::vector<uint8_t> join_request(uint32_t pid);
 // Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
 std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
 std::vector<uint8_t> unhex(const char* h);
+struct ContractList {
+  bool ok = false;
+  std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
+};
+ContractList read_contracts(const std::vector<uint8_t>& ds2);
+std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z);
 
@@ -48,7 +54,8 @@ struct PeerConfig {
   // (a body inside yours), 2 stand at the trail point farthest from the host, 3 old idle frame (no position)
   int pose = 0;
   bool give_back_npcs = true;  // migrate objects the host hands us straight back
-  uint32_t delay_ms = 0;       // wait before joining (several bots join one after another)
+  uint32_t delay_ms = 0;
+  int slot = 0;                // bot number in the match (spreads the bodies out)       // wait before joining (several bots join one after another)
 };
 
 class Peer {
@@ -155,7 +162,9 @@ class Peer {
   uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;
-  uint32_t host_target_ = 0, my_target_ = 0;
+  uint32_t host_target_ = 0, my_target_ = 0, contract_target_ = 0;
+  bool contracts_ok_ = false;
+  bool place_body(uint64_t now);
   uint64_t target_check_at_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);
   // counters for status

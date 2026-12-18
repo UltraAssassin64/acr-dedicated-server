@@ -325,6 +325,14 @@ static void test_bot_move() {
     auto f = [](uint32_t bits) { float v; std::memcpy(&v, &bits, 4); return v; };
     CHECK(getting_relevant_args(f(0xc19d4a35u), f(0x4225c35eu), f(0x36c60000u)) ==
           acr::bots::unhex("00000080bf0e000400354a9dc15ec325420000c636"));
+    // Contract lists the host sent (capture 2) and an empty one.
+    auto cl = read_contracts(acr::bots::unhex("c3400040004000804030014040b00140"));
+    CHECK(cl.ok && cl.list.size() == 1 && cl.list[0].first == 0x05c00001 && cl.list[0].second == 0x05c00201);
+    cl = read_contracts(acr::bots::unhex("c080000000"));
+    CHECK(cl.ok && cl.list.empty());
+    // PostRespawn as the Deck sent it (at -4.00 37.00, facing -0.62 -0.78, 266.845 s).
+    CHECK(post_respawn_args(-4.0f, 37.0f, 0.0f, -0.62f, -0.78f, 266845) ==
+          acr::bots::unhex("70fe740e0100c2ffb2ff01005d1204000000000000"));
     // Character pick of the Renegade, as the Deck sent it.
     CHECK(skin_pick_args(0x05c00101, 0x42) ==
           acr::bots::unhex("0101c005423d000f00000000000000000000000000000000000000000000000000000000ed1d0f0065230f000000000000000000aaf0a15f000000ff729371ca000000ff00"));

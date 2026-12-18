@@ -286,6 +286,7 @@ void Peer::log_line(char dir, const uint8_t* d, size_t n) {
   if (!log_) return;
   std::fprintf(log_, "%llu 0 %c %s len %lu %s\n", (unsigned long long)now_, dir, cfg_.host.str().c_str(), (unsigned long)n,
                hex(d, n).c_str());
+  std::fflush(log_);
 }
 
 void Peer::send_raw(const std::vector<uint8_t>& wire) {
@@ -707,9 +708,18 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         host_target_ = rd32(m, 7);
         target_check_at_ = now_ + 1000;
       }
-      // NetGameInfo m_Contracts (ds2 member 0) changed: work out our target a moment later.
-      if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && (m[6] & 0xc0) == 0xc0)
+      // NetGameInfo m_Contracts (ds2 member 0) changed: take our target from it a moment later.
+      if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && (m[6] & 0xc0) == 0xc0) {
+        std::vector<uint8_t> d(m.begin() + 6, m.end());
+        auto cs = read_contracts(d);
+        if (cs.ok) {
+          contracts_ok_ = true;
+          contract_target_ = 0;
+          for (auto& e : cs.list)
+            if (e.first == player_) contract_target_ = e.second;
+        }
         target_check_at_ = now_ + 1000;
+      }
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 1) {
         host_ds1_.assign(m.begin() + 6, m.end());
         auto p = read_player_ds1(host_ds1_);
@@ -808,6 +818,9 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   respawned_at_ = now_;
   post_respawn_step_ = 1;
   placed_ = false;  // a new spot on the trail, announced again
+  place_body(now_);
+  uint32_t ms = uint32_t((host_pos_.t + float(now_ - host_pos_at_) / 1000.0f) * 1000.0f);
+  send_msgs({rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms))});
   respawns_++;
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
@@ -995,7 +1008,7 @@ void Peer::timers(uint64_t now) {
     // contract list yet: with two players the bot hunts the host unless the host hunts the bot.
     if (target_check_at_ && now >= target_check_at_ && spawned_) {
       target_check_at_ = 0;
-      uint32_t want = (host_target_ == player_) ? 0 : host_player_;
+      uint32_t want = contracts_ok_ ? contract_target_ : (host_target_ == player_ ? 0 : host_player_);
       if (want != my_target_) {
         my_target_ = want;
         std::vector<uint8_t> d{0x8e};
@@ -1043,6 +1056,49 @@ void Peer::leave() {
   LOGI("[bot %s] leaving the match", cfg_.name.c_str());
 }
 
+// NetGameInfo m_Contracts update (ds2, member 0 first): bits {1, skip 0 = 1}, u16 length, then
+// that many bytes: {u16 1, u16 count, count x {u8 2, u32 hunter, u32 target}}.
+ContractList read_contracts(const std::vector<uint8_t>& d) {
+  ContractList r;
+  auto bit = [&](size_t n) { return (d[n >> 3] >> (7 - (n & 7))) & 1; };
+  auto byte_at = [&](size_t n) {
+    uint8_t v = 0;
+    for (int i = 0; i < 8; i++) v = uint8_t((v << 1) | bit(n + i));
+    return v;
+  };
+  if (d.size() < 3 || !bit(0) || !bit(1)) return r;
+  size_t len = byte_at(2) | (size_t(byte_at(10)) << 8);
+  if (18 + len * 8 > d.size() * 8) return r;
+  std::vector<uint8_t> in(len);
+  for (size_t i = 0; i < len; i++) in[i] = byte_at(18 + 8 * i);
+  if (len < 4) {
+    r.ok = len == 2 || len == 0;
+    return r;
+  }
+  size_t count = rd16(in, 2);
+  if (4 + count * 9 > in.size()) return r;
+  for (size_t i = 0; i < count; i++) r.list.push_back({rd32(in, 4 + 9 * i + 1), rd32(in, 4 + 9 * i + 5)});
+  r.ok = true;
+  return r;
+}
+
+// S2C_PostRespawn (RMC 27 on our player, flags 207), as the Deck sent it after TellServerSpawnIsDone:
+// {s16 x*100, s16 y*100, u16 z*100+1, s16 fx*100, s16 fy*100, u16 1, u32 time ms, u32 0, u8 0}.
+std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms) {
+  std::vector<uint8_t> a;
+  auto s16 = [&](double v) { put16(a, uint16_t(int16_t(std::max(-32768.0, std::min(32767.0, std::round(v)))))); };
+  s16(x * 100.0);
+  s16(y * 100.0);
+  put16(a, uint16_t(int16_t(std::lround(z * 100.0) + 1)));
+  s16(fx * 100.0);
+  s16(fy * 100.0);
+  put16(a, 1);
+  put32(a, time_ms);
+  put32(a, 0);
+  a.push_back(0);
+  return a;
+}
+
 // S2C_GettingRelevant (RMC 25 on our own player), as the Deck sent it once its body was in the
 // world: {u8 0, f32 -1, u16 14, u16 4, f32 x, y, z}.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
@@ -1061,29 +1117,42 @@ std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
   return a;
 }
 
+// Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
+bool Peer::place_body(uint64_t now) {
+  if (!host_pos_.has_pos || !trail_.size()) return false;
+  float hx = host_pos_.x, hy = host_pos_.y;
+  size_t idx = 0;
+  float d = 0;
+  trail_.farthest_from(hx, hy, &idx, &d);
+  // Wait a little while the host has not walked far yet, so bots don't appear on top of it.
+  if (d < 15 && now - spawned_at_ < 12000 && !respawns_) return false;
+  trail_pos_ = double(idx);
+  trail_dir_ = idx > 0 ? -1 : 1;
+  placed_ = true;
+  last_move_ = now;
+  body_.x = trail_.at(idx)[0], body_.y = trail_.at(idx)[1], body_.z = trail_.at(idx)[2];
+  // Several bots: each one a few metres further along the trail (towards the host's start).
+  if (cfg_.slot) {
+    int dir = -1;
+    trail_.walk(trail_pos_, dir, 4.0f * float(cfg_.slot), &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
+  }
+  const float* p = &body_.x;
+  float pz = body_.z;
+  LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), body_.x, body_.y,
+       pz, double(std::hypot(body_.x - hx, body_.y - hy)), trail_.size());
+  (void)p;
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
+  relevant_ = true;
+  return true;
+}
+
 // Our player's movement frame: a spot (or a walk) on the trail the host's player left, sent
 // with the host's own clock so the host plays it back like any remote player.
 std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (!host_pos_.has_pos || !trail_.size()) return {};
   float hx = host_pos_.x, hy = host_pos_.y;
   auto dist_to_host = [&]() { return std::hypot(body_.x - hx, body_.y - hy); };
-  if (!placed_) {
-    size_t idx = 0;
-    float d = 0;
-    trail_.farthest_from(hx, hy, &idx, &d);
-    // The Deck announced its body right after spawning; place at once (the walk/stand logic
-    // moves away from the host).
-    trail_pos_ = double(idx);
-    trail_dir_ = idx > 0 ? -1 : 1;
-    placed_ = true;
-    last_move_ = now;
-    const float* p = trail_.at(idx);
-    body_.x = p[0], body_.y = p[1], body_.z = p[2];
-    LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), p[0], p[1], p[2],
-         double(d), trail_.size());
-    send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(p[0], p[1], p[2]))});
-    relevant_ = true;
-  }
+  if (!placed_ && !place_body(now)) return {};
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
   if (dead_) {
