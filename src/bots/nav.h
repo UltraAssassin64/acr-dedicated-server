@@ -14,6 +14,7 @@ class NavMap {
   // Reads a `nav dump` file. False (and a log line) when it can't.
   bool load(const std::string& path);
   bool loaded() const { return g_ != nullptr; }
+  bool has_ground(float x, float y, float z) const;
   const NavGraph* graph() const { return g_.get(); }
   const std::string& path() const { return path_; }
   // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
@@ -34,7 +35,14 @@ class NavMap {
   std::string path_;
 };
 
-// The map all bots of this server use (one at a time).
+// The map the bots use now. With several maps loaded (a folder of dumps) it is the one whose
+// navmesh lies under the host's player (nav_select).
 NavMap& nav_map();
+// Loads one dump file, or every *.txt dump in a folder. Returns how many maps loaded.
+int nav_load(const std::string& file_or_folder);
+// Makes the map with ground under (x, y, z) current; true if one has (or the current one does).
+bool nav_select(float x, float y, float z);
+// "name (n triangles)" per loaded map, current first.
+std::string nav_list();
 
 }  // namespace acr::bots

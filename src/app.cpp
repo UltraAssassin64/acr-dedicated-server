@@ -117,7 +117,12 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->nat = std::make_unique<NatCheckServer>(c);
   d_->auth->set_packet_logging(c.verbose);
   d_->secure->set_packet_logging(c.verbose);
-  if (!c.bot_navmesh.empty()) bots::nav_map().load(c.bot_navmesh);
+  {
+    // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
+    std::error_code ec;
+    std::string nav = c.bot_navmesh.empty() ? (std::filesystem::path(c.data_dir) / "nav").string() : c.bot_navmesh;
+    if (!c.bot_navmesh.empty() || std::filesystem::is_directory(nav, ec)) bots::nav_load(nav);
+  }
 }
 
 App::~App() = default;
@@ -402,7 +407,7 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle  bot nav [file]");
+         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle  bot nav [file|folder]");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -455,11 +460,10 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("[bot] after spawning, bots %s (also the %zu already in)", what[bot_pose], peers.size());
   } else if (sub == "nav") {
     if (args.empty()) {
-      auto& nm = bots::nav_map();
-      if (nm.loaded()) LOGI("[bot] navmesh %s (%d triangles)", nm.path().c_str(), nm.graph()->tris);
-      else LOGI("[bot] no navmesh: bots walk where you walked. Load one: bot nav <file>");
-    } else if (bots::nav_map().load(args[0])) {
-      LOGI("[bot] bots now pick their own spots and routes on this navmesh (pose walk)");
+      LOGI("[bot] navmeshes: %s", bots::nav_list().c_str());
+      if (!bots::nav_map().loaded()) LOGI("[bot] without one, bots walk where you walked. Load: bot nav <file or folder>");
+    } else if (bots::nav_load(args[0]) > 0) {
+      LOGI("[bot] bots now pick their own spots and routes on the navmesh (pose walk); maps: %s", bots::nav_list().c_str());
     }
   } else if (sub == "skin" && !args.empty()) {
     bot_skins = args[0] == "on";

@@ -1,6 +1,8 @@
 #include "bots/nav.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -10,9 +12,68 @@
 
 namespace acr::bots {
 
+static std::vector<std::unique_ptr<NavMap>>& maps() {
+  static std::vector<std::unique_ptr<NavMap>> v;
+  return v;
+}
+static size_t g_current = 0;
+
 NavMap& nav_map() {
-  static NavMap m;
-  return m;
+  static NavMap none;
+  auto& v = maps();
+  return g_current < v.size() ? *v[g_current] : none;
+}
+
+int nav_load(const std::string& p) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  std::vector<std::string> files;
+  if (fs::is_directory(p, ec)) {
+    for (auto& e : fs::directory_iterator(p, ec))
+      if (e.is_regular_file() && e.path().extension() == ".txt") files.push_back(e.path().string());
+    std::sort(files.begin(), files.end());
+  } else {
+    files.push_back(p);
+  }
+  int n = 0;
+  for (auto& f : files) {
+    auto& v = maps();
+    v.erase(std::remove_if(v.begin(), v.end(), [&](auto& m) { return m->path() == f; }), v.end());
+    auto m = std::make_unique<NavMap>();
+    if (!m->load(f)) continue;
+    v.push_back(std::move(m));
+    g_current = v.size() - 1;  // the newest load is current until a host position picks one
+    n++;
+  }
+  if (files.empty()) LOGW("[nav] no navmesh dumps (*.txt) in %s", p.c_str());
+  return n;
+}
+
+bool NavMap::has_ground(float x, float y, float z) const {
+  return g_ && nav_locate(g_.get(), x, y, z, 2.0f, false) >= 0;
+}
+
+bool nav_select(float x, float y, float z) {
+  auto& v = maps();
+  if (g_current < v.size() && v[g_current]->has_ground(x, y, z)) return true;
+  for (size_t i = 0; i < v.size(); i++) {
+    if (i != g_current && v[i]->has_ground(x, y, z)) {
+      g_current = i;
+      LOGI("[nav] this match is on %s", v[i]->path().c_str());
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string nav_list() {
+  std::string s;
+  auto& v = maps();
+  for (size_t i = 0; i < v.size(); i++) {
+    if (!s.empty()) s += ", ";
+    s += v[i]->path() + " (" + std::to_string(v[i]->graph()->tris) + " triangles)" + (i == g_current ? " [current]" : "");
+  }
+  return s.empty() ? "none" : s;
 }
 
 bool NavMap::load(const std::string& path) {

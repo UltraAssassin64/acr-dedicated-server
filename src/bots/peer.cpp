@@ -770,6 +770,14 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (p.has_pos && (p.x != 0 || p.y != 0 || p.t != 0)) {
           host_pos_ = p;
           host_pos_at_ = now_;
+          if (now_ - nav_checked_at_ > 5000) {  // which map are we on? (any loaded navmesh under the host)
+            nav_checked_at_ = now_;
+            bool on = nav_select(p.x, p.y, p.z);
+            if (on != on_nav_)
+              LOGI("[bot %s] %s", cfg_.name.c_str(), on ? "this map has a navmesh: walking my own routes"
+                                                        : "no navmesh for this map: walking where you walked");
+            on_nav_ = on;
+          }
           trail_.add(p.x, p.y, p.z);
         }
       }
@@ -1249,7 +1257,7 @@ std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
 
 // Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
 bool Peer::place_body(uint64_t now) {
-  if (nav_map().loaded() && cfg_.pose == 0) return nav_place(now);
+  if (on_nav_ && cfg_.pose == 0) return nav_place(now);
   if (!host_pos_.has_pos || !trail_.size()) return false;
   float hx = host_pos_.x, hy = host_pos_.y;
   size_t idx = 0;
@@ -1288,7 +1296,7 @@ bool Peer::place_body(uint64_t now) {
 // Our player's movement frame: a spot (or a walk) on the trail the host's player left, sent
 // with the host's own clock so the host plays it back like any remote player.
 std::vector<uint8_t> Peer::body_frame(uint64_t now) {
-  bool nav = nav_map().loaded() && cfg_.pose == 0;
+  bool nav = on_nav_ && cfg_.pose == 0;
   if (!host_pos_.has_pos || (!trail_.size() && !nav)) return {};
   float hx = host_pos_.x, hy = host_pos_.y;
   auto dist_to_host = [&]() { return std::hypot(body_.x - hx, body_.y - hy); };
@@ -1297,7 +1305,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   last_move_ = now;
   if (dead_ || stun_step_) {
     body_.speed = 0;
-  } else if (cfg_.pose == 0 && nav_map().loaded()) {
+  } else if (nav) {
     nav_step(now, std::min(dt, 0.5f));
   } else if (cfg_.pose == 0) {
     // Walk to and fro along the trail; when the host is near, walk the way that leads away, or

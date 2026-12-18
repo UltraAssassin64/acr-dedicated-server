@@ -182,9 +182,10 @@ class Peer {
   bool nav_new_goal(uint64_t now);
   std::vector<float> route_;  // waypoints xyz
   size_t route_i_ = 0;        // next waypoint
-  uint64_t goal_at_ = 0;
+  uint64_t goal_at_ = 0, nav_checked_at_ = 0;
   uint32_t seed_ = 1;
   int routes_ok_ = 0, routes_failed_ = 0;
+  bool on_nav_ = false;  // a loaded navmesh has ground under the host
   uint64_t target_check_at_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);
   // counters for status
