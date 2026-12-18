@@ -52,7 +52,7 @@ enum : uint8_t {
   kRmcResponse = 11, kFetch = 13, kBundle = 15, kMigration = 17, kCreateDuplica = 18, kCreatePromote = 19,
   kGetParticipants = 20, kParticipants = 21, kEos = 0xff,
 };
-enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSound = 28,
+enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28,
                   kClsChatter = 35 };
 static constexpr uint8_t kVport = 0x11;      // DO stream, port 1
 static constexpr uint8_t kNatVport = 0x51;   // NAT probe stream
@@ -655,6 +655,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         session_clock_ = obj;
       } else if (cls == kClsGameInfo) {
         game_info_ = obj;
+      } else if (cls == kClsSpawn) {
+        spawn_mgr_ = obj;
+      } else if (cls == kClsPlayer && rd32(m, 5) == host_station_ && !host_player_) {
+        host_player_ = obj;
       }
       break;
     }
@@ -667,8 +671,24 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       break;
     }
-    case kRmcCall:
+    case kRmcCall: {
       rmc_in_++;
+      uint32_t target = rd32(m, 11);
+      uint16_t method = rd16(m, 15);
+      std::vector<uint8_t> args(m.size() > 17 ? m.begin() + 17 : m.end(), m.end());
+      if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
+        tell_spawned(args);  // AnswerSpawnPointToDuplica
+      } else if (method == 18 && target == player_ && player_ && host_player_) {
+        // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
+        out.push_back(rmc_call(0x587, host_player_, 18, unhex("0103000000")));
+        if (!spawned_) LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
+        spawned_ = true;
+      }
+      break;
+    }
+    case kUpdate:
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 1)
+        host_ds1_.assign(m.begin() + 6, m.end());
       break;
     case kDelete: {
       uint32_t obj = rd32(m, 1);
@@ -729,6 +749,38 @@ void Peer::create_objects_c() {
   out.push_back(update(nsm_, 2, {0xa0, 0x00}));
   send_msgs(out);
   LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);
+}
+
+void Peer::ask_spawn() {
+  spawn_asked_ = true;
+  send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
+  // AskSpawnPointToServer: {u32 station index, u32 0, u32 0, u8 0, u32 1 (first spawn), u32 player, u32 count}
+  std::vector<uint8_t> a;
+  put32(a, my_station_ & 0x3fffff);
+  put32(a, 0);
+  put32(a, 0);
+  a.push_back(0);
+  put32(a, 1);
+  put32(a, player_);
+  put32(a, 1);
+  send_msgs({rmc_call(0x587, spawn_mgr_, 122, a)});
+  LOGI("[bot %s] asked the host for a spawn point", cfg_.name.c_str());
+}
+
+void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
+  if (answer.size() < 5) return;
+  spawn_told_ = true;
+  std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
+  t[4] &= 0xfc;  // the Deck echoed the answer with the low bits of the last byte cleared
+  std::vector<std::vector<uint8_t>> out;
+  out.push_back(rmc_call(0x587, spawn_mgr_, 123, t));  // TellServerSpawnIsDone
+  out.push_back(update(player_, 2, unhex("893fff000000")));
+  send_msgs(out);
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("00010081")), rmc_call(0x207, player_, 58, unhex("0001")),
+             rmc_call(0x207, player_, 17, unhex("0001")), update(player_, 2, unhex("b000"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("00010000"))});
+  send_msgs({rmc_call(0x3007, player_, 41, unhex("00010081"))});
+  LOGI("[bot %s] got spawn point %s, told the host it spawned", cfg_.name.c_str(), hex(answer).c_str());
 }
 
 void Peer::timers(uint64_t now) {
@@ -830,10 +882,13 @@ void Peer::timers(uint64_t now) {
   if (state_ == State::Live) {
     if (now - last_ds1_ >= 100) {
       last_ds1_ = now;
-      send_msgs({update(player_, 1, unhex(kPlayerDs1))}, false);
+      bool mirror = spawned_ && cfg_.pose == 1 && !host_ds1_.empty();
+      send_msgs({update(player_, 1, mirror ? host_ds1_ : unhex(kPlayerDs1))}, false);
     }
+    if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn();
     if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
       skin_sent_ = true;
+      spawn_at_ = now;
       auto a = skin_pick_args(player_, cfg_.skin);
       send_msgs({rmc_call(0x587, game_info_, 102, a)});
       LOGI("[bot %s] picked character %02x", cfg_.name.c_str(), cfg_.skin);

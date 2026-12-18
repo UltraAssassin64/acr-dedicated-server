@@ -75,6 +75,13 @@ def handle(m):
             rsend(bundle([b"\x02"+struct.pack("<I",tgt)+b"\x01"+bytes.fromhex("01020000feff3f00"),
                           b"\x0b"+struct.pack("<H",call)+bytes.fromhex("01000600")+struct.pack("<II",0x101,0x201)]))
         elif meth==102: print("SKIN PICK", m.hex())
+        elif meth==122:
+            print("ASK SPAWN", m[17:].hex())
+            rsend(bundle([bytes.fromhex("0a0100070800000100c000010080067c00")+bytes.fromhex("0ef49a0f8180000000")]))
+        elif meth==123:
+            print("TELL SPAWNED", m[17:].hex())
+            rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
+        elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
     elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
     elif t==0x11: print("MIGRATION", m.hex())
     elif t==0x0d: print("FETCH", m.hex())
@@ -99,7 +106,8 @@ while time.time()<t_end:
                 bytes.fromhex("130f00")+struct.pack("<II",JOINER,HOST)+b"\x02"+b"\0"*8,
                 bytes.fromhex("110f00")+struct.pack("<III",HOST,JOINER,JOINER)+bytes.fromhex("0300000000")]))
             rsend(bundle([bytes.fromhex("12")+struct.pack("<II",g,HOST)+b"\x02"+bytes.fromhex("0101000000feff3f00") for g in gens]
-                         +[bytes.fromhex("12")+struct.pack("<II",0x04800003,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x06400001,HOST)+b"\x02\x01"]))
+                         +[bytes.fromhex("12")+struct.pack("<II",0x04800003,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x06400001,HOST)+b"\x02\x01",
+                           bytes.fromhex("12")+struct.pack("<II",0x06800001,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x05c00001,HOST)+b"\x02\x01"]))
         elif t==1 and not f&1:
             jsig=p["csig"]; jsess=p["sess"]; print("CONNECT from bot sess %02x sig ok %s"%(p["sess"], p["sig"]==HOSTSIG))
             send(pkt(1,9,SESS,jsig,p["seq"],b"\0"))

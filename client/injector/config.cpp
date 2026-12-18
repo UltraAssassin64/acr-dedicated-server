@@ -44,6 +44,7 @@ bool InjectorConfig::load(const std::wstring& path) {
   offline_dir = ini_get(path, L"Offline", L"DataDir", offline_dir.c_str());
   offline_gamesettings = ini_get(path, L"Offline", L"GameSettings", offline_gamesettings.c_str());
   offline_verbose = ini_get_bool(path, L"Offline", L"Verbose", offline_verbose);
+  pb_skip_bots = ini_get_bool(path, L"Bots", L"PbSkipBots", pb_skip_bots);
   bot_test = ini_get_bool(path, L"Bots", L"Test", bot_test);
   bot_test_team = _wtoi(ini_get(path, L"Bots", L"TestTeam", L"-1").c_str());
   bot_test_join = _wtoi(ini_get(path, L"Bots", L"TestJoin", L"1").c_str());

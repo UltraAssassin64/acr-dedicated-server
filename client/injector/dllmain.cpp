@@ -16,6 +16,7 @@
 #include "input.h"
 #include "net_redirect.h"
 #include "offline.h"
+#include "pb_bots.h"
 #include "orbit_api.h"
 #include "../common/version.h"
 
@@ -61,6 +62,7 @@ void init(HMODULE self) {
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
   input_install();
+  if (g_cfg.pb_skip_bots) pb_bots_install();
   const bool research = g_cfg.console || !g_cfg.autorun.empty() || !g_cfg.net_log.empty() || !g_cfg.peer_log.empty();
   if (g_cfg.bot_test || g_cfg.probe || research) crash_log_install();
   if (g_cfg.bot_test) bot_test_install();

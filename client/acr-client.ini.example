@@ -60,6 +60,9 @@ GameSettings=acr-offline\gamesettings_c16233.cxb
 Verbose=false
 
 [Bots]
+; PbSkipBots: when this PC hosts, PunkBuster never kicks a bot run by the server (bot join); real players
+; are still checked. Bots cannot answer PunkBuster, so with 0 they are kicked about a minute after joining.
+PbSkipBots=1
 ; Experiment: when this machine hosts a match, one standing bot joins the other team and picks a
 ; character. Only use it offline or on your own server. TestTeam overrides the team pick.
 ; TestCharacter: -2 = no character pick (default), -1 = the host's character + 1, or a character number.

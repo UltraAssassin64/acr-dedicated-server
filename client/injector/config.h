@@ -31,6 +31,7 @@ struct InjectorConfig {
   std::wstring offline_gamesettings = L"acr-offline\\gamesettings_c16233.cxb";  // user-supplied rules file
   bool offline_verbose = false;                                     // packet-level server log
   // [Bots]  experiment: one standing bot in matches this machine hosts
+  bool pb_skip_bots = true;                                         // PunkBuster never kicks a bot (pb_bots.cpp)
   bool bot_test = false;
   int bot_test_team = -1;                                           // -1 = the other team
   int bot_test_join = 1;

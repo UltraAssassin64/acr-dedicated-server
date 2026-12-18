@@ -50,6 +50,7 @@ struct App::Impl {
   std::deque<std::string> commands;
   net::Endpoint bot_host_override;
   bool bot_logs = true, bot_skins = true;
+  int bot_pose = 1;
   struct Retry { bots::PeerConfig cfg; uint64_t at; int left; };
   std::vector<Retry> retries;  // bots the host turned away while busy
   size_t next_skin = 0;
@@ -378,6 +379,7 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     if (!pc.local_ip || (host.ip >> 24) == 127) pc.local_ip = host.ip;
     pc.skin = bot_skins ? kSkins[next_skin++ % sizeof kSkins] : 0;
     pc.delay_ms = (uint32_t)(i * 2500);
+    pc.pose = bot_pose;
     if (bot_logs) pc.log_path = "bot-" + a->name + ".peerlog.txt";
     auto peer = std::make_unique<bots::Peer>(pc);
     if (!peer->start()) {
@@ -397,7 +399,7 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off");
+         "bot log on|off  bot skin on|off  bot pose mirror|idle");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -439,6 +441,9 @@ void App::Impl::run_command(const std::string& line) {
   } else if (sub == "log" && !args.empty()) {
     bot_logs = args[0] == "on";
     LOGI("[bot] traffic logs (bot-<name>.peerlog.txt) %s", bot_logs ? "on" : "off");
+  } else if (sub == "pose" && !args.empty()) {
+    bot_pose = args[0] == "idle" ? 0 : 1;
+    LOGI("[bot] after spawning, new bots %s", bot_pose ? "copy your movement (a body at your position)" : "send no position");
   } else if (sub == "skin" && !args.empty()) {
     bot_skins = args[0] == "on";
     LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
