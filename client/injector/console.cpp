@@ -35,7 +35,7 @@
 #include "config.h"
 #include "game_sites.h"
 #include "hook.h"
-#include "navgraph.h"
+#include "bots/navgraph.h"
 #include "peerlog.h"
 
 namespace acrc {

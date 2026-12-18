@@ -176,6 +176,15 @@ class Peer {
   bool contracts_ok_ = false;
   std::vector<std::pair<uint32_t, uint32_t>> contracts_;
   bool place_body(uint64_t now);
+  // Navmesh brain (when the server has a navmesh): its own spot, its own goals, its own pace.
+  bool nav_place(uint64_t now);
+  void nav_step(uint64_t now, float dt);
+  bool nav_new_goal(uint64_t now);
+  std::vector<float> route_;  // waypoints xyz
+  size_t route_i_ = 0;        // next waypoint
+  uint64_t goal_at_ = 0;
+  uint32_t seed_ = 1;
+  int routes_ok_ = 0, routes_failed_ = 0;
   uint64_t target_check_at_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);
   // counters for status

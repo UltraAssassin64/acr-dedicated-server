@@ -6,6 +6,7 @@
 #include <cstring>
 #include <random>
 #include "core/log.h"
+#include "bots/nav.h"
 
 namespace acr::bots {
 
@@ -261,6 +262,7 @@ Peer::Peer(PeerConfig c) : cfg_(std::move(c)) {
   std::random_device rd;
   my_sig_ = (rd() & 0xffffff00u) | 0x5a;
   my_session_ = (uint8_t)(rd() % 254 + 1);
+  seed_ = rd() | 1;
   nonce_ = rd() & 0xffff;
 }
 
@@ -1247,6 +1249,7 @@ std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
 
 // Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
 bool Peer::place_body(uint64_t now) {
+  if (nav_map().loaded() && cfg_.pose == 0) return nav_place(now);
   if (!host_pos_.has_pos || !trail_.size()) return false;
   float hx = host_pos_.x, hy = host_pos_.y;
   size_t idx = 0;
@@ -1285,7 +1288,8 @@ bool Peer::place_body(uint64_t now) {
 // Our player's movement frame: a spot (or a walk) on the trail the host's player left, sent
 // with the host's own clock so the host plays it back like any remote player.
 std::vector<uint8_t> Peer::body_frame(uint64_t now) {
-  if (!host_pos_.has_pos || !trail_.size()) return {};
+  bool nav = nav_map().loaded() && cfg_.pose == 0;
+  if (!host_pos_.has_pos || (!trail_.size() && !nav)) return {};
   float hx = host_pos_.x, hy = host_pos_.y;
   auto dist_to_host = [&]() { return std::hypot(body_.x - hx, body_.y - hy); };
   if (!placed_ && (dead_ || !place_body(now))) return {};  // a dead bot is placed at respawn
@@ -1293,6 +1297,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   last_move_ = now;
   if (dead_ || stun_step_) {
     body_.speed = 0;
+  } else if (cfg_.pose == 0 && nav_map().loaded()) {
+    nav_step(now, std::min(dt, 0.5f));
   } else if (cfg_.pose == 0) {
     // Walk to and fro along the trail; when the host is near, walk the way that leads away, or
     // stand if neither does.
@@ -1341,6 +1347,103 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   return player_ds1(body_);
 }
 
+// ---- navmesh brain ----
+
+// A spot of its own: random walkable points scored by distance to the host and (double) to
+// the nearest other bot; the best of 80.
+bool Peer::nav_place(uint64_t now) {
+  NavMap& nm = nav_map();
+  float hx = host_pos_.x, hy = host_pos_.y, best = -1, p[3], bp[3] = {0, 0, 0};
+  for (int i = 0; i < 80; i++) {
+    if (!nm.random_point(seed_, p)) break;
+    float sc = std::min(float(std::hypot(p[0] - hx, p[1] - hy)), 2.0f * nearest_bot(p[0], p[1]));
+    sc = std::min(sc, 60.0f) + float(seed_ % 100) / 100.0f;  // past 60 m any spot will do
+    if (sc > best) best = sc, bp[0] = p[0], bp[1] = p[1], bp[2] = p[2];
+  }
+  if (best < 0) return false;
+  placed_ = true;
+  last_move_ = now;
+  body_.x = bp[0], body_.y = bp[1], body_.z = bp[2];
+  body_.fx = 1, body_.fy = 0;
+  route_.clear();
+  route_i_ = 0;
+  goal_at_ = 0;
+  LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
+       body_.z, double(std::hypot(body_.x - hx, body_.y - hy)));
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
+  relevant_ = true;
+  return true;
+}
+
+// A new place to walk to: 15-70 m away, on our walkable part, scored away from the host when
+// it is near and away from other bots.
+bool Peer::nav_new_goal(uint64_t now) {
+  NavMap& nm = nav_map();
+  goal_at_ = now;
+  float hx = host_pos_.x, hy = host_pos_.y;
+  bool host_near = std::hypot(body_.x - hx, body_.y - hy) < 25;
+  float me[3] = {body_.x, body_.y, body_.z}, p[3];
+  std::vector<float> best_route;
+  float best = -1e9f;
+  for (int i = 0, tried = 0; i < 60 && tried < 6; i++) {
+    if (!nm.random_point(seed_, p)) return false;
+    float d = std::hypot(p[0] - me[0], p[1] - me[1]);
+    if (d < 15 || d > 70) continue;
+    float sc = float(seed_ % 1000) / 100.0f;                                  // some taste of its own
+    if (host_near) sc += std::min(float(std::hypot(p[0] - hx, p[1] - hy)), 60.0f);  // away from the host
+    sc += std::min(nearest_bot(p[0], p[1]), 20.0f);
+    if (sc <= best) continue;
+    tried++;
+    std::vector<float> r;
+    if (!nm.walk_route(me, p, r)) {
+      routes_failed_++;
+      continue;
+    }
+    best = sc;
+    best_route.swap(r);
+  }
+  if (best_route.empty()) return false;
+  routes_ok_++;
+  route_.swap(best_route);
+  route_i_ = 1;  // waypoint 0 is where we stand
+  return true;
+}
+
+// One movement step along the route at this bot's pace; a new goal when it arrives, every
+// 40 s, when the host comes close, or when another bot is in the way.
+void Peer::nav_step(uint64_t now, float dt) {
+  float hx = host_pos_.x, hy = host_pos_.y;
+  float dh = std::hypot(body_.x - hx, body_.y - hy);
+  bool done = route_i_ * 3 >= route_.size();
+  bool stale = now - goal_at_ > 40000 || (dh < 12 && now - goal_at_ > 3000) ||
+               (nearest_bot(body_.x, body_.y) < 3 && now - goal_at_ > 2000);
+  if ((done || stale) && now - goal_at_ > 700) {
+    if (!nav_new_goal(now)) route_.clear(), route_i_ = 0;
+    done = route_i_ * 3 >= route_.size();
+  }
+  if (done) {
+    body_.speed = 0;
+    return;
+  }
+  float pace = 1.6f + 0.15f * float(cfg_.slot % 6);
+  float left = pace * dt;
+  while (left > 0 && route_i_ * 3 < route_.size()) {
+    const float* w = &route_[route_i_ * 3];
+    float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
+    if (d > 0.01f) body_.fx = dx / d, body_.fy = dy / d;
+    if (d <= left) {
+      body_.x = w[0], body_.y = w[1], body_.z = w[2];
+      left -= d;
+      route_i_++;
+    } else {
+      float k = left / d;
+      body_.x += dx * k, body_.y += dy * k, body_.z += (w[2] - body_.z) * k;
+      left = 0;
+    }
+  }
+  body_.speed = 0.2f;
+}
+
 float Peer::nearest_bot(float x, float y) const {
   float best = 1e6f;
   for (const Peer* o : all_peers()) {
@@ -1355,11 +1458,11 @@ std::string Peer::status() const {
   char s[400];
   std::snprintf(s, sizeof s,
                 "%s (pid %u): %s, station %08x player %08x, msgs in %llu out %llu, host calls %llu, migrations %llu, "
-                "resends %llu, ids %d/%d, body %.1f %.1f %.1f (trail %zu)",
+                "resends %llu, ids %d/%d, body %.1f %.1f %.1f (trail %zu, routes %d ok %d failed)",
                 cfg_.name.c_str(), cfg_.pid, names[(int)state_], my_station_, player_, (unsigned long long)rx_msgs_,
                 (unsigned long long)tx_msgs_, (unsigned long long)rmc_in_, (unsigned long long)migrations_in_,
                 (unsigned long long)resends_, idgen_answered_, idgen_asked_, double(body_.x), double(body_.y),
-                double(body_.z), trail_.size());
+                double(body_.z), trail_.size(), routes_ok_, routes_failed_);
   return s;
 }
 

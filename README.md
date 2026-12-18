@@ -112,7 +112,9 @@ help                every command
 ```
 
 Each bot writes its traffic to `bot-<name>.peerlog.txt`, readable with `tools/peerlog_decode.py --do`
-(`bot log off` turns that off). After spawning, a bot walks back and forth along the path your own player walked, keeping 20 m or more away (`bot pose walk`, the default; `bot pose stand` stands at the farthest spot instead). It has no map yet, so it only goes where you have been. Fighting comes next.
+(`bot log off` turns that off). After spawning, a bot walks back and forth along the path your own player walked, keeping 20 m or more away (`bot pose walk`, the default; `bot pose stand` stands at the farthest spot instead). Without a map it only goes where you have been.
+
+Give the bots a map with a navmesh dump of that level: in a match, type `nav dump <file>` in the client console, then either set `bot_navmesh = <file>` in the server ini or type `bot nav <file>` in the server window. With a navmesh, each bot picks its own spot away from you and the other bots, then walks its own routes to its own goals at its own pace (walking only for now; climbing and jumps come later). Fighting comes next.
 
 ## Connecting the PC version
 

@@ -19,6 +19,7 @@
 #include "prudp/server.h"
 #include "services/registry.h"
 #include "services/game_session.h"
+#include "bots/nav.h"
 #include "bots/peer.h"
 #include <deque>
 #include <sstream>
@@ -116,6 +117,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->nat = std::make_unique<NatCheckServer>(c);
   d_->auth->set_packet_logging(c.verbose);
   d_->secure->set_packet_logging(c.verbose);
+  if (!c.bot_navmesh.empty()) bots::nav_map().load(c.bot_navmesh);
 }
 
 App::~App() = default;
@@ -400,7 +402,7 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle");
+         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle  bot nav [file]");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -451,6 +453,14 @@ void App::Impl::run_command(const std::string& line) {
                                  "send no position"};
     for (auto& p : peers) p->set_pose(bot_pose);
     LOGI("[bot] after spawning, bots %s (also the %zu already in)", what[bot_pose], peers.size());
+  } else if (sub == "nav") {
+    if (args.empty()) {
+      auto& nm = bots::nav_map();
+      if (nm.loaded()) LOGI("[bot] navmesh %s (%d triangles)", nm.path().c_str(), nm.graph()->tris);
+      else LOGI("[bot] no navmesh: bots walk where you walked. Load one: bot nav <file>");
+    } else if (bots::nav_map().load(args[0])) {
+      LOGI("[bot] bots now pick their own spots and routes on this navmesh (pose walk)");
+    }
   } else if (sub == "skin" && !args.empty()) {
     bot_skins = args[0] == "on";
     LOGI("[bot] character pick %s", bot_skins ? "on" : "off");

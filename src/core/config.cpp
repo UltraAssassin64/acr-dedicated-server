@@ -39,6 +39,7 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("data_dir", c.data_dir);
   get("bots_file", c.bots_file);
   get("bots_fill_to", c.bots_fill_to);
+  get("bot_navmesh", c.bot_navmesh);
   get("gamesettings_path", c.gamesettings_path);
   get("gamesettings_name", c.gamesettings_name);
   get("start_credits", c.start_credits);
