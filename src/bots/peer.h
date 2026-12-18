@@ -30,6 +30,8 @@ std::vector<prudp::Packet> split_datagram(const uint8_t* d, size_t len, bool* al
 bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, const std::string& to);
 // The joiner's JOIN_REQUEST message (type 0), as the Deck sent it, for `pid`.
 std::vector<uint8_t> join_request(uint32_t pid);
+// Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
+std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
 std::vector<uint8_t> unhex(const char* h);
 
 struct PeerConfig {

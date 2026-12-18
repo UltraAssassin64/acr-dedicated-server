@@ -192,6 +192,15 @@ static std::string pid_hex(uint32_t pid) {
   return s;
 }
 
+std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin) {
+  std::vector<uint8_t> a;  // {u32 player, u8 character, rest as the Deck sent it}
+  put32(a, player);
+  a.push_back(skin);
+  auto t = unhex(kSkinTail);
+  a.insert(a.end(), t.begin(), t.end());
+  return a;
+}
+
 std::vector<uint8_t> join_request(uint32_t pid) {
   // AuthenticationInfo (3 x u8, 4 x u32) then StationIdentification (2 strings, 2 x u32).
   std::vector<uint8_t> m = unhex("0002020a0300010073bf0400d102000000000000");
@@ -823,11 +832,7 @@ void Peer::timers(uint64_t now) {
     }
     if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
       skin_sent_ = true;
-      std::vector<uint8_t> a{0};
-      put32(a, player_);
-      a.push_back(cfg_.skin);
-      auto t = unhex(kSkinTail);
-      a.insert(a.end(), t.begin(), t.end());
+      auto a = skin_pick_args(player_, cfg_.skin);
       send_msgs({rmc_call(0x587, game_info_, 102, a)});
       LOGI("[bot %s] picked character %02x", cfg_.name.c_str(), cfg_.skin);
     }

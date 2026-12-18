@@ -339,6 +339,10 @@ static void test_bot_peer() {
   CHECK(splice_bit_string(back, "UltraAssaSSin64", "FNTwink") && splice_bit_string(back, "2524", "2523"));
   CHECK(back == H("c1000c8d4c8cc00040000001c01193951dda5b9ac008"));
   CHECK(!splice_bit_string(d, "FNTwink", "x"));
+  // Character pick: handle first (an extra byte before it crashed the host's handler).
+  CHECK(skin_pick_args(0x05c00201, 0x3f) ==
+        H("0102c0053f3d000f00000000000000000000000000000000000000000000000000000000891d0f0065230f000000000000000000aaf0a1"
+          "5f000000ff729371ca000000ff00"));
   // Two PRUDP packets in one datagram (an ACK and a reliable DATA from the capture's host side).
   auto dg = H("11114a335201aacc04000000006c11114a335201aacc05000000006d");
   bool ok = false;
