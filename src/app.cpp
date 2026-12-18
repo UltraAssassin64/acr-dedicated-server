@@ -50,7 +50,7 @@ struct App::Impl {
   std::deque<std::string> commands;
   net::Endpoint bot_host_override;
   bool bot_logs = true, bot_skins = true;
-  int bot_pose = 1;
+  int bot_pose = 0;
   struct Retry { bots::PeerConfig cfg; uint64_t at; int left; };
   std::vector<Retry> retries;  // bots the host turned away while busy
   size_t next_skin = 0;

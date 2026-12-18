@@ -41,7 +41,7 @@ struct PeerConfig {
   uint32_t local_ip = 0;    // address the host can reach us on (our URLs)
   uint8_t skin = 0;         // character id for the skin pick (0 = no pick)
   std::string log_path;     // peerlog-format traffic log (tools/peerlog_decode.py), empty = none
-  int pose = 1;                // after spawning: 0 idle update, 1 copy the host player's movement (a body at your position)
+  int pose = 0;                // after spawning: 0 idle update (default), 1 copy the host player's movement (a body at your position)
   bool give_back_npcs = true;  // migrate objects the host hands us straight back
   uint32_t delay_ms = 0;       // wait before joining (several bots join one after another)
 };
