@@ -715,8 +715,16 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (cs.ok) {
           contracts_ok_ = true;
           contract_target_ = 0;
-          for (auto& e : cs.list)
+          std::string s;
+          for (auto& e : cs.list) {
             if (e.first == player_) contract_target_ = e.second;
+            char b[32];
+            std::snprintf(b, sizeof b, " %08x->%08x", e.first, e.second);
+            s += b;
+          }
+          if (cfg_.slot == 0) LOGI("[bot %s] contracts:%s", cfg_.name.c_str(), s.empty() ? " none" : s.c_str());
+        } else {
+          LOGW("[bot %s] could not read the contract list: %s", cfg_.name.c_str(), hex(d).c_str());
         }
         target_check_at_ = now_ + 1000;
       }
