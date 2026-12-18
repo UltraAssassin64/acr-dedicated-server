@@ -461,6 +461,13 @@ void App::Impl::run_command(const std::string& line) {
 
 void App::run(const std::atomic<bool>& stop) {
   while (!stop) poll(20);
+  // Take the bots out of the match first, or the host keeps their stations (and refuses new
+  // joins as "busy") until they time out.
+  if (!d_->peers.empty()) {
+    LOGI("[bot] taking %zu bot(s) out of the match", d_->peers.size());
+    for (auto& p : d_->peers) p->leave();
+    for (int i = 0; i < 25; i++) poll(20);
+  }
 }
 
 }  // namespace acr
