@@ -2,6 +2,7 @@
 #include <zlib.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <random>
 #include "core/log.h"
@@ -681,14 +682,24 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else if (method == 18 && target == player_ && player_ && host_player_) {
         // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
         out.push_back(rmc_call(0x587, host_player_, 18, unhex("0103000000")));
-        if (!spawned_) LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
+        if (!spawned_) {
+          LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
+          spawned_at_ = now_;
+        }
         spawned_ = true;
       }
       break;
     }
     case kUpdate:
-      if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 1)
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 1) {
         host_ds1_.assign(m.begin() + 6, m.end());
+        auto p = read_player_ds1(host_ds1_);
+        if (p.has_pos && (p.x != 0 || p.y != 0 || p.t != 0)) {
+          host_pos_ = p;
+          host_pos_at_ = now_;
+          trail_.add(p.x, p.y, p.z);
+        }
+      }
       break;
     case kDelete: {
       uint32_t obj = rd32(m, 1);
@@ -882,8 +893,11 @@ void Peer::timers(uint64_t now) {
   if (state_ == State::Live) {
     if (now - last_ds1_ >= 100) {
       last_ds1_ = now;
-      bool mirror = spawned_ && cfg_.pose == 1 && !host_ds1_.empty();
-      send_msgs({update(player_, 1, mirror ? host_ds1_ : unhex(kPlayerDs1))}, false);
+      std::vector<uint8_t> d;
+      if (spawned_ && cfg_.pose == 1 && !host_ds1_.empty()) d = host_ds1_;
+      else if (spawned_ && (cfg_.pose == 0 || cfg_.pose == 2)) d = body_frame(now);
+      if (d.empty()) d = unhex(kPlayerDs1);
+      send_msgs({update(player_, 1, d)}, false);
     }
     if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn();
     if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
@@ -919,15 +933,76 @@ void Peer::leave() {
   LOGI("[bot %s] leaving the match", cfg_.name.c_str());
 }
 
+// Our player's movement frame: a spot (or a walk) on the trail the host's player left, sent
+// with the host's own clock so the host plays it back like any remote player.
+std::vector<uint8_t> Peer::body_frame(uint64_t now) {
+  if (!host_pos_.has_pos || !trail_.size()) return {};
+  float hx = host_pos_.x, hy = host_pos_.y;
+  auto dist_to_host = [&]() { return std::hypot(body_.x - hx, body_.y - hy); };
+  if (!placed_) {
+    size_t idx = 0;
+    float d = 0;
+    trail_.farthest_from(hx, hy, &idx, &d);
+    // Wait (no position yet) until the host has walked 20 m (the game's minimum target distance),
+    // or 20 s after spawning.
+    if (d < 20 && now - spawned_at_ < 20000) return {};
+    trail_pos_ = double(idx);
+    trail_dir_ = idx > 0 ? -1 : 1;
+    placed_ = true;
+    last_move_ = now;
+    const float* p = trail_.at(idx);
+    body_.x = p[0], body_.y = p[1], body_.z = p[2];
+    LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), p[0], p[1], p[2],
+         double(d), trail_.size());
+  }
+  float dt = float(now - last_move_) / 1000.0f;
+  last_move_ = now;
+  if (cfg_.pose == 0) {
+    // Walk to and fro along the trail; when the host is near, walk the way that leads away, or
+    // stand if neither does.
+    float step = 2.0f * std::min(dt, 0.5f);  // about 2 m/s, the Deck's walking pace
+    bool walk = true;
+    float d0 = dist_to_host();
+    if (d0 < 20) {
+      auto probe = [&](int dir) {
+        double p = trail_pos_;
+        int dd = dir;
+        float x = 0, y = 0, z = 0, fx = 0, fy = 0;
+        trail_.walk(p, dd, 3.0f, &x, &y, &z, &fx, &fy);
+        return std::hypot(x - hx, y - hy);
+      };
+      float ahead = probe(trail_dir_), back = probe(-trail_dir_);
+      if (back > ahead) trail_dir_ = -trail_dir_;
+      walk = std::max(ahead, back) > d0 + 0.5f;
+    }
+    body_.speed = walk ? 0.2f : 0;
+    if (walk) trail_.walk(trail_pos_, trail_dir_, step, &body_.x, &body_.y, &body_.z, &body_.fx, &body_.fy);
+  } else {
+    body_.speed = 0;
+    // Standing: move away once the host comes close and the trail has a spot far enough.
+    size_t idx = 0;
+    float d = 0;
+    if (dist_to_host() < 12 && trail_.farthest_from(hx, hy, &idx, &d) && d > 25) {
+      trail_pos_ = double(idx);
+      const float* p = trail_.at(idx);
+      body_.x = p[0], body_.y = p[1], body_.z = p[2];
+    }
+  }
+  body_.t = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+  body_.ground = true;
+  return player_ds1(body_);
+}
+
 std::string Peer::status() const {
   static const char* names[] = {"probe", "syn", "connect", "participants", "joining", "joined", "live", "leaving", "gone"};
   char s[400];
   std::snprintf(s, sizeof s,
                 "%s (pid %u): %s, station %08x player %08x, msgs in %llu out %llu, host calls %llu, migrations %llu, "
-                "resends %llu, ids %d/%d",
+                "resends %llu, ids %d/%d, body %.1f %.1f %.1f (trail %zu)",
                 cfg_.name.c_str(), cfg_.pid, names[(int)state_], my_station_, player_, (unsigned long long)rx_msgs_,
                 (unsigned long long)tx_msgs_, (unsigned long long)rmc_in_, (unsigned long long)migrations_in_,
-                (unsigned long long)resends_, idgen_answered_, idgen_asked_);
+                (unsigned long long)resends_, idgen_answered_, idgen_asked_, double(body_.x), double(body_.y),
+                double(body_.z), trail_.size());
   return s;
 }
 

@@ -48,7 +48,23 @@ def u32(b,o): return struct.unpack_from("<I",b,o)[0]
 JOINER=0x00c00002; HOST=0x00c00001
 gens=[0x01400013,0x01400017,0x0140001c,0x01400023,0x01400005]
 idcalls={}
-t_end=time.time()+12; migrated=False; t_join=None
+t_end=time.time()+float(sys.argv[2]) if len(sys.argv)>2 else time.time()+12; migrated=False; t_join=None
+
+def ds1_pos(x,y,t):
+    # NetPlayer ds1 holding NetPos only (see src/bots/move.h)
+    bits="11"
+    for v in (int(round(x*100))&0xffff, int(round(y*100))&0xffff, 1):
+        for b in struct.pack("<H",v): bits+=f"{b:08b}"
+    for b in struct.pack("<f",t): bits+=f"{b:08b}"
+    bits+="00"; bits+="0"*(-len(bits)%8)
+    return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+def read_pos(d):
+    bits="".join(f"{b:08b}" for b in d)
+    if bits[:2]!="11": return None
+    by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
+    x,y=struct.unpack("<hh",by(2,32)); t=struct.unpack("<f",by(50,32))[0]
+    return x/100,y/100,round(t,2)
+host_walk=[0.0]; last_host=[0.0]; bot_pos=[]
 def handle(m):
     global t_join
     got.append(m)
@@ -82,10 +98,16 @@ def handle(m):
             print("TELL SPAWNED", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
         elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
+    elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
+        p=read_pos(m[6:])
+        if p and (p[0] or p[1]): bot_pos.append(p)
     elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
     elif t==0x11: print("MIGRATION", m.hex())
     elif t==0x0d: print("FETCH", m.hex())
 while time.time()<t_end:
+    if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
+        last_host[0]=time.time(); host_walk[0]+=0.2
+        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(-10+host_walk[0],40.0,100+host_walk[0]))
     try: d,a=s.recvfrom(4096)
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:
@@ -121,4 +143,5 @@ while time.time()<t_end:
         elif t==3: print("DISCONNECT"); send(pkt(3,9,SESS,jsig,p["seq"]))
 types={}
 for m in got: types[m[0]]=types.get(m[0],0)+1
+if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))
 print("message types from bot:", {hex(k):v for k,v in types.items()})

@@ -1,10 +1,12 @@
 // Unit tests with vectors taken from real client traffic. No framework: exit code != 0 on failure.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+#include "bots/move.h"
 #include "bots/peer.h"
 #include "core/log.h"
 #include "crypto/kerberos.h"
@@ -317,6 +319,41 @@ static void test_friend_requests() {
 }
 
 // Bot network peer: framing, join request and name splicing against the two-PC peer capture.
+static void test_bot_move() {
+  using namespace acr::bots;
+  auto H = [](const char* h) { return acr::bots::unhex(h); };
+  auto tf = [](uint32_t bits) { float f; std::memcpy(&f, &bits, 4); return f; };
+  // The idle frame every joiner sends before it spawns.
+  BodyFrame idle;
+  idle.ground = false;
+  CHECK(player_ds1(idle) == H("c000000000400000000000"));
+  // The Deck standing, then walking (capture 2): position + ground data, byte for byte.
+  BodyFrame a;
+  a.x = -19.66f; a.y = 41.44f; a.z = 0; a.t = tf(1129971647u); a.fx = 0.953125f; a.fy = 0.28125f;
+  CHECK(player_ds1(a) == H("d4be0c0400402fffd650d8000043d12005fffaca18"));
+  BodyFrame b;
+  b.x = 17.72f; b.y = 23.96f; b.z = 0; b.t = tf(1133314900u); b.fx = 0.9453125f; b.fy = -0.3125f; b.speed = 0.2f;
+  CHECK(player_ds1(b) == H("fb01970240401500e350d8c8c843cec002a01c6a18"));
+  // Reading the host's frames, including one with a target point and extra members.
+  auto r = read_player_ds1(H("d27d2803c0602c8f5150ebfcd103940018484843f8680591ea2a1da47a500781806a82f437f8d07fada078"));
+  CHECK(r.has_pos && std::fabs(r.x + 29.99f) < 0.001f && std::fabs(r.y - 40.0f) < 0.001f && std::fabs(r.t - 197.241f) < 0.01f);
+  CHECK(!read_player_ds1(H("9d324c34ec30")).has_pos);
+  auto rt = read_player_ds1(player_ds1(b));
+  CHECK(rt.has_pos && std::fabs(rt.x - 17.72f) < 0.006f && std::fabs(rt.z) < 0.006f);
+  // Walking a trail: turns at the ends, keeps to the points.
+  Trail tr;
+  for (int i = 0; i <= 10; i++) tr.add(float(i), 0, 0);
+  CHECK(tr.size() == 11);
+  double pos = 8;
+  int dir = 1;
+  float x = 0, y = 0, z = 0, fx = 0, fy = 0;
+  tr.walk(pos, dir, 3.5f, &x, &y, &z, &fx, &fy);
+  CHECK(dir == -1 && std::fabs(x - 8.5f) < 0.01f && fx < -0.9f);
+  size_t far = 0;
+  float dist = 0;
+  CHECK(tr.farthest_from(1, 0, &far, &dist) && far == 10 && std::fabs(dist - 9) < 0.01f);
+}
+
 static void test_bot_peer() {
   using namespace acr::bots;
   auto H = [](const char* h) { return acr::bots::unhex(h); };
@@ -363,6 +400,7 @@ int main() {
   test_rmc();
   test_stats();
   test_bot_peer();
+  test_bot_move();
   if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
   std::printf("all tests passed\n");
   return 0;

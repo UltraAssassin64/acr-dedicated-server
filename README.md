@@ -112,7 +112,7 @@ help                every command
 ```
 
 Each bot writes its traffic to `bot-<name>.peerlog.txt`, readable with `tools/peerlog_decode.py --do`
-(`bot log off` turns that off). For now the bots join and stand still; movement and fighting come next.
+(`bot log off` turns that off). After spawning, a bot walks back and forth along the path your own player walked, keeping 20 m or more away (`bot pose walk`, the default; `bot pose stand` stands at the farthest spot instead). It has no map yet, so it only goes where you have been. Fighting comes next.
 
 ## Connecting the PC version
 

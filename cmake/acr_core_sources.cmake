@@ -26,5 +26,6 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/nat/relay.cpp
   ${ACR_ROOT}/src/nat/upnp.cpp
   ${ACR_ROOT}/src/bots/peer.cpp
+  ${ACR_ROOT}/src/bots/move.cpp
   ${ACR_ROOT}/src/app.cpp
 )

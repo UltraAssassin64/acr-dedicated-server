@@ -1,0 +1,53 @@
+#pragma once
+#include <cstdint>
+#include <vector>
+
+namespace acr::bots {
+
+// NetCharacter "Unreliable" dataset (ds 1) of a NetPlayer: the body's movement.
+//
+// Bit stream (MSB first; a value of 8+ bits is written as its little-endian bytes):
+//   { 1, skip code, member data }* 0      skip = members passed over since the last one written
+//   skip code for n: k zeros, a 1, then n - (2^k - 1) in k bits (k = smallest with 2(2^k-1) >= n)
+// Members (in this order): 0 NetPos, 1 HumanGroundData, 2 HumanNarrowObjectData,
+// 3 HumanRagdollData, 4 NetPosInAir, 5 NetRot, 6 SpeedBoost.
+//   NetPos: s16 x*100, s16 y*100, u16 {bit15 has-target, 15-bit z*100+1}, f32 time (session
+//           clock, s), [has-target: s16 x, s16 y, u8 angle, u8], 1 bit extra (+ payload)
+//   Ground: u8 speed*127, u8 speed2*127, u8 flags (low 2 bits mode), 3x s8 facing*128,
+//           [mode 1: 3x s8] [mode 3: 3x s16 pos], f32 time
+// (exe: member writers in vtables @224c908.., dataset loop @16de6a0, skip code @14cffb0).
+
+struct BodyFrame {
+  float x = 0, y = 0, z = 0;  // metres
+  float t = 0;                // session time in seconds (what the host's own frames carry)
+  float fx = 1, fy = 0;       // facing (unit vector)
+  float speed = 0;            // 0 standing .. ~0.4 running (as the game sends it)
+  bool ground = true;         // false = position only (what a not yet spawned player sends)
+};
+
+std::vector<uint8_t> player_ds1(const BodyFrame& f);
+
+struct NetPosRead {
+  bool has_pos = false;
+  float x = 0, y = 0, z = 0, t = 0;
+};
+// Reads NetPos from a ds 1 update, if it holds one.
+NetPosRead read_player_ds1(const std::vector<uint8_t>& d);
+
+// A path the bot can walk without map data: the places the host's own player walked.
+class Trail {
+ public:
+  void add(float x, float y, float z);            // host position (kept when 1 m from the last point)
+  size_t size() const { return pts_.size() / 3; }
+  // Picks the trail point farthest from (hx, hy); false if the trail is empty.
+  bool farthest_from(float hx, float hy, size_t* idx, float* dist) const;
+  // Moves `pos` (a fractional index) along the trail by `metres` in `dir` (+1/-1), turning at
+  // the ends. Writes the new point and the heading.
+  void walk(double& pos, int& dir, float metres, float* x, float* y, float* z, float* fx, float* fy) const;
+  const float* at(size_t i) const { return &pts_[i * 3]; }
+
+ private:
+  std::vector<float> pts_;
+};
+
+}  // namespace acr::bots

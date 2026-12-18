@@ -399,7 +399,7 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off  bot pose mirror|idle");
+         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -442,8 +442,13 @@ void App::Impl::run_command(const std::string& line) {
     bot_logs = args[0] == "on";
     LOGI("[bot] traffic logs (bot-<name>.peerlog.txt) %s", bot_logs ? "on" : "off");
   } else if (sub == "pose" && !args.empty()) {
-    bot_pose = args[0] == "idle" ? 0 : 1;
-    LOGI("[bot] after spawning, new bots %s", bot_pose ? "copy your movement (a body at your position)" : "send no position");
+    const std::string& p = args[0];
+    bot_pose = p == "mirror" ? 1 : p == "stand" ? 2 : p == "idle" ? 3 : 0;
+    static const char* what[] = {"walk where you walked, starting at the spot farthest from you",
+                                 "copy your movement (a body inside yours)",
+                                 "stand at the spot farthest from you that you walked",
+                                 "send no position"};
+    LOGI("[bot] after spawning, new bots %s", what[bot_pose]);
   } else if (sub == "skin" && !args.empty()) {
     bot_skins = args[0] == "on";
     LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
