@@ -686,11 +686,18 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
         tell_spawned(args);  // AnswerSpawnPointToDuplica
       } else if (method == 40 && args.size() >= 4 && rd32(args, 0) == player_ && player_ && spawned_ && !dead_) {
-        // M2All_WantsKill naming our player: we were killed.
-        dead_ = true;
-        died_at_ = now_;
-        death_step_ = 0;
-        LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
+        // M2All_WantsKill naming our player. A pursuer stunned by its target gets the same
+        // message with bit 08 set in args[23] (capture 2: stun 98, kills 90); no death then.
+        if (args.size() > 23 && (args[23] & 0x08)) {
+          stunned_at_ = now_;
+          stun_step_ = 1;
+          LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), target);
+        } else {
+          dead_ = true;
+          died_at_ = now_;
+          death_step_ = 0;
+          LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
+        }
       } else if (method == 18 && target == player_ && player_ && host_player_) {
         // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
         out.push_back(rmc_call(0x587, host_player_, 18, unhex("0103000000")));
@@ -1007,6 +1014,15 @@ void Peer::timers(uint64_t now) {
         ask_spawn(5);
       }
     }
+    // Stunned (the host in capture 2): WantsNotifyGameplayInfo 010080 after ~1.7 s, 010000 after ~6 s.
+    if (stun_step_ == 1 && now - stunned_at_ >= 1700) {
+      stun_step_ = 2;
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010080"))});
+    }
+    if (stun_step_ == 2 && now - stunned_at_ >= 6000) {
+      stun_step_ = 0;
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010000"))});
+    }
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
       post_respawn_step_ = 2;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
@@ -1163,7 +1179,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (!placed_ && !place_body(now)) return {};
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
-  if (dead_) {
+  if (dead_ || stun_step_) {
     body_.speed = 0;
   } else if (cfg_.pose == 0) {
     // Walk to and fro along the trail; when the host is near, walk the way that leads away, or

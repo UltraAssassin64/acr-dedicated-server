@@ -160,6 +160,8 @@ class Peer {
   void tell_respawned(const std::vector<uint8_t>& answer);
   bool dead_ = false, respawn_asked_ = false;
   uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
+  uint64_t stunned_at_ = 0;
+  int stun_step_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;
   uint32_t host_target_ = 0, my_target_ = 0, contract_target_ = 0;
