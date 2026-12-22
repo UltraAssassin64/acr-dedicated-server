@@ -45,7 +45,7 @@ ContractList read_contracts(const std::vector<uint8_t>& ds2);
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
 std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
-std::vector<uint8_t> getting_relevant_args(float x, float y, float z);
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0);
 
 struct PeerConfig {
   uint32_t pid = 0;
@@ -181,7 +181,9 @@ class Peer {
   float event_hit_ = 0;
   std::vector<uint8_t> event_;  // S2C_Transition to repeat in the next movement frame
   float session_time(uint64_t now) const { return float(double(now) / 1000.0 + clock_off_); }
-  std::vector<uint8_t> transition(uint16_t len, uint16_t kind, float now_s, const std::vector<uint8_t>& tail);
+  std::vector<uint8_t> transition(uint8_t type, float now_s, const std::vector<uint8_t>& tail);
+  uint8_t transitions_ = 0;    // number of the next S2C_Transition (restarts at 0 on a death)
+  uint64_t resynced_at_ = 0;
   int stun_step_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;

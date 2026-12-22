@@ -3,7 +3,7 @@
 `bot host 127.0.0.1:<port>` and `bot join`, and run this with the same port. It answers the way the
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
-HUNT=1 (contract: bot -> host), NOKILL=1, STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -60,7 +60,9 @@ def ds1_pos(x,y,t,z=0.0):
     for b in struct.pack("<f",t): bits+=f"{b:08b}"
     bits+="00"; bits+="0"*(-len(bits)%8)
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
-signs=[]
+signs=[]; expect=[0]
+def resync():  # C2S_NeedsResynchro, as the game asks when transitions come out of order
+    rsend(bytes.fromhex("0a7800070800000100c0000100c0051a00").replace(bytes.fromhex("0100c005"),struct.pack("<I",0x05c00101)))
 def read_pos(d):
     bits="".join(f"{b:08b}" for b in d)
     if bits[:2]!="11": return None
@@ -73,7 +75,7 @@ def contracts(pairs,players):
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
-stunned=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
+stunned=[0.0]; resynced=[False]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
 def handle(m):
     global t_join
     got.append(m)
@@ -107,7 +109,12 @@ def handle(m):
             print("TELL SPAWNED", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
         elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
-        elif meth in (21,71): print("RMC", meth, m[17:].hex(), "%.2f s after the stun"%(time.time()-stunned[0]) if stunned[0] else "")
+        elif meth==25: expect[0]=m[17]; print("RELEVANT, next transition", m[17], m[17:].hex())
+        elif meth==21 and m[24]!=expect[0]:
+            print("OUT OF SYNC: transition", m[24], "expected", expect[0]); resync()
+        elif meth in (21,71):
+            if meth==21: expect[0]=(expect[0]+1)&255
+            print("RMC", meth, m[17:].hex(), "%.2f s after the stun"%(time.time()-stunned[0]) if stunned[0] else "")
         elif meth in (28,41): print("RMC", meth, m[17:].hex())
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
         p=read_pos(m[6:])
@@ -124,11 +131,14 @@ while time.time()<t_end:
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
+    if t_join and os.environ.get("RESYNC") and not resynced[0] and time.time()-t_join>26 and jsig is not None:
+        resynced[0]=True; print("ASK for a resync"); resync()
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
         rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
     if t_join and not os.environ.get("NOKILL") and not killed[0] and time.time()-t_join>9 and jsig is not None:
         killed[0]=True; print("KILL the bot")
+        expect[0]=0
         rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00e1ca804300000000000000000d0401"))
     try: d,a=s.recvfrom(4096)
     except socket.timeout:

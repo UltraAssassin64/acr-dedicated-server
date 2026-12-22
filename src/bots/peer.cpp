@@ -223,6 +223,7 @@ const char* character_name(uint8_t skin) {
     case 0x3b: return "Thespian";
     case 0x3c: return "Deacon";
     case 0x3d: return "Brigand";
+    case 0x3e: return "Courtesan";
     case 0x3f: return "Count";
     case 0x40: return "Privateer";
     case 0x41: return "Gladiator";
@@ -767,9 +768,19 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         } else {
           dead_ = true;
           stun_step_ = 0;
+          transitions_ = 0;
           died_at_ = now_;
           death_step_ = 0;
           LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
+        }
+      } else if (method == 26 && target == player_ && player_ && placed_ && !dead_ && now_ - resynced_at_ > 2000) {
+        // C2S_NeedsResynchro: the host lost track of our state (a transition out of order). Announce
+        // our body afresh: S2C_GettingIrrelevant, then S2C_GettingRelevant (walking, at our spot).
+        resynced_at_ = now_;
+        LOGW("[bot %s] the host asked for our state again (stunned: %d)", cfg_.name.c_str(), stun_step_ != 0);
+        if (!stun_step_) {
+          out.push_back(rmc_call(0x807, player_, 24, {}));
+          out.push_back(rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_)));
         }
       } else if (method == 18 && target == player_ && player_ && host_player_) {
         // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
@@ -909,11 +920,11 @@ void Peer::ask_spawn(uint32_t reason) {
   LOGI("[bot %s] asked the host for a %s point", cfg_.name.c_str(), reason == 5 ? "respawn" : "spawn");
 }
 
-// S2C_Transition from our player, also queued for the next movement frame. `kind` = {u8 type, u8
-// counter}: other games only take it when the counter is one more than the last they saw (a death
-// resets it so that the next is 0, a stun so that it is 1).
-std::vector<uint8_t> Peer::transition(uint16_t len, uint16_t kind, float now_s, const std::vector<uint8_t>& tail) {
-  auto a = transition_args(hit_time_, len, kind, now_s, tail);
+// S2C_Transition from our player, also queued for the next movement frame. They are numbered: other
+// games ignore one that isn't the next number they expect, and ask for a resync instead. Numbers
+// start at the first byte of S2C_GettingRelevant and restart at 0 with a death.
+std::vector<uint8_t> Peer::transition(uint8_t type, float now_s, const std::vector<uint8_t>& tail) {
+  auto a = transition_args(hit_time_, uint16_t(6 + tail.size()), uint16_t(type | (transitions_++ << 8)), now_s, tail);
   event_hit_ = hit_time_;
   event_.assign(a.begin() + 6, a.end());  // after {f32 hit, u16 length}
   return rmc_call(0x807, player_, 21, a);
@@ -936,7 +947,7 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
              rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms)),
              update(player_, 2, unhex("b800"))});
   send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
-             transition(0x13, 1, float(ms) / 1000.0f, unhex("060a0e08000000000000000000")),
+             transition(1, float(ms) / 1000.0f, unhex("060a0e08000000000000000000")),
              rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
   respawns_++;
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
@@ -1146,7 +1157,7 @@ void Peer::timers(uint64_t now) {
     if (stun_step_ == 2 && now - stunned_at_ >= 6500) {
       stun_step_ = 0;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
-                 transition(9, 0x0102, session_time(now), unhex("04bb01"))});
+                 transition(2, session_time(now), unhex("04bb01"))});
       LOGI("[bot %s] up again after the stun", cfg_.name.c_str());
     }
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
@@ -1309,9 +1320,9 @@ std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, 
 }
 
 // S2C_GettingRelevant (RMC 25 on our own player), as the Deck sent it once its body was in the
-// world: {u8 0, f32 -1, u16 14, u16 4, f32 x, y, z}.
-std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
-  std::vector<uint8_t> a{0x00};
+// world: {u8 number of the next S2C_Transition, f32 -1, u16 14, u16 4, f32 x, y, z}.
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition) {
+  std::vector<uint8_t> a{next_transition};
   auto f32 = [&](float f) {
     uint32_t v;
     std::memcpy(&v, &f, 4);
@@ -1359,7 +1370,7 @@ bool Peer::place_body(uint64_t now) {
   LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), body_.x, body_.y,
        pz, double(std::hypot(body_.x - hx, body_.y - hy)), trail_.size());
   (void)p;
-  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_))});
   relevant_ = true;
   return true;
 }
@@ -1488,7 +1499,7 @@ bool Peer::nav_place(uint64_t now, float lo, float hi) {
   goal_at_ = 0;
   LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
        body_.z, double(std::hypot(body_.x - host_pos_.x, body_.y - host_pos_.y)));
-  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_))});
   relevant_ = true;
   return true;
 }
