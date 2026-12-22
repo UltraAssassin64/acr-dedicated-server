@@ -55,6 +55,10 @@ struct App::Impl {
   struct Retry { bots::PeerConfig cfg; uint64_t at; int left; };
   std::vector<Retry> retries;  // bots the host turned away while busy
   size_t next_skin = 0;
+  // Characters bots pick, in order: the four confirmed (Renegade, Count, Corsair, Deacon), then the
+  // rest of the ids in the game's skin table (client console `skins`), names not known yet.
+  std::vector<uint8_t> skin_order = {0x42, 0x3f, 0x3a, 0x3c, 0x48, 0x47, 0x46, 0x33, 0x35, 0x49,
+                                     0x3e, 0x3b, 0x39, 0x43, 0x36, 0x34, 0x37, 0x40, 0x41, 0x3d};
   void run_command(const std::string& line);
   void bot_join(std::vector<std::string> args);
   bool find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session);
@@ -353,7 +357,6 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     Account* a = ctx.store.by_pid(pid);
     if (!busy && a) free.push_back(a);
   }
-  static const uint8_t kSkins[] = {0x42, 0x3f, 0x3a, 0x3c, 0x36};  // Renegade, Count, Corsair, Deacon, ...
   for (int i = 0; i < count; i++) {
     Account* a = nullptr;
     if (i < (int)names.size()) {
@@ -386,7 +389,14 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.host = host;
     pc.local_ip = net::local_ip_towards(host.ip);
     if (!pc.local_ip || (host.ip >> 24) == 127) pc.local_ip = host.ip;
-    pc.skin = bot_skins ? kSkins[next_skin++ % sizeof kSkins] : 0;
+    // A character no bot in the match has yet, in skin_order.
+    pc.skin = 0;
+    for (size_t k = 0; bot_skins && k < skin_order.size() && !pc.skin; k++) {
+      uint8_t c = skin_order[(next_skin + k) % skin_order.size()];
+      bool used = false;
+      for (auto& p : peers) used |= p->config().skin == c;
+      if (!used) pc.skin = c, next_skin = (next_skin + k + 1) % skin_order.size();
+    }
     pc.delay_ms = (uint32_t)(i * 2500);
     pc.pose = bot_pose;
     pc.slot = int(peers.size());
@@ -409,7 +419,7 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off  bot pose walk|stand|mirror|idle  bot nav [file|folder]");
+         "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -468,8 +478,26 @@ void App::Impl::run_command(const std::string& line) {
       LOGI("[bot] bots now pick their own spots and routes on the navmesh (pose walk); maps: %s", bots::nav_list().c_str());
     }
   } else if (sub == "skin" && !args.empty()) {
-    bot_skins = args[0] == "on";
-    LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
+    if (args[0] == "on" || args[0] == "off") {
+      bot_skins = args[0] == "on";
+      LOGI("[bot] character pick %s", bot_skins ? "on" : "off");
+    } else {
+      // bot skin <hex id> [...]: the next bots take these characters, in this order.
+      std::vector<uint8_t> v;
+      for (auto& x : args) {
+        unsigned long id = std::strtoul(x.c_str(), nullptr, 16);
+        if (id >= 0x33 && id <= 0x49) v.push_back(uint8_t(id));
+        else LOGW("[bot] %s is not a character id (33..49 hex, see the game console: skins)", x.c_str());
+      }
+      if (!v.empty()) {
+        for (auto c : skin_order)
+          if (std::find(v.begin(), v.end(), c) == v.end()) v.push_back(c);
+        skin_order = v;
+        next_skin = 0;
+        bot_skins = true;
+        LOGI("[bot] next bots pick character %02x first (then the rest in order)", skin_order[0]);
+      }
+    }
   } else {
     LOGW("unknown bot command '%s' (type help)", sub.c_str());
   }
