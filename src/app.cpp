@@ -122,6 +122,11 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->auth->set_packet_logging(c.verbose);
   d_->secure->set_packet_logging(c.verbose);
   {
+    std::ifstream f((std::filesystem::path(c.data_dir) / "bot-next-skin.txt").string());
+    size_t n = 0;
+    if (f >> n) d_->next_skin = n % d_->skin_order.size();
+  }
+  {
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
     std::error_code ec;
     std::string nav = c.bot_navmesh.empty() ? (std::filesystem::path(c.data_dir) / "nav").string() : c.bot_navmesh;
@@ -397,6 +402,13 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       for (auto& p : peers) used |= p->config().skin == c;
       if (!used) pc.skin = c, next_skin = (next_skin + k + 1) % skin_order.size();
     }
+    // Keep going round the list across bot leave/join and server restarts (to see every character).
+    {
+      std::ofstream f((std::filesystem::path(ctx.cfg.data_dir) / "bot-next-skin.txt").string());
+      if (f) f << next_skin << "\n";
+    }
+    if (pc.skin) LOGI("[bot] %s gets character %02x (%zu of %zu)", a->name.c_str(), pc.skin,
+                      (next_skin + skin_order.size() - 1) % skin_order.size() + 1, skin_order.size());
     pc.delay_ms = (uint32_t)(i * 2500);
     pc.pose = bot_pose;
     pc.slot = int(peers.size());
