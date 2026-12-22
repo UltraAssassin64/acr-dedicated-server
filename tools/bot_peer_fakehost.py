@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-VERDICT=1 (the kill arrives only as the host's conflict resolution), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -44,8 +44,12 @@ def unframe(d):
 def bundle(ms): return b"\x0f"+b"".join(struct.pack("<I",len(m))+m for m in ms)+b"\0\0\0\0"
 peer=None; jsig=None; jsess=None; rel=1; got=[]; done=False
 def send(b): s.sendto(b,peer)
+DUMP=open(os.environ["DUMP"],"w") if os.environ.get("DUMP") else None  # for match_messages.py check
+def dump(who,m):
+    if DUMP: DUMP.write("%d %s %s\n"%(time.time()*1000,who,m.hex())); DUMP.flush()
 def rsend(msg):
     global rel
+    dump("S",msg)
     send(pkt(2,14,SESS,jsig,rel,b"\0"+frame(msg))); rel+=1
 def u32(b,o): return struct.unpack_from("<I",b,o)[0]
 JOINER=0x00c00002; HOST=0x00c00001
@@ -63,7 +67,7 @@ def ds1_pos(x,y,t,z=0.0):
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
 signs=[]; expect=[0]
 def resync():  # C2S_NeedsResynchro, as the game asks when transitions come out of order
-    rsend(bytes.fromhex("0a7800070800000100c0000100c0051a00").replace(bytes.fromhex("0100c005"),struct.pack("<I",0x05c00101)))
+    rsend(bytes.fromhex("0a7800070800000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1a008080600280"))
 def read_pos(d):
     bits="".join(f"{b:08b}" for b in d)
     if bits[:2]!="11": return None
@@ -76,7 +80,7 @@ def contracts(pairs,players):
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
-stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
+stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 def handle(m):
     global t_join
     got.append(m)
@@ -146,8 +150,11 @@ while time.time()<t_end:
         killed[0]=True; print("KILL the bot")
         expect[0]=0
         hit=bytes.fromhex("2b00e1ca804300000000000000000d040104149000000000370967080000700868080000ff8100000000000100")
-        if os.environ.get("VERDICT"): rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit)
+        if os.environ.get("VERDICT"): rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit+b"\x01")
         else: rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+hit)
+    if killed[0] and os.environ.get("REFUSE") and not refused[0] and time.time()-t_join>9.5:
+        refused[0]=True; print("REFUSE that kill")
+        rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit+b"\x04")
     try: d,a=s.recvfrom(4096)
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:
@@ -178,7 +185,7 @@ while time.time()<t_end:
         elif t==2:
             if f&2: send(pkt(2,9,SESS,jsig,p["seq"],frag=p["frag"]))
             pl=p["pl"]; data=pl[1:] if pl[0]==0 else zlib.decompress(pl[1:])
-            for m in unframe(data): handle(m)
+            for m in unframe(data): dump("R",m); handle(m)
         elif t==4 and f&4: send(pkt(4,9,SESS,jsig,p["seq"]))
         elif t==3: print("DISCONNECT"); send(pkt(3,9,SESS,jsig,p["seq"]))
 if stunned[0]:

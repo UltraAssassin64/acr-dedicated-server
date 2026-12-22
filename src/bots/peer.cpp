@@ -778,14 +778,16 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         on_hit(target, args);  // M2All_WantsKill naming our player
       } else if (method == 90 && args.size() >= 12 && player_) {
         // M2A_DispatchConflictResolution, the host's verdict: {u32 attacker, u32 victim, f32 time, then
-        // WantsKill's args after the victim}. Tells us about a hit whose WantsKill never reached us
-        // (another player's), and that our chaser is out of the chase.
+        // WantsKill's args after the victim, u8 verdict}. Tells us about a hit whose WantsKill never reached
+        // us (another player's), that a hit didn't count, and that our chaser is out of the chase.
         uint32_t attacker = rd32(args, 0), victim = rd32(args, 4);
+        bool counts = hit_counts(args);
         if (victim == player_) {
           std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
-          hit.insert(hit.end(), args.begin() + 12, args.end());
-          on_hit(attacker, hit);
-        } else if (victim == chaser_) {
+          hit.insert(hit.end(), args.begin() + 12, args.end() - 1);
+          if (counts) on_hit(attacker, hit);
+          else undo_hit(attacker, hit, out);
+        } else if (victim == chaser_ && counts) {
           end_chase("the chaser was hit");
         }
       } else if (method == 73 && args.size() >= 8 && player_ && rd32(args, 4) == player_) {
@@ -905,15 +907,15 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
     std::memcpy(&at, &args[6], 4);
     if (hit_seen_ && at == hit_time_) return;  // WantsKill and the host's verdict name the same hit
   }
-  // Decide from the contract list when we have it: a stun when we hunt the attacker and it doesn't
-  // hunt us; otherwise the flag bit.
+  // The attacker's game says which it was (is_stun). The contract list only decides without that: it can
+  // be out of date, and a kill taken for a stun leaves the body standing where the others saw it die.
   bool we_hunt = false, it_hunts = false;
   for (auto& e : contracts_) {
     if (e.first == player_ && e.second == attacker) we_hunt = true;
     if (e.first == attacker && e.second == player_) it_hunts = true;
   }
   uint8_t flag = args.size() > 23 ? args[23] : 0;
-  bool stun = (we_hunt || it_hunts) ? (we_hunt && !it_hunts) : (flag & 0x08) != 0;
+  bool stun = args.size() > 23 ? is_stun(args) : we_hunt && !it_hunts;
   LOGI("[bot %s] hit by %08x: flag %02x, we hunt it %d, it hunts us %d", cfg_.name.c_str(), attacker, flag, we_hunt,
        it_hunts);
   hit_time_ = at;
@@ -934,6 +936,25 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
     death_step_ = 0;
     killer_ = attacker;
     LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), attacker);
+  }
+}
+
+// The host refused a hit we already acted on (it lost to another one, or came too late): stand up again.
+void Peer::undo_hit(uint32_t attacker, const std::vector<uint8_t>& args, std::vector<std::vector<uint8_t>>& out) {
+  float at = 0;
+  if (args.size() < 10) return;
+  std::memcpy(&at, &args[6], 4);
+  if (!hit_seen_ || at != hit_time_ || (!dead_ && !stun_step_) || respawn_asked_) return;
+  LOGW("[bot %s] the host says the hit by %08x didn't count: standing up again", cfg_.name.c_str(), attacker);
+  dead_ = false;
+  stun_step_ = 0;
+  transitions_ = 0;
+  bits_ = 0;
+  out.push_back(rmc_call(0x3007, player_, 41, unhex("010000")));
+  out.push_back(update(player_, 2, bit_field_update(0)));
+  if (placed_) {
+    out.push_back(rmc_call(0x807, player_, 24, {}));
+    out.push_back(rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, 0, -1.0f)));
   }
 }
 
@@ -1426,7 +1447,17 @@ std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, u
 // ds2 update holding m_BitField alone: bits 1 011 (member 2), then the byte.
 std::vector<uint8_t> bit_field_update(uint8_t v) { return {uint8_t(0xb0 | v >> 4), uint8_t(v << 4)}; }
 
-// The game's in-match messages; the id is the RMC method number.
+// WantsKill (RMC 40) args: {u32 victim, u16 length, f32 time, u32, u32, u32 flags, ...}. Flag bit 27 is set for a
+// stun; every recorded hit has bits 28 and 31.
+bool is_stun(const std::vector<uint8_t>& args) { return args.size() > 23 && (args[23] & 0x08) != 0; }
+
+// The last byte of the host's verdict (RMC 90): 1 and 8 = the hit happens, 4 to 6 = it is called off.
+bool hit_counts(const std::vector<uint8_t>& verdict_args) {
+  return !verdict_args.empty() && (verdict_args.back() == 1 || verdict_args.back() == 8);
+}
+
+// The game's in-match messages; the id is the RMC method number. A name used by two object classes has one id:
+// NetGameInfo's S2C_NotifyDamageKill is 28 too.
 const char* game_message_name(uint16_t id) {
   static const char* const names[] = {
       "SetMoveReplicationMode", "SetSpawnState", "OnSendToEntity", "OnSendDecoyToEntity", "Transition",
@@ -1440,8 +1471,8 @@ const char* game_message_name(uint16_t id) {
       "UpdateFixedTermContractTimeLimit", "SetCastingTeleportState", "TeleportSpawnPointList",
       "UseTeleportRespawn", "SetInfected", "SetInfectedAtRoundStart", "PerformBehindLook", "M2D_CollidedEvent",
       "D2M_CollidedEvent", "RequestPosition", "SetGroupTarget", "RequestSwapSkin", "SendDamageKillEvent",
-      "EndExclusiveReaction", "ChangeSingleTarget", "RemoveSingleTarget", "RemoveSingleTargetFromAll",
-      "C2S_NotifyDamageKill", "S2C_NotifyDamageKill", "NotifyEscape", "NotifyTagModeEvent", "NotifyChase",
+      "EndExclusiveReaction", "RemoteStun", "ChangeSingleTarget", "RemoveSingleTarget", "RemoveSingleTargetFromAll",
+      "C2S_NotifyDamageKill", "NotifyEscape", "NotifyTagModeEvent", "NotifyChase",
       "DisplayTeamMateScore", "NotifySpecialScore", "NotifySpecialScoreModify", "NotifyTrainingBonus",
       "SetMaxOverTimeStreak", "RequestChase", "NotifyTag", "UpdateTagData", "SetDUALAssassin", "SetDUALTarget",
       "UpdateScore", "NextRound", "SetRoundStart", "UpdateTeamInfo", "UpdateTeamValidity", "DispatchConflict",

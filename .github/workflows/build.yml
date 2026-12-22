@@ -28,6 +28,9 @@ jobs:
       - name: Integration test
         if: runner.os == 'Linux'
         run: python3 tools/integration_test.py build/acr-dedicated
+      - name: Bots against recorded players
+        if: runner.os == 'Linux'
+        run: python3 tools/bot_match_test.py build/acr-dedicated
       - name: Package
         shell: bash
         run: |

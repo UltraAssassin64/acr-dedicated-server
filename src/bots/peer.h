@@ -47,6 +47,8 @@ std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, 
 std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, uint8_t state, float now_s, uint8_t chasers);
 std::vector<uint8_t> bit_field_update(uint8_t v);
 const char* game_message_name(uint16_t id);
+bool is_stun(const std::vector<uint8_t>& wants_kill_args);
+bool hit_counts(const std::vector<uint8_t>& verdict_args);
 std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0, float last_hit = -1);
@@ -184,6 +186,7 @@ class Peer {
   uint64_t stunned_at_ = 0, qualities_at_ = 0;
   bool escape_sent_ = false;
   void on_hit(uint32_t attacker, const std::vector<uint8_t>& args);
+  void undo_hit(uint32_t attacker, const std::vector<uint8_t>& args, std::vector<std::vector<uint8_t>>& out);
   bool hit_seen_ = false;      // hit_time_ is a real hit
   // being chased: we are the prey, and it is ours to end the chase
   uint32_t chaser_ = 0;

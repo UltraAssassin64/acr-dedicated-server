@@ -348,6 +348,14 @@ static void test_bot_move() {
     CHECK(bit_field_update(0x86) == ::unhex("b860"));
     CHECK(bit_field_update(0x40) == ::unhex("b400"));
     CHECK(std::string(game_message_name(40)) == "WantsKill" && std::string(game_message_name(124)) == "AnswerSpawnPointToDuplica");
+    CHECK(std::string(game_message_name(66)) == "RemoteStun" && std::string(game_message_name(70)) == "C2S_NotifyDamageKill" &&
+          std::string(game_message_name(71)) == "NotifyEscape");
+    std::vector<uint8_t> hit(28);
+    hit[23] = 0x90;
+    CHECK(!is_stun(hit));
+    hit[23] = 0x98;
+    CHECK(is_stun(hit) && !is_stun({}));
+    CHECK(hit_counts({1}) && hit_counts({8}) && !hit_counts({4}) && !hit_counts({5}) && !hit_counts({}));
     CHECK(getting_relevant_args(f(0xc19d4a35u), f(0x4225c35eu), f(0x36c60000u)) ==
           acr::bots::unhex("00000080bf0e000400354a9dc15ec325420000c636"));
     // Contract lists the host sent (capture 2) and an empty one.
