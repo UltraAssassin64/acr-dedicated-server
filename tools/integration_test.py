@@ -201,11 +201,16 @@ def main():
         assert "revision 3\nxp 12345\n" in t and "credits 33\n" in t, t
         # Level and prestige are XP: 9000 XP is the last level here, each further 9000 a prestige
         t = profile("name=Alice&level=3")[1]
-        assert "xp 3000\nprestige -1\n" in t and "level 3, prestige 0" in t, t
+        assert "xp 3000\nlevel 3\nprestige -1\n" in t and "level 3, prestige 0" in t, t
         t = profile("name=Alice&prestige=2")[1]
-        assert "xp 27000\nprestige 2\n" in t and "level 4, prestige 2" in t, t
+        assert "xp 27000\nlevel 4\nprestige 2\n" in t and "level 4, prestige 2" in t, t
         t = profile("name=Alice&prestige=0")[1]
-        assert "xp 9000\nprestige -1\n" in t and "level 4, prestige 0" in t, t
+        assert "xp 9000\nlevel 4\nprestige -1\n" in t and "level 4, prestige 0" in t, t
+        # What the game's own menu page sends: all three at once
+        t = profile("name=Alice&level=4&prestige=1&credits=700")[1]
+        assert "level 4\nprestige 1\ncredits 700\n" in t, t
+        t = profile("name=Alice&level=2&prestige=0&credits=700")[1]
+        assert "level 2\nprestige -1\ncredits 700\n" in t, t
         assert profile("name=Alice&level=5")[0] == 400 and profile("name=Alice&prestige=100")[0] == 400
         ok = True
         print("integration test passed")

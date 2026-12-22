@@ -50,7 +50,7 @@ static_assert(sizeof(Delegate) == 16, "passed by value to the game");
 
 struct Profile {
   uint32_t revision = 0, xp = 0, credits = 0;
-  int prestige = -1;
+  int prestige = -1, level = 0;  // level 0 = an older server
   std::string text;
   DWORD at = 0;  // when it was asked for
 };
@@ -194,6 +194,7 @@ int update(const std::string& change, std::string& text) {
     if (k == "revision") p.revision = strtoul(v.c_str(), nullptr, 10), seen = true;
     else if (k == "xp") p.xp = strtoul(v.c_str(), nullptr, 10);
     else if (k == "prestige") p.prestige = atoi(v.c_str());
+    else if (k == "level") p.level = atoi(v.c_str());
     else if (k == "credits") p.credits = strtoul(v.c_str(), nullptr, 10);
     else if (k == "text") p.text = v;
   }
@@ -208,6 +209,16 @@ int update(const std::string& change, std::string& text) {
   }
   LeaveCriticalSection(&g_lock);
   return code;
+}
+
+DWORD WINAPI send_change(void* arg) {
+  std::string* change = static_cast<std::string*>(arg);
+  std::string text;
+  int code = update(*change, text);
+  if (code == 200) CLOG_I("profile: changed in the menu: %s", text.c_str());
+  else CLOG_W("profile: the server did not take the menu's change (%d) %s", code, text.c_str());
+  delete change;
+  return 0;
 }
 
 DWORD WINAPI poller(void*) {
@@ -242,6 +253,27 @@ void profile_install() {
   g_installed = true;
   HANDLE t = CreateThread(nullptr, 0, poller, nullptr, 0, nullptr);
   if (t) CloseHandle(t);
+}
+
+bool profile_now(int out[3]) {
+  if (!g_installed || !g_signed_in) return false;
+  EnterCriticalSection(&g_lock);
+  Profile p = g_latest;
+  LeaveCriticalSection(&g_lock);
+  if (p.level < 1) return false;
+  out[0] = p.level;
+  out[1] = p.prestige > 0 ? p.prestige : 0;
+  out[2] = static_cast<int>(p.credits > 999999999 ? 999999999 : p.credits);
+  return true;
+}
+
+void profile_change(int level, int prestige, int credits) {
+  if (!g_installed) return;
+  std::string* change = new std::string("&level=" + std::to_string(level) + "&prestige=" + std::to_string(prestige) +
+                                        "&credits=" + std::to_string(credits));
+  HANDLE t = CreateThread(nullptr, 0, send_change, change, 0, nullptr);
+  if (t) CloseHandle(t);
+  else delete change;
 }
 
 std::string profile_command(const std::vector<std::string>& a) {

@@ -251,6 +251,7 @@ std::string ProfileEditor::http(const std::string& query, uint32_t client_ip, bo
   uint32_t xp = xp_of(*a);
   auto rev = revision_.find(a->pid);
   return "revision " + std::to_string(rev == revision_.end() ? 0 : rev->second) + "\nxp " + std::to_string(xp) +
+         (levels_.known() ? "\nlevel " + std::to_string(levels_.level(xp)) : "") +
          "\nprestige " + std::to_string(levels_.known() ? levels_.prestige(xp) : -1) +
          "\ncredits " + std::to_string(a->credits) + "\ntext " + describe(*a) + "\n";
 }

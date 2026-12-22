@@ -31,6 +31,9 @@ ImportAnimusSaves=true
 ; Load changes to your level, prestige and credits made on the server (server window or this
 ; client's console: profile level 50) without a restart. Asks the server every 3 seconds.
 ProfileSync=true
+; Add "Levels and Credits" to the game's Data Hub (F2) > Templar Profile, to change your own.
+; Needs ProfileSync. The page is added in memory; the game's files stay as they are.
+MenuPage=true
 
 [Fixes]
 ; Keep the game off CPU 0 (the same fix the Animus injector applies by default).
