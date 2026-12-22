@@ -185,6 +185,11 @@ def main():
         code, t = profile("name=alice&xp=12345&credits=700")
         assert code == 200 and "revision 2\nxp 12345\n" in t and "credits 700\n" in t, t
         assert R(a.call(7003, 6)).u32() == 700
+        # The injector makes the game ask for its profile again on the same connection
+        r = R(a.call(108, 3, u32(1, 1, 1, 1) + u32(1) + s_str("Alice")))
+        assert r.u32() == 1 and r.u32() == a.pid and r.str() == "Alice"
+        assert r.u32() == 1 and r.u32() == 1 and r.u64() == 0 and r.u32() == 1
+        assert r.u8() == 1 and r.u32() == 12345
         assert profile("name=Alice&xp=1", console=False)[0] == 403
         assert profile("name=Alice&credits=-5")[0] == 400
         assert profile("name=EzioAuditore&xp=1")[0] == 403 and profile("name=Nobody&xp=1")[0] == 403

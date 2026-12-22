@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 #include "../common/log.h"
 #include "config.h"
@@ -15,12 +16,15 @@
 namespace acrc {
 namespace {
 
-// thiscall(levelManager, total XP) [ret 4]: what the game runs after login with the XP the server
-// sent. Sets level and prestige, locks everything again and unlocks what that level gives, then
-// tells the menus. Bought items are kept elsewhere and stay.
-const HookSite kLoadXp = {"Profile.LoadXp", 0x008aefb0, 7, {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x57}, -1};
-// thiscall(shop): the shop's update, every frame, menus included, on the thread that runs kLoadXp.
+// thiscall(shop): the shop's update. The game calls it every frame, menus included, from the same
+// function that runs its queued online requests, so an online request may be started from here.
 const HookSite kShopUpdate = {"Shop.Update", 0x00ba2380, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x2c}, -1};
+// bool thiscall(profile service, Delegate) [ret 0x10]: asks the server for the local player's profile,
+// as login does. The answer replaces the local record and raises the event that reloads level,
+// prestige and unlocks; the delegate then redraws the player's panel. False = a request is running.
+const HookSite kFetchProfile = {"Profile.Fetch", 0x007dd0a0, 10, {0x55, 0x8b, 0xec, 0x83, 0xb9, 0x00, 0xee, 0x00, 0x00, 0x01}, -1};
+const uint32_t kProfileFetched = 0x00780fb0;  // what login passes: cdecl(state, record index)
+const uint32_t kCallPlain = 0x007f4c30;       // how a delegate calls a plain function
 const uint32_t kShopCredits = 0x40;            // u32 balance
 const uint32_t kShopState = 0x44;              // 4 = balance and bought items received
 const uint32_t kLevelManagerNew = 0x026a87c4;  // set = replaces the one below on the next use
@@ -30,11 +34,19 @@ const uint32_t kLevelManagerLoaded = 0xa4;     // u8, set once a profile was loa
 // Players' stats as the server sent them; the menus read the local player's.
 const uint32_t kRecordsPtr = 0x026ab400;       // -> {records*, ...}
 const uint32_t kOnlinePtr = 0x026b2694;
-const uint32_t kLocalRecordIndex = 0x11f8 + 0xedf0;
-const uint32_t kRecordSize = 0x298, kRecordXp = 0x3c, kRecordPrestige = 0x50, kRecordValid = 0x290;
+const uint32_t kProfileService = 0x11f8;      // inside *kOnlinePtr
+const uint32_t kLocalRecordIndex = kProfileService + 0xedf0;
+const uint32_t kRecordSize = 0x298, kRecordXp = 0x3c, kRecordValid = 0x290;
 
 const DWORD kPollMs = 3000;
 const DWORD kAfterMatchMs = 3000;  // the match's own XP has to reach the server first
+const DWORD kAnswerMs = 8000;      // how long to wait for the profile before asking again
+const int kMaxTries = 3;
+
+struct Delegate {
+  uint32_t function, unused, object, call;
+};
+static_assert(sizeof(Delegate) == 16, "passed by value to the game");
 
 struct Profile {
   uint32_t revision = 0, xp = 0, credits = 0;
@@ -47,8 +59,7 @@ CRITICAL_SECTION g_lock;
 Profile g_latest;                        // guarded by g_lock
 std::atomic<uint32_t> g_applied{0};      // revision the game has loaded
 std::atomic<uint32_t> g_wanted{0};
-std::atomic<DWORD> g_load_thread{0};     // thread the game itself loads profiles on
-std::atomic<bool> g_in_match{false}, g_signed_in{false}, g_wrong_thread{false};
+std::atomic<bool> g_in_match{false}, g_signed_in{false}, g_gave_up{false};
 std::atomic<DWORD> g_match_seen{0};
 bool g_installed = false;
 
@@ -77,19 +88,20 @@ bool in_match() {
   return reinterpret_cast<Fn>(game_addr(site::kGetLocalPlayer))(reinterpret_cast<void*>(mgr)) != nullptr;
 }
 
-void on_load_xp(void*, const uint32_t*) { g_load_thread = GetCurrentThreadId(); }
+bool fetch_profile() {
+  uint32_t online = rd(game_addr(kOnlinePtr));
+  if (!online) return false;
+  Delegate done = {game_addr(kProfileFetched), 0, 0, game_addr(kCallPlain)};
+  using Fn = bool(__thiscall*)(void*, Delegate);
+  return reinterpret_cast<Fn>(game_addr(kFetchProfile.addr))(reinterpret_cast<void*>(online + kProfileService), done);
+}
 
 void on_shop_update(void*, const uint32_t* regs) {
-  static bool busy = false;
-  if (busy || (g_load_thread && GetCurrentThreadId() != g_load_thread)) {
-    if (!busy && !g_wrong_thread.exchange(true))
-      CLOG_W("profile: the game loads profiles on thread %lu but the shop runs on %lu; live changes are off",
-             static_cast<unsigned long>(g_load_thread), static_cast<unsigned long>(GetCurrentThreadId()));
-    return;
-  }
+  static uint32_t asked = 0;  // revision last asked for, how often and when
+  static int tries = 0;
+  static DWORD asked_at = 0;
   uint32_t shop = regs[7], mgr = level_manager(), record = local_record();
-  bool ready = mgr && record && g_load_thread && *reinterpret_cast<const uint8_t*>(mgr + kLevelManagerLoaded) &&
-               rd(shop + kShopState) == 4;
+  bool ready = mgr && record && *reinterpret_cast<const uint8_t*>(mgr + kLevelManagerLoaded) && rd(shop + kShopState) == 4;
   g_signed_in = ready;
   if (!ready) return;
   DWORD now = GetTickCount();
@@ -102,15 +114,26 @@ void on_shop_update(void*, const uint32_t* regs) {
   LeaveCriticalSection(&g_lock);
   // After a match, wait for an answer that already includes what the match gave.
   if (g_match_seen && static_cast<int32_t>(p.at - g_match_seen - kAfterMatchMs) < 0) return;
-  *reinterpret_cast<uint32_t*>(record + kRecordXp) = p.xp;
-  *reinterpret_cast<int32_t*>(record + kRecordPrestige) = p.prestige;
-  *reinterpret_cast<uint32_t*>(shop + kShopCredits) = p.credits;
-  busy = true;
-  using Fn = void(__thiscall*)(void*, uint32_t);
-  reinterpret_cast<Fn>(game_addr(kLoadXp.addr))(reinterpret_cast<void*>(mgr), p.xp);
-  busy = false;
-  g_applied = p.revision;
-  CLOG_I("profile: loaded %s", p.text.c_str());
+  if (asked != p.revision) {
+    asked = p.revision, tries = 0, g_gave_up = false;
+    *reinterpret_cast<uint32_t*>(shop + kShopCredits) = p.credits;
+  }
+  if (rd(record + kRecordXp) == p.xp) {  // the answer arrived, or login already had these values
+    g_applied = p.revision;
+    asked = 0;  // a restarted server counts from 1 again
+    CLOG_I("profile: loaded %s", p.text.c_str());
+    return;
+  }
+  if (g_gave_up || (tries && now - asked_at < kAnswerMs)) return;
+  if (tries == kMaxTries) {
+    g_gave_up = true;
+    CLOG_W("profile: the game did not take over %s; it shows after the next login", p.text.c_str());
+    return;
+  }
+  if (!fetch_profile()) return;  // busy with another profile request: next frame again
+  ++tries;
+  asked_at = now;
+  CLOG_I("profile: asked the server for the profile again (%s)", p.text.c_str());
 }
 
 std::string escape(const std::string& s) {
@@ -210,7 +233,8 @@ DWORD WINAPI poller(void*) {
 
 void profile_install() {
   InitializeCriticalSection(&g_lock);
-  if (!hook_add(kLoadXp, &on_load_xp, nullptr) || !hook_add(kShopUpdate, &on_shop_update, nullptr)) {
+  if (memcmp(reinterpret_cast<const void*>(game_addr(kFetchProfile.addr)), kFetchProfile.orig, kFetchProfile.steal) != 0 ||
+       !hook_add(kShopUpdate, &on_shop_update, nullptr)) {
     CLOG_W("profile: unknown game version, live profile changes are off");
     return;
   }
@@ -236,10 +260,10 @@ std::string profile_command(const std::vector<std::string>& a) {
   if (code != 200) return text.compare(0, 6, "error ") == 0 ? "error: " + text.substr(6) : "error: " + text + "\n";
   text += "\n";
   if (change.empty() && g_wanted == g_applied) return text;
-  for (int i = 0; i < 20 && g_wanted != g_applied && !g_in_match; ++i) Sleep(100);
+  for (int i = 0; i < 40 && g_wanted != g_applied && !g_in_match && !g_gave_up; ++i) Sleep(100);
   if (g_wanted == g_applied) return text + "loaded in the game\n";
   if (g_in_match) return text + "saved; the game loads it a few seconds after you leave the match\n";
-  if (g_wrong_thread) return text + "saved; the game could not load it live, it shows after the next login\n";
+  if (g_gave_up) return text + "saved; the game could not load it live, it shows after the next login\n";
   return text + "saved; the game loads it once its menus are ready\n";
 }
 
