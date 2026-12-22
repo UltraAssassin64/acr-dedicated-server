@@ -4,8 +4,8 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
-import os, socket, struct, sys, time, zlib
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
 HOSTSIG=0xccaa0152; SESS=0xbe
@@ -106,6 +106,22 @@ def hide_tick():
             hide_step[0]=1; hide_at[0]=time.time(); print("HOST HIDES")
             host_transition(1,bytes.fromhex("04610707000124009b1ef99a"))
     elif hide_step[0]==1 and time.time()-hide_at[0]>1: hide_step[0]=2; host_transition(0,b"\x18\x04")
+BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
+ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
+def breaker_id(i): return 0x68d78f51+i*0x101
+def make_breakers():
+    for i in range(len(ring)):
+        bits="11"+"".join(f"{b:08b}" for b in struct.pack("<I",breaker_id(i)))+"000000"
+        rsend(b"\x12"+struct.pack("<II",0x09c00022+i,HOST)+bytes.fromhex("02010001")+int(bits,2).to_bytes(5,"big"))
+def pass_breakers(steps,el):  # the host is at each of them in turn, all in a moment
+    for i,(x,y) in enumerate(ring):
+        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(x,y,100+el))
+        for step in steps:
+            rsend(bytes.fromhex("0a790007300000")+struct.pack("<II",HOST,0x09c00022+i)+b"\x94\0"+struct.pack("<IIII",1,step,0x0426a884,breaker_id(i))+bytes.fromhex("8080600280"))
+def breaker_tick(el):
+    if BREAKERS=="run" and not shut_at[0] and el>9: shut_at[0]=time.time(); pass_breakers((0,2),el)
+    if BREAKERS=="shut" and not shut_at[0] and bot_pos and (bot_pos[-1][0]**2+bot_pos[-1][1]**2)**.5<10:
+        shut_at[0]=time.time(); print("SHUT"); pass_breakers((0,2,3),el)
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 def handle(m):
     global t_join
@@ -183,6 +199,8 @@ while time.time()<t_end:
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
         if HIDE: hide_tick()
+        if BREAKERS: breaker_tick(el)
+        if BREAKERS=="run": pos=(0.0,0.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 else 0))
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
         if FIGHT and el>5 and not hunted[0]:
@@ -239,6 +257,7 @@ while time.time()<t_end:
                          +[bytes.fromhex("12")+struct.pack("<II",0x04800003,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x06400001,HOST)+b"\x02\x01",
                            bytes.fromhex("12")+struct.pack("<II",0x06800001,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x05c00001,HOST)+b"\x02\x01"]))
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001)))
+            if BREAKERS: make_breakers()
         elif t==1 and not f&1:
             jsig=p["csig"]; jsess=p["sess"]; print("CONNECT from bot sess %02x sig ok %s"%(p["sess"], p["sig"]==HOSTSIG))
             send(pkt(1,9,SESS,jsig,p["seq"],b"\0"))

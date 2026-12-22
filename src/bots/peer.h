@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "bots/breakers.h"
 #include "bots/fight.h"
 #include "bots/hiding.h"
 #include "bots/move.h"
@@ -258,6 +259,17 @@ class Peer {
   void fight(uint64_t now);
   bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;
   bool in_view(const float* p) const;
+  // chase breakers
+  std::map<uint32_t, uint32_t> breakers_;  // object -> breaker id, in this match
+  void on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args);
+  void pass_breakers(uint64_t now, bool run);        // sends what a player passing one does
+  bool shut_ahead(uint64_t now) const;               // one that somebody else just closed
+  bool nav_breaker(const float* from);               // away from `from` through one of them
+  void send_trigger(uint32_t obj, uint32_t step);
+  uint32_t passing_ = 0, passed_ = 0;                // object we are in, and the last one we were in
+  bool passing_run_ = false;
+  float passing_d_ = 0;
+  uint64_t passing_at_ = 0;
   // hiding spots
   struct Hidden {
     bool saw = false;      // this bot saw it jump in

@@ -125,6 +125,9 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->http->on_profile = [this](const std::string& query, uint32_t ip, bool console, int& code) {
     return d_->profiles.http(query, ip, console, code);
   };
+  d_->http->on_breakers = [this](const std::string& query, uint32_t ip, bool, int& code) {
+    return d_->profiles.breakers(query, ip, code);
+  };
   d_->nat = std::make_unique<NatCheckServer>(c);
   d_->auth->set_packet_logging(c.verbose);
   d_->secure->set_packet_logging(c.verbose);

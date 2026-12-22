@@ -147,7 +147,7 @@ std::string escape(const std::string& s) {
 }
 
 // One request to the server the game uses. Returns the HTTP status (0 = no answer) and the text.
-int ask(const std::string& change, std::string& text) {
+int ask(const char* path, const std::string& change, std::string& text) {
   const std::string& host = redirect_target();
   std::string port = std::to_string(offline_active() ? kOfflineHttpPort : g_cfg.http_port);
   addrinfo hints{}, *res = nullptr;
@@ -162,7 +162,7 @@ int ask(const std::string& change, std::string& text) {
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&t), sizeof t);
     if (connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) == 0) {
       std::string name = g_cfg.username.empty() ? "Player" : g_cfg.username;  // as orbit_api logs in
-      std::string req = "GET /acr/profile?name=" + escape(name) + change + " HTTP/1.1\r\nHost: " + host +
+      std::string req = "GET " + std::string(path) + "?name=" + escape(name) + change + " HTTP/1.1\r\nHost: " + host +
                         "\r\nX-ACR-Console: 1\r\nConnection: close\r\n\r\n";
       if (send(s, req.data(), static_cast<int>(req.size()), 0) == static_cast<int>(req.size())) {
         char buf[1024];
@@ -183,7 +183,7 @@ int ask(const std::string& change, std::string& text) {
 int update(const std::string& change, std::string& text) {
   Profile p;
   p.at = GetTickCount();
-  int code = ask(change, text);
+  int code = ask("/acr/profile", change, text);
   if (code != 200) return code;
   std::istringstream in(text);
   bool seen = false;
@@ -254,6 +254,8 @@ void profile_install() {
   HANDLE t = CreateThread(nullptr, 0, poller, nullptr, 0, nullptr);
   if (t) CloseHandle(t);
 }
+
+int server_ask(const char* path, const std::string& args, std::string& text) { return ask(path, args, text); }
 
 bool profile_now(int out[3]) {
   if (!g_installed || !g_signed_in) return false;

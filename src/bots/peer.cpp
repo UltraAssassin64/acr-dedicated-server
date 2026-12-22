@@ -817,6 +817,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         game_info_ = obj;
         // Joining a running match: the characters in use are part of the create.
         if (read_skins_used({m.begin() + 5, m.end()}, skins_used_)) on_skins_used(out);
+      } else if (cls == kClsBreaker) {
+        if (uint32_t id = created_breaker(m)) breakers_[obj] = id;
       } else if (cls == kClsSpawn) {
         spawn_mgr_ = obj;
       } else if (cls == kClsPlayer && rd32(m, 5) == host_station_ && !host_player_) {
@@ -843,6 +845,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         hidden_.erase(target);
       }
       if (method == 21 && target != player_) on_hide_move(target, args);
+      if (method == kOnTrigger && target >> 22 == kClsBreaker) on_trigger(target, rd32(m, 7), args);
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
         tell_respawned(args);
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
@@ -974,7 +977,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       break;
     case kDelete: {
-      if (m.size() >= 5) handed_.erase(rd32(m, 1));
+      if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1));
       uint32_t obj = rd32(m, 1);
       if (obj && obj == my_station_) {
         LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
@@ -1915,6 +1918,7 @@ bool Peer::nav_new_goal(uint64_t now) {
 // Runs from `from`: the spot 25-70 m away that gains the most distance without passing close by it.
 bool Peer::nav_flee(uint64_t now, const float* from) {
   goal_at_ = now;
+  if (nav_breaker(from)) return true;
   float p[3], best[3] = {0, 0, 0}, top = -1e9f;
   float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
   for (int i = 0; i < 200; i++) {
@@ -2036,6 +2040,11 @@ void Peer::nav_step(uint64_t now, float dt) {
       return;
     }
   }
+  if (shut_ahead(now)) {
+    body_.speed = 0;
+    body_.gait = 0x08;
+    return;
+  }
   float left = (run ? kRunPace : kWalkPace) * dt;
   while (left > 1e-4f && route_i_ * 3 < route_.size()) {
     const float* w = &route_[route_i_ * 3];
@@ -2055,9 +2064,126 @@ void Peer::nav_step(uint64_t now, float dt) {
     else
       body_.z = z;
     left -= s;
+    pass_breakers(now, run);
   }
   body_.speed = run ? kRunSpeed : kWalkSpeed;
   body_.gait = run ? 0x00 : 0x08;
+}
+
+// ---- chase breakers ----
+
+// How long one stays shut for whoever comes after. A guess: a recorded one was passed again after 6.6 s.
+static const uint64_t kShutMs = 5000;
+
+void Peer::on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args) {
+  Trigger t;
+  if (sender == my_station_ || !read_trigger(args, t)) return;
+  breakers_[obj] = t.id;
+  Breaker b;
+  b.id = t.id;
+  b.world = t.world;
+  float p[3];
+  if (!find_breaker(t.id)) {
+    // Not reported by a game: it is where the player is.
+    if (t.step != 0 || !player_pos(t.player, p)) return;
+    b.x = p[0], b.y = p[1], b.z = p[2];
+    LOGI("[bot %s] learned a chase breaker at %.1f, %.1f", cfg_.name.c_str(), b.x, b.y);
+  }
+  learn_breaker(b);
+  if (t.step == 3) {
+    Breaker* k = find_breaker(t.id);
+    k->closed_at = now_;
+    k->closed_by = t.player;
+  }
+}
+
+void Peer::send_trigger(uint32_t obj, uint32_t step) {
+  Breaker* b = find_breaker(breakers_[obj]);
+  if (!b) return;
+  send_msg(rmc_call(0x3007, obj, kOnTrigger, trigger_args({my_station_ & 0x3fffff, step, b->world, b->id, player_})));
+  if (step != 3) return;
+  b->closed_at = now_;
+  b->closed_by = player_;
+  LOGI("[bot %s] closed the chase breaker at %.1f, %.1f behind it", cfg_.name.c_str(), b->x, b->y);
+}
+
+void Peer::pass_breakers(uint64_t now, bool run) {
+  auto away = [&](uint32_t obj) {
+    auto it = breakers_.find(obj);
+    Breaker* b = it == breakers_.end() ? nullptr : find_breaker(it->second);
+    return b && b->world && std::fabs(b->z - body_.z) < 2.5f ? float(std::hypot(b->x - body_.x, b->y - body_.y)) : 1e9f;
+  };
+  if (passed_ && away(passed_) > 2) passed_ = 0;
+  if (passing_) {
+    float d = away(passing_);
+    passing_run_ &= run && d < 2;  // not when it died in there and is back somewhere else
+    passing_d_ = std::min(passing_d_, d);
+    // Players were in the passage for 60 to 170 ms running, 310 to 410 ms walking.
+    if (d < passing_d_ + 0.3f || now - passing_at_ < 60) return;
+    send_trigger(passing_, 2);
+    if (passing_run_) send_trigger(passing_, 3);
+    passed_ = passing_;
+    passing_ = 0;
+    return;
+  }
+  for (auto& e : breakers_) {
+    if (e.first == passed_ || away(e.first) > 0.6f) continue;
+    passing_ = e.first;
+    passing_run_ = run;
+    passing_d_ = away(e.first);
+    passing_at_ = now;
+    send_trigger(passing_, 0);
+    return;
+  }
+}
+
+bool Peer::shut_ahead(uint64_t now) const {
+  for (auto& e : breakers_) {
+    const Breaker* b = find_breaker(e.second);
+    if (!b || !b->closed_at || now - b->closed_at > kShutMs || b->closed_by == player_ || e.first == passing_) continue;
+    float dx = b->x - body_.x, dy = b->y - body_.y, d = std::hypot(dx, dy);
+    if (d < 1.5f && d > 0.3f && std::fabs(b->z - body_.z) < 2.5f && (dx * body_.fx + dy * body_.fy) / d > 0.6f) return true;
+  }
+  return false;
+}
+
+bool Peer::nav_breaker(const float* from) {
+  const Breaker* best = nullptr;
+  float me[3] = {body_.x, body_.y, body_.z}, top = 30, on[3];
+  for (auto& e : breakers_) {
+    const Breaker* b = find_breaker(e.second);
+    if (!b || !b->world || (b->closed_at && now_ - b->closed_at < 2 * kShutMs)) continue;
+    float d = std::hypot(b->x - me[0], b->y - me[1]);
+    // Only one we reach well before whoever is after us.
+    if (d < 3 || d > top || d + 3 > std::hypot(b->x - from[0], b->y - from[1])) continue;
+    top = d, best = b;
+  }
+  if (!best || !nav_map().nearest_main(best->x, best->y, best->z, on) || std::hypot(on[0] - best->x, on[1] - best->y) > 2)
+    return false;
+  float at[3] = {best->x, best->y, best->z};
+  std::vector<float> in;
+  if (!nav_map().walk_route(me, at, in) || in.size() < 3) return false;
+  // The way in, to go on in the same direction and not back out.
+  size_t n = in.size();
+  float px = n >= 6 ? in[n - 6] : me[0], py = n >= 6 ? in[n - 5] : me[1];
+  float ix = best->x - px, iy = best->y - py, il = std::max(0.1f, float(std::hypot(ix, iy)));
+  for (int i = 0; i < 60; i++) {
+    float p[3];
+    if (!nav_map().random_point(seed_, p)) return false;
+    float dx = p[0] - best->x, dy = p[1] - best->y, d = std::hypot(dx, dy);
+    if (d < 12 || d > 50) continue;
+    std::vector<float> out;
+    if (!nav_map().walk_route(at, p, out) || out.size() < 3) continue;
+    float ox = out[0] - best->x, oy = out[1] - best->y, ol = std::max(0.1f, float(std::hypot(ox, oy)));
+    if ((ix * ox + iy * oy) / (il * ol) < 0.3f) continue;
+    in.insert(in.end(), {at[0], at[1], at[2]});
+    in.insert(in.end(), out.begin(), out.end());
+    route_.swap(in);
+    route_i_ = 0;
+    LOGI("[bot %s] running for the chase breaker at %.1f, %.1f", cfg_.name.c_str(), best->x, best->y);
+    return true;
+  }
+  return false;
 }
 
 // ---- hiding spots ----

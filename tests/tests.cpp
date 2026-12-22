@@ -418,6 +418,17 @@ static void test_bot_move() {
       CHECK(read_hide_move(acr::bots::unhex("e42563430800000338e97e431811")) == HideMove::Out);
       CHECK(read_hide_move(acr::bots::unhex("156e764313000100e79b7f43060a0e08000000000000000000")) == HideMove::None);
       CHECK(read_hide_move({}) == HideMove::None);
+      // Recorded chase breaker: the message that creates it, and the Deck's player running through.
+      const auto made = acr::bots::unhex("122200c0090100c00002010001d463f5da00");
+      const auto ran = acr::bots::unhex("030000000300000084a82604518fd7688081600280");
+      acr::bots::Trigger tr;
+      CHECK(acr::bots::created_breaker(made) == 0x68d78f51);
+      CHECK(acr::bots::read_trigger(ran, tr) && tr.station == 3 && tr.step == 3 && tr.id == 0x68d78f51 && tr.player == 0x05c00201);
+      CHECK(acr::bots::trigger_args(tr) == ran);
+      CHECK(!acr::bots::read_trigger({1, 2, 3}, tr));
+      CHECK(acr::bots::learn_breakers(7, "a1b2,1.50,-2.25,0.00;a1b3,4,5,6") == 2);
+      CHECK(acr::bots::find_breaker(0xa1b2) && acr::bots::find_breaker(0xa1b2)->y == -2.25f && acr::bots::find_breaker(0xa1b3)->world == 7);
+      CHECK(acr::bots::learn_breakers(7, "a1b2,1.50;") == -1 && acr::bots::learn_breakers(7, "0,1,2,3") == -1);
       CHECK(acr::bots::hide_leave(-1, 0) == acr::bots::unhex("180f0712000114000080bf000000000000000000000000"));
       bool blended = false;
       CHECK(read_blend(acr::bots::unhex("923ec6a54e"), &blended) && blended);

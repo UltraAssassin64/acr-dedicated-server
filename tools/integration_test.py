@@ -173,8 +173,8 @@ def main():
         r = R(a.call(7003, 11))   # what she bought comes back at the next login
         assert r.u32() == 1 and r.u32() == 684 and r.u64() > 0
         # Live profile changes: own account only, and only from a game console
-        def profile(query, console=True):
-            req = urllib.request.Request("http://127.0.0.1:18080/acr/profile?" + query)
+        def profile(query, console=True, what="profile"):
+            req = urllib.request.Request("http://127.0.0.1:18080/acr/%s?" % what + query)
             if console: req.add_header("X-ACR-Console", "1")
             try:
                 return 200, urllib.request.urlopen(req, timeout=5).read().decode()
@@ -206,6 +206,10 @@ def main():
         assert "xp 27000\nlevel 4\nprestige 2\n" in t and "level 4, prestige 2" in t, t
         t = profile("name=Alice&prestige=0")[1]
         assert "xp 9000\nlevel 4\nprestige -1\n" in t and "level 4, prestige 0" in t, t
+        # The chase breakers of Alice's match, as her game lists them for the bots
+        assert profile("name=Alice&world=426a884&list=68d78f51,15.50,24.70,0.00;6193943d,24,32.9,0", what="breakers") == (200, "ok 2\n")
+        assert profile("name=Alice&world=426a884&list=nonsense", what="breakers")[0] == 400
+        assert profile("name=Nobody&world=1&list=1,2,3,4", what="breakers")[0] == 403
         # What the game's own menu page sends: all three at once
         t = profile("name=Alice&level=4&prestige=1&credits=700")[1]
         assert "level 4\nprestige 1\ncredits 700\n" in t, t

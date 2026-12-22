@@ -61,6 +61,7 @@ add_library(acr_injector SHARED
   injector/probe.cpp
   injector/console.cpp
   injector/peerlog.cpp
+  injector/breakers.cpp
   injector/menu_movie.cpp
   injector/menu_page.cpp
   injector/profile.cpp

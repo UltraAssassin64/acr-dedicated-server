@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include "bots/breakers.h"
 #include "core/log.h"
 #include "net/socket.h"
 #include "services/registry.h"
@@ -225,11 +226,30 @@ std::string ProfileEditor::command(const std::vector<std::string>& args) {
                                 : "saved. " + a->name + " gets it at the next login";
 }
 
+Account* ProfileEditor::caller(const std::string& name, uint32_t client_ip) const {
+  Account* a = ctx_.store.by_name(name);
+  return a && !a->bot && ctx_.is_online(a->pid) && ctx_.ip_of(a->pid) == client_ip ? a : nullptr;
+}
+
+std::string ProfileEditor::breakers(const std::string& query, uint32_t client_ip, int& code) {
+  auto q = parse_query(query);
+  Account* a = caller(q["name"], client_ip);
+  if (!a) {
+    code = 403;
+    return "error you are not signed in to this server under that name\n";
+  }
+  uint32_t world = (uint32_t)std::strtoul(q["world"].c_str(), nullptr, 16);
+  int n = world ? bots::learn_breakers(world, q["list"]) : -1;
+  code = n < 0 ? 400 : 200;
+  if (n < 0) return "error not a list of chase breakers\n";
+  LOGI("[bot] %s's game listed %d chase breakers for this match", a->name.c_str(), n);
+  return "ok " + std::to_string(n) + "\n";
+}
+
 std::string ProfileEditor::http(const std::string& query, uint32_t client_ip, bool may_edit, int& code) {
   auto q = parse_query(query);
-  Account* a = ctx_.store.by_name(q["name"]);
-  // Only the player's own game: signed in under that name, from the address that asks.
-  if (!a || a->bot || !ctx_.is_online(a->pid) || ctx_.ip_of(a->pid) != client_ip) {
+  Account* a = caller(q["name"], client_ip);
+  if (!a) {
     code = 403;
     return "error you are not signed in to this server under that name\n";
   }

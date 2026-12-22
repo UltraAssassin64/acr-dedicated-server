@@ -27,6 +27,8 @@ RUNS = {
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "stops at chase breakers the host closed": ({"FIGHT": "kill", "BREAKERS": "shut", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
@@ -63,7 +65,7 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
-        if "FIGHT" in env:
+        if "FIGHT" in env or "BREAKERS" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             flat_map(os.path.join(folder, "flat.txt"))
     dump = os.path.join(folder, "dump.txt")
@@ -140,6 +142,21 @@ def main():
                         back.setdefault(mm.u32(m, 7), []).append(m[15])
                 if back != {0x06000018 + i: [4 + i % 3] * 2 for i in range(int(env["CROWD"]))}:
                     problems["didn't give every character back: %s" % back] = 1
+            if "BREAKERS" in env:
+                # [(ms, object, step, its id)], from either side
+                def triggers(side):
+                    return [(ms, mm.u32(m, 11), mm.u32(m, 21), mm.u32(m, 29)) for ms, who, m in log
+                            if who == side and m[0] == 10 and mm.u16(m, 15) == 148]
+                ours, ids = triggers("R"), {e[1]: e[3] for e in triggers("S")}
+                if any(ids.get(e[1]) != e[3] for e in ours):
+                    problems["named the wrong chase breaker"] = 1
+                if env["BREAKERS"] == "run" and [e[2] for e in ours[:3]] != [0, 2, 3]:
+                    problems["should have closed a chase breaker behind it: %s" % ours] = 1
+                if env["BREAKERS"] == "shut":
+                    shut = max([e[0] for e in triggers("S")], default=0)
+                    hit = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
+                    if not hit or not 5000 <= hit[0] - shut <= 12000:
+                        problems["should have waited 5 s at the closed chase breaker: %s" % [h - shut for h in hit]] = 1
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]

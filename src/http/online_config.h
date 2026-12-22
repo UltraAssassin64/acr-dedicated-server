@@ -32,6 +32,8 @@ class OnlineConfigServer {
   Response handle(const std::string& path, uint32_t client_ip = 0) const;
   // Answers /acr/profile: (query, client address, sent by a game console, status code) -> text.
   std::function<std::string(const std::string&, uint32_t, bool, int&)> on_profile;
+  // Answers /acr/breakers, a game's list of its match's chase breakers (services/profile.h).
+  std::function<std::string(const std::string&, uint32_t, bool, int&)> on_breakers;
  private:
   struct Client {
     std::string buf;

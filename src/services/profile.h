@@ -40,7 +40,13 @@ class ProfileEditor {
   // console sent. Returns the reply text; code is the HTTP status.
   std::string http(const std::string& query, uint32_t client_ip, bool may_edit, int& code);
 
+  // GET /acr/breakers?name=<player>&world=<hex>&list=<id,x,y,z;...>: where the chase breakers of that
+  // player's match are, for the bots. Same check of who asks.
+  std::string breakers(const std::string& query, uint32_t client_ip, int& code);
+
  private:
+  // The account named in the query, if that player's game is what asks.
+  Account* caller(const std::string& name, uint32_t client_ip) const;
   // Applies one field. False with a message in err when the value is not valid.
   bool set(Account& a, const std::string& field, const std::string& value, std::string& err);
   std::string describe(const Account& a) const;

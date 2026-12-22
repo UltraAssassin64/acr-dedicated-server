@@ -12,6 +12,7 @@
 #include "probe.h"
 #include "console.h"
 #include "../common/text.h"
+#include "breakers.h"
 #include "config.h"
 #include "input.h"
 #include "net_redirect.h"
@@ -71,6 +72,7 @@ void init(HMODULE self) {
   if (g_cfg.probe) probe_install();
   if (g_cfg.profile_sync) {
     profile_install();
+    breakers_install();
     if (g_cfg.menu_page) menu_page_install();
   }
   if (research) console_install();  // the TCP console itself only listens with Console=1
