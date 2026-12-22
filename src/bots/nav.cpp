@@ -302,6 +302,11 @@ bool NavMap::nearest_main(float x, float y, float z, float* out) const {
   return true;
 }
 
+bool NavMap::on_main(float x, float y, float z) const {
+  int t = g_ ? nav_locate(g_.get(), x, y, z, 0.6f, false) : -1;
+  return t >= 0 && wcomp_[t] == main_walk_;
+}
+
 bool NavMap::random_point(uint32_t& seed, float* out, bool roofs) const {
   if (!g_ || main_walk_ < 0) return false;
   for (int tries = 0; tries < 2000; tries++) {

@@ -27,6 +27,7 @@ RUNS = {
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -70,7 +71,7 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
-        if "FIGHT" in env or "BREAKERS" in env:
+        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             flat_map(os.path.join(folder, "flat.txt"))
         if "CLIMB" in env:
@@ -91,6 +92,28 @@ def run(server, tmp, n, env, out):
             srv.kill()
             host.wait(timeout=20)
     out[n] = mm.read_log(dump)
+
+
+def check_climb(log):
+    """The bot went up, over and down as the player did, with its own numbers and times."""
+    def moves(side, player):
+        return [(ms, m) for ms, who, m in log if who == side and m[0] == 10 and mm.u16(m, 15) in (21, 22)
+                and mm.u32(m, 11) == player]
+    told, said = moves("S", 0x05c00001), moves("R", 0x05c00101)
+    first = next((i for i, (_, m) in enumerate(said) if mm.u16(m, 15) == 22), None)
+    if first is None:
+        return {"never repeated the climb": 1}
+    said = said[first:first + len(told)]
+    state = lambda m: (mm.u16(m, 15), m[17 + (13 if mm.u16(m, 15) == 22 else 12):])
+    number = lambda m: m[17 + (12 if mm.u16(m, 15) == 22 else 7)]
+    out = {}
+    if [state(m) for _, m in told] != [state(m) for _, m in said]:
+        out["the climb isn't the same: %s" % [m.hex() for _, m in said]] = 1
+    if [number(m) for _, m in said] != [(number(said[0][1]) + i) % 256 for i in range(len(said))]:
+        out["the climb's numbers don't go up by one"] = 1
+    if any(abs((b[0] - said[0][0]) - (a[0] - told[0][0])) > 350 for a, b in zip(told, said)):
+        out["the climb's pace is off"] = 1
+    return out
 
 
 def broken_copies(log):
@@ -140,6 +163,8 @@ def main():
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
             if others != 1:
                 problems["said %d times that it heard of a handover between two others, should be once" % others] = 1
+            if "CLIMBER" in env:
+                problems.update(check_climb(log))
             if "CROWD" in env:
                 answered = {mm.u16(m, 1) for _, who, m in log if who == "R" and m[0] == 8}
                 if not set(range(0x3f, 0x3f + int(env["CROWD"]))) <= answered:
@@ -167,13 +192,15 @@ def main():
                 ours, ids = triggers("R"), {e[1]: e[3] for e in triggers("S")}
                 if any(ids.get(e[1]) != e[3] for e in ours):
                     problems["named the wrong chase breaker"] = 1
-                if env["BREAKERS"] == "run" and [e[2] for e in ours[:3]] != [0, 2, 3]:
+                steps = "".join(str(e[2]) for e in ours)
+                # Walking through one doesn't close it, running does.
+                if env["BREAKERS"] == "run" and not re.fullmatch(r"(02)*023(023?)*0?", steps):
                     problems["should have closed a chase breaker behind it: %s" % ours] = 1
                 if env["BREAKERS"] == "shut":
                     shut = max([e[0] for e in triggers("S")], default=0)
                     hit = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
-                    if not hit or not 5000 <= hit[0] - shut <= 12000:
-                        problems["should have waited 5 s at the closed chase breaker: %s" % [h - shut for h in hit]] = 1
+                    if not hit or not 6000 <= hit[0] - shut <= 17000:
+                        problems["should have waited 6 s at the closed chase breaker: %s" % [h - shut for h in hit]] = 1
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]

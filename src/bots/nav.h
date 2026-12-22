@@ -35,6 +35,8 @@ class NavMap {
   // triangle; height counts little, so
   // a player on a roof maps to the street below. False if the map is empty.
   bool nearest_main(float x, float y, float z, float* out) const;
+  // Standing on the main walkable part, not above or below it.
+  bool on_main(float x, float y, float z) const;
   // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
   bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }

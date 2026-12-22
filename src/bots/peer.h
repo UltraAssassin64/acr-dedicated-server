@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "bots/breakers.h"
+#include "bots/climbs.h"
 #include "bots/fight.h"
 #include "bots/hiding.h"
 #include "bots/link.h"
@@ -106,9 +107,10 @@ class Peer {
   // Bots kill their target and stun a pursuer they have noticed (off: they only walk up to it).
   static void set_attack(bool on) { attack_ = on; }
   static bool attack() { return attack_; }
-  // Bots climb, jump and drop along the map's freerun links (off: they stay where they can walk).
-  static void set_climb(bool on) { climb_ = on; }
-  static bool climb() { return climb_; }
+  // Bots repeat the climbs they saw players do (learned), or also take the map's freerun links without the
+  // right animations (on), or stay where they can walk (off).
+  static void set_climb(const std::string& mode) { climb_ = mode == "on", learn_climbs_ = mode != "off"; }
+  static const char* climb() { return climb_ ? "on" : learn_climbs_ ? "learned" : "off"; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
   bool refused_busy() const { return refused_code_ == 0x80650002; }
@@ -283,7 +285,17 @@ class Peer {
   bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;
   bool in_view(const float* p) const;
   // climbing and freerunning
-  static bool climb_;
+  static bool climb_, learn_climbs_;
+  std::map<uint32_t, ClimbWatch> watches_;            // by player handle
+  std::set<const LearnedClimb*> tried_;
+  std::shared_ptr<const LearnedClimb> climb_next_;    // on the way to its start
+  std::shared_ptr<const LearnedClimb> climbing_;      // repeating it
+  uint64_t climb_at_ = 0;
+  size_t climb_i_ = 0;
+  bool climb_ground_ = false;
+  void watch_climb(uint32_t player, float x, float y, float z);
+  bool go_climb(uint64_t now, const float* away_from);
+  void climb_step(uint64_t now);
   std::vector<uint8_t> route_jump_;  // per waypoint of route_; empty = all on foot
   bool leaping_ = false;             // between leap_from_ and leap_to_
   float leap_from_[3] = {0, 0, 0}, leap_to_[3] = {0, 0, 0}, leap_s_ = 0;

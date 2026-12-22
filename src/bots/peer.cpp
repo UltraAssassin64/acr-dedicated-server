@@ -808,7 +808,7 @@ static const uint64_t kEscapeMs = 8000;
 // Game messages the host sent to the Deck (capture 2) that need nothing from a bot: other players'
 // and NPCs' own state, scores, anti-cheat data.
 static bool expected_call(uint16_t method) {
-  static const std::set<uint16_t> ok = {2,  4,  14, 15, 17, 18, 21, 24, 25, 26, 27, 28,  40,  41,  52,  58,
+  static const std::set<uint16_t> ok = {2,  4,  14, 15, 17, 18, 21, 22, 24, 25, 26, 27, 28,  40,  41,  52,  58,
                                         59, 60, 61, 71, 73, 84, 90, 91, 97, 100, 119, 124, 142, 143, 144, 146, 148};
   return ok.count(method) != 0;
 }
@@ -949,6 +949,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         hidden_.erase(target);
       }
       if (method == 21 && target != player_) on_hide_move(target, args);
+      if (learn_climbs_ && on_nav_ && target != player_ && target >> 22 == kClsPlayer) {
+        if (method == 40) watches_[target].forget();  // a hit on the way
+        else watches_[target].on_message(now_, method, args);
+      }
       if (method == kOnTrigger && target >> 22 == kClsBreaker) on_trigger(target, rd32(m, 7), args);
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
         tell_respawned(args);
@@ -1084,6 +1088,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           else clock_off_ += (off - clock_off_) * 0.1;
           clock_set_ = true;
           trail_.add(p.x, p.y, p.z);
+          watch_climb(host_player_, p.x, p.y, p.z);
         }
       }
       break;
@@ -1861,6 +1866,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
   if (dead_) leaping_ = false;
+  if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
   if (dead_ || stun_step_) {
     body_.speed = 0;
     body_.gait = 0x08;
@@ -1914,7 +1920,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     if (t <= body_.t && body_.t - t < 1.0f) t = body_.t + 0.001f;  // never backwards
     body_.t = t;
   }
-  body_.ground = !hide_step_;  // real players send only their position from inside a hiding spot
+  // Real players send only their position from inside a hiding spot or on a wall.
+  body_.ground = !hide_step_ && !(climbing_ && !climb_ground_);
   // As real victims do: from the hit until 2.2 s into a stun, or until the respawn.
   body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1 ||
                  (busy_hitting(now) && now - hit_at_ >= 100);
@@ -1935,6 +1942,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 float Peer::near_ = 40;
 bool Peer::attack_ = false;
 bool Peer::climb_ = false;
+bool Peer::learn_climbs_ = true;
 
 // Where a player is, by handle: the host's, or another bot of this server.
 void Peer::on_player_update(uint32_t player, uint8_t ds, const std::vector<uint8_t>& d) {
@@ -1952,6 +1960,7 @@ void Peer::on_player_update(uint32_t player, uint8_t ds, const std::vector<uint8
   if (l > 0.05f && l < 3) o.fx = dx / l, o.fy = dy / l;
   o.pos = p;
   o.at = now_;
+  watch_climb(player, p.x, p.y, p.z);
 }
 
 bool Peer::player_pos(uint32_t player, float* p) const {
@@ -1994,6 +2003,7 @@ bool Peer::nav_place(uint64_t now, float lo, float hi) {
   placed_ = true;
   last_move_ = now;
   leaping_ = false;
+  climbing_.reset(), climb_next_.reset();
   body_.x = p[0], body_.y = p[1], body_.z = p[2];
   body_.fx = 1, body_.fy = 0;
   route_.clear();
@@ -2083,6 +2093,7 @@ bool Peer::nav_new_goal(uint64_t now) {
   goal_at_ = now;
   route_.clear();
   route_i_ = 0;
+  if (go_climb(now, nullptr)) return true;
   float p[3];
   for (int i = 0; i < 10; i++) {
     if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
@@ -2097,7 +2108,7 @@ bool Peer::nav_new_goal(uint64_t now) {
 // Runs from `from`: the spot 25-70 m away that gains the most distance without passing close by it.
 bool Peer::nav_flee(uint64_t now, const float* from) {
   goal_at_ = now;
-  if (nav_breaker(from)) return true;
+  if (nav_breaker(from) || go_climb(now, from)) return true;
   float p[3], best[3] = {0, 0, 0}, top = -1e9f;
   float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
   for (int i = 0; i < 200; i++) {
@@ -2122,6 +2133,10 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   if (hide_step_) {
     hide_step(now);
+    return;
+  }
+  if (climbing_) {
+    climb_step(now);
     return;
   }
   if (leaping_) {
@@ -2201,6 +2216,25 @@ void Peer::nav_step(uint64_t now, float dt) {
     if ((done && now - goal_at_ > 1500) || now - goal_at_ > 60000) nav_new_goal(now);
   }
   running_ = run;
+  if (climb_next_) {
+    const float* f = climb_next_->from;
+    if (hunt || come || checking_) {
+      climb_next_.reset();
+    } else if (std::hypot(f[0] - body_.x, f[1] - body_.y) < 0.4f && std::fabs(f[2] - body_.z) < 1) {
+      climbing_ = climb_next_;
+      climb_next_.reset();
+      tried_.insert(climbing_.get());
+      climb_at_ = now;
+      climb_i_ = 0;
+      route_.clear();
+      route_i_ = 0;
+      LOGI("[bot %s] climbing at %.1f, %.1f, as a player did", cfg_.name.c_str(), f[0], f[1]);
+      climb_step(now);
+      return;
+    } else if (route_i_ * 3 >= route_.size()) {
+      climb_next_.reset();
+    }
+  }
   if (route_i_ * 3 >= route_.size()) {
     body_.speed = 0;
     body_.gait = 0x08;
@@ -2269,6 +2303,112 @@ void Peer::nav_step(uint64_t now, float dt) {
   body_.gait = run ? 0x00 : 0x08;
 }
 
+// ---- climbs learned from players ----
+
+// Shared by all bots, for one match: the ledge ids in them may not mean the same in the next.
+static std::vector<std::shared_ptr<const LearnedClimb>>& learned_climbs(uint32_t session) {
+  static std::vector<std::shared_ptr<const LearnedClimb>> climbs;
+  static std::string match;
+  std::string m = nav_map().path() + "#" + std::to_string(session);
+  if (match != m) match = m, climbs.clear();
+  return climbs;
+}
+
+void Peer::watch_climb(uint32_t player, float x, float y, float z) {
+  if (!learn_climbs_ || !on_nav_) return;
+  LearnedClimb c;
+  if (!watches_[player].on_position(now_, x, y, z, nav_map().on_main(x, y, z), &c)) return;
+  auto& known = learned_climbs(cfg_.session_id);
+  for (auto& k : known)
+    if (std::hypot(k->from[0] - c.from[0], k->from[1] - c.from[1]) < 1.5f &&
+        std::hypot(k->to[0] - c.to[0], k->to[1] - c.to[1]) < 1.5f)
+      return;
+  if (known.size() >= 200) return;
+  known.push_back(std::make_shared<LearnedClimb>(c));
+  LOGI("[bot %s] learned a climb from %.1f, %.1f to %.1f, %.1f: %.0f m up, %.0f s (%zu known)", cfg_.name.c_str(),
+       c.from[0], c.from[1], c.to[0], c.to[1], double(c.top - c.from[2]), c.ms() / 1000.0, known.size());
+  if (!contract_target_ && !chaser_ && !climbing_ && !leaping_) route_.clear(), route_i_ = 0;  // try it next
+}
+
+// Picks a learned climb and goes to its start. Strolling: one it hasn't tried yet, else now and then any;
+// fleeing: one it reaches first and that ends far from whoever is after it.
+bool Peer::go_climb(uint64_t now, const float* away_from) {
+  if (!learn_climbs_) return false;
+  (void)now;
+  seed_ = seed_ * 1103515245u + 12345u;
+  bool any = (seed_ >> 16) % 4 == 0;
+  std::shared_ptr<const LearnedClimb> best;
+  float near_by = away_from ? 20.0f : 60.0f;
+  for (auto& c : learned_climbs(cfg_.session_id)) {
+    if (!away_from && !any && tried_.count(c.get())) continue;
+    float d = std::hypot(c->from[0] - body_.x, c->from[1] - body_.y);
+    if (d > near_by) continue;
+    if (away_from && (d + 3 > std::hypot(c->from[0] - away_from[0], c->from[1] - away_from[1]) ||
+                      std::hypot(c->to[0] - away_from[0], c->to[1] - away_from[1]) < 15))
+      continue;
+    if (!away_from && near_ > 0 && std::hypot(c->to[0] - host_pos_.x, c->to[1] - host_pos_.y) > near_ + 20) continue;
+    near_by = d, best = c;
+  }
+  if (!best || !nav_go(best->from)) return false;
+  climb_next_ = best;
+  return true;
+}
+
+void Peer::climb_step(uint64_t now) {
+  const auto c = climbing_;
+  uint32_t at = uint32_t(now - climb_at_);
+  // The messages that are due, with our own times and numbers.
+  std::vector<std::vector<uint8_t>> out;
+  for (; climb_i_ < c->steps.size() && c->steps[climb_i_].ms <= at; climb_i_++) {
+    const ClimbStep& s = c->steps[climb_i_];
+    if (s.method == 41) {
+      out.push_back(rmc_call(0x3007, player_, 41, s.args));
+    } else if (s.method == 21) {
+      out.push_back(transition(s.args[6], session_time(now), {s.args.begin() + 12, s.args.end()}));
+    } else if (s.method == 22) {
+      std::vector<uint8_t> a;
+      put32(a, uint32_t(session_time(now) * 1000.0f));
+      put32(a, 0);
+      uint32_t hit;
+      std::memcpy(&hit, &hit_time_, 4);
+      put32(a, hit);
+      a.push_back(transitions_++);
+      a.insert(a.end(), s.args.begin() + 13, s.args.end());
+      transition_at_ = session_time(now);
+      out.push_back(rmc_call(0x807, player_, 22, a));
+    }
+  }
+  if (!out.empty()) send_msgs(out);
+  // Where the player was at this moment.
+  const ClimbStep *a = nullptr, *b = nullptr;
+  for (auto& s : c->steps) {
+    if (s.method) continue;
+    if (s.ms <= at) a = &s;
+    else if (!b) b = &s;
+  }
+  float ox = body_.x, oy = body_.y;
+  if (!a && b) {
+    float f = b->ms ? float(at) / b->ms : 1;
+    body_.x = c->from[0] + (b->x - c->from[0]) * f, body_.y = c->from[1] + (b->y - c->from[1]) * f;
+    body_.z = c->from[2] + (b->z - c->from[2]) * f;
+  } else if (a) {
+    float f = b && b->ms > a->ms ? float(at - a->ms) / (b->ms - a->ms) : 0;
+    const ClimbStep& e = b ? *b : *a;
+    body_.x = a->x + (e.x - a->x) * f, body_.y = a->y + (e.y - a->y) * f, body_.z = a->z + (e.z - a->z) * f;
+    float pace = b && b->ms > a->ms ? std::hypot(e.x - a->x, e.y - a->y) * 1000.0f / (b->ms - a->ms) : 0;
+    climb_ground_ = a->ground;
+    body_.speed = pace > 3 ? kRunSpeed : pace > 0.3f ? kWalkSpeed : 0;
+    body_.gait = pace > 3 ? 0x00 : 0x08;
+  }
+  if (!a) climb_ground_ = false;
+  float dx = body_.x - ox, dy = body_.y - oy, d = std::hypot(dx, dy);
+  if (d > 0.02f) body_.fx = dx / d, body_.fy = dy / d;
+  if (climb_i_ >= c->steps.size()) {
+    climbing_.reset();
+    goal_at_ = 0;
+  }
+}
+
 // ---- climbing and freerunning ----
 
 // The navmesh says where a climb, jump or drop starts and ends, not what lies between. No recording has a
@@ -2308,8 +2448,8 @@ void Peer::leap_step(float dt) {
 
 // ---- chase breakers ----
 
-// How long one stays shut for whoever comes after. Not known; the shortest recorded time until somebody passed one
-// again is 6.6 s.
+// How long one stays shut for whoever comes after. The map's data has 6.0 s for all 42 on Knights Hospital (a field
+// of ChaseBreakerComponent, counted from the end of the closing move), plus closing and opening.
 static const uint64_t kShutMs = 6500;
 
 void Peer::on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args) {
@@ -2636,7 +2776,7 @@ void Peer::fight(uint64_t now) {
   float dt = std::min(0.5f, float(now - fight_at_) / 1000.0f);
   if (now - fight_at_ < 100) return;
   fight_at_ = now;
-  if (!attack_ || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
+  if (!attack_ || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
     strike_at_ = 0;
     suspects_.clear();
     noticed_.clear();

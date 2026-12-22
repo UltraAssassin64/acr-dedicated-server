@@ -163,13 +163,13 @@ def handle(m):
             rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
         elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
         elif meth==25: expect[0]=m[17]; print("RELEVANT, next transition", m[17], m[17:].hex())
-        elif meth==21 and m[24]!=expect[0]:
-            print("OUT OF SYNC: transition", m[24], "expected", expect[0]); resync()
-        elif meth in (21,71):
+        elif meth in (21,22) and m[24 if meth==21 else 29]!=expect[0]:
+            print("OUT OF SYNC: transition", m[24 if meth==21 else 29], "expected", expect[0]); resync()
+        elif meth in (21,22,71):
             if HIDE and meth==21 and m[23]==1 and m[29:31]==b"\x04\x61" and hide_step[0]==2:
                 print("PUSHED OUT by the bot"); hide_step[0]=3; fight_pos[0]-=2
                 host_transition(1,bytes.fromhex("180f0712000114000080bf010000b50000000000000000")); host_transition(0,b"\x18\x11")
-            if meth==21: expect[0]=(expect[0]+1)&255
+            if meth in (21,22): expect[0]=(expect[0]+1)&255
             print("RMC", meth, m[17:].hex(), "%.2f s after the stun"%(time.time()-stunned[0]) if stunned[0] else "")
         elif meth in (28,41): print("RMC", meth, m[17:].hex())
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
@@ -252,6 +252,26 @@ class Second:
                 elif t_==3 and not f&1: print("SECOND PLAYER told goodbye"); self.send(pkt(3,9,self.SESSION,self.sig,p["seq"]))
     def report(self): print("SECOND PLAYER saw", len(self.pos), "positions, last", self.pos[-1:], "and", sorted(self.seen.items()))
 second=Second() if os.environ.get("SECOND") else None
+# CLIMBER=1: the host's player goes up a wall, over a roof and jumps down again; the bot should repeat it.
+CLIMBER=os.environ.get("CLIMBER"); climb_i=[0]; climb_no=[0]
+# (seconds, message, state) and (seconds, x, y, z)
+CLIMB_MSGS=[(0.0,41,"010001"),(0.05,22,"4400aa"),(0.6,22,"14ec715000bb"),(1.2,22,"4c281249cc"),(2.0,21,"01 0a0b350300000302"),(2.05,41,"010081"),
+            (3.0,41,"010001"),(3.02,21,"01 0402362d00016a7a27c100e91043e6d85f410000000000000000000000000000000000000000000101010000000000000000"),(3.8,21,"01 060a0e08006400000000000000"),(3.85,41,"010081")]
+CLIMB_POS=[(0,5,5,0),(0.1,5,5,0.1),(1.8,5,5.1,4),(2.0,5,5.3,4),(3.0,5,8,4),(3.8,5,13,0),(4.2,5,14,0),(99,5,14,0)]
+def climb_tick(el):
+    t=el-10
+    while climb_i[0]<len(CLIMB_MSGS) and CLIMB_MSGS[climb_i[0]][0]<=t:
+        _,meth,st=CLIMB_MSGS[climb_i[0]]; climb_i[0]+=1
+        if meth==21:
+            ty,st=st.split(); st=bytes.fromhex(st)
+            a=struct.pack("<fHBBf",0.0,6+len(st),int(ty),climb_no[0],100+el)+st; climb_no[0]+=1
+        elif meth==22: a=struct.pack("<QfB",int((100+el)*1000),0.0,climb_no[0])+bytes.fromhex(st); climb_no[0]+=1
+        else: a=bytes.fromhex(st)
+        rsend(b"\x0a"+struct.pack("<HIIIH",0x79,0x3007 if meth==41 else 0x807,HOST,0x05c00001,meth)+a)
+    if t<0: return 5.0,5.0+t*0.3,0.0
+    for p,q in zip(CLIMB_POS,CLIMB_POS[1:]):
+        if p[0]<=t<=q[0]:
+            f=(t-p[0])/(q[0]-p[0]); return tuple(p[k]+(q[k]-p[k])*f for k in (1,2,3))
 while time.time()<t_end:
     if second and t_join and time.time()-t_join>12: second.tick(time.time()-t_join)
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
@@ -259,6 +279,7 @@ while time.time()<t_end:
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
         if HIDE: hide_tick()
+        if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run": pos=(0.0,0.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") else 0))
