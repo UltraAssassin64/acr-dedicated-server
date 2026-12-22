@@ -142,6 +142,7 @@ class Peer {
   void create_objects_b();
   void create_objects_c();
   void timers(uint64_t now);
+  void give_back(uint64_t now);
   std::string url1() const;
   std::string url2() const;
 
@@ -168,8 +169,16 @@ class Peer {
   std::map<uint16_t, uint32_t> idgen_calls_;   // call id -> generator handle
   std::map<uint32_t, uint32_t> id_start_;      // class id -> first id granted
   int idgen_asked_ = 0, idgen_answered_ = 0;
-  std::set<uint16_t> my_migrations_;           // call ids of migrations we started
-  std::map<uint32_t, uint64_t> given_back_;    // obj -> when we last gave it back
+  // Objects changing hands: MIGRATION {call, from, obj, to, u8 count, u32 1, u32 to}, where the count goes up
+  // by one each time the object changes hands. The new owner echoes it, the old one sends it again and
+  // gets a second echo. A count that is out of date is ignored.
+  struct Handover {
+    uint16_t call = 0;
+    uint8_t count = 0;
+    uint64_t due = 0;  // when to give it back; 0 = already did
+  };
+  std::map<uint16_t, std::vector<uint8_t>> my_migrations_;  // the ones we started, until their first echo
+  std::map<uint32_t, Handover> handed_;                     // objects the host gave us
   uint32_t nsm_ = 0, chatter_ = 0, player_ = 0, sound_ = 0;
   int phase_ = 0;              // object creation steps done
   uint64_t phase_at_ = 0;
@@ -297,7 +306,7 @@ class Peer {
   uint64_t target_check_at_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);
   // counters for status
-  uint64_t rx_msgs_ = 0, tx_msgs_ = 0, migrations_in_ = 0, rmc_in_ = 0, resends_ = 0;
+  uint64_t rx_msgs_ = 0, tx_msgs_ = 0, migrations_in_ = 0, migrations_back_ = 0, rmc_in_ = 0, resends_ = 0;
 };
 
 }  // namespace acr::bots

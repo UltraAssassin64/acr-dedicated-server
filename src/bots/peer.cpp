@@ -783,27 +783,24 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
     case kMigration: {  // call, from, obj, to, list
       uint16_t call = rd16(m, 1);
       uint32_t from = rd32(m, 3), obj = rd32(m, 7), to = rd32(m, 11);
-      if (from == my_station_ && my_migrations_.count(call)) break;  // the host confirming ours
+      if (from == my_station_) {  // the host confirming ours: say it once more, then it is the host's
+        auto mine = my_migrations_.find(call);
+        if (mine != my_migrations_.end()) {
+          out.push_back(mine->second);
+          my_migrations_.erase(mine);
+          migrations_back_++;
+        }
+        break;
+      }
       migrations_in_++;
       outcome_ok(out, call);
       out.push_back(m);
       bool ours = obj == my_station_ || obj == nsm_ || obj == chatter_ || obj == player_ || obj == sound_;
-      if (to == my_station_ && !ours && cfg_.give_back_npcs && host_station_) {
-        auto g = given_back_.find(obj);
-        if (g == given_back_.end() || now_ - g->second > 2000) {
-          given_back_[obj] = now_;
-          std::vector<uint8_t> mg{kMigration};
-          uint16_t id = call_id_++;
-          my_migrations_.insert(id);
-          put16(mg, id);
-          put32(mg, my_station_);
-          put32(mg, obj);
-          put32(mg, host_station_);
-          mg.push_back(3);
-          put32(mg, 1);
-          put32(mg, host_station_);
-          out.push_back(mg);
-        }
+      // Civilians we don't move ourselves: back to the host, once this handover is complete.
+      if (to == my_station_ && !ours && cfg_.give_back_npcs && host_station_ && m.size() > 15) {
+        Handover& h = handed_[obj];
+        bool again = h.due && h.call == call;
+        h = {call, m[15], now_ + (again ? 50 : 1000)};
       }
       break;
     }
@@ -977,6 +974,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       break;
     case kDelete: {
+      if (m.size() >= 5) handed_.erase(rd32(m, 1));
       uint32_t obj = rd32(m, 1);
       if (obj && obj == my_station_) {
         LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
@@ -1216,8 +1214,29 @@ void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   LOGI("[bot %s] got spawn point %s, told the host it spawned", cfg_.name.c_str(), hex(answer).c_str());
 }
 
+void Peer::give_back(uint64_t now) {
+  std::vector<std::vector<uint8_t>> out;
+  for (auto& [obj, h] : handed_) {
+    if (!h.due || now < h.due) continue;
+    h.due = 0;
+    std::vector<uint8_t> mg{kMigration};
+    uint16_t id = call_id_++;
+    put16(mg, id);
+    put32(mg, my_station_);
+    put32(mg, obj);
+    put32(mg, host_station_);
+    mg.push_back(static_cast<uint8_t>(h.count + 1));
+    put32(mg, 1);
+    put32(mg, host_station_);
+    my_migrations_[id] = mg;
+    out.push_back(mg);
+  }
+  if (!out.empty()) send_msgs(out);
+}
+
 void Peer::timers(uint64_t now) {
   if (state_ == State::Gone) return;
+  give_back(now);
   if (now - t0_ < cfg_.delay_ms) {
     last_rx_ = now;
     return;
@@ -2326,10 +2345,11 @@ std::string Peer::status() const {
   static const char* names[] = {"probe", "syn", "connect", "participants", "joining", "joined", "live", "leaving", "gone"};
   char s[400];
   std::snprintf(s, sizeof s,
-                "%s (pid %u): %s, station %08x player %08x, msgs in %llu out %llu, host calls %llu, migrations %llu, "
+                "%s (pid %u): %s, station %08x player %08x, msgs in %llu out %llu, host calls %llu, handovers %llu (%llu given back), "
                 "resends %llu, ids %d/%d, body %.1f %.1f %.1f (trail %zu, routes %d ok %d failed)",
                 cfg_.name.c_str(), cfg_.pid, names[(int)state_], my_station_, player_, (unsigned long long)rx_msgs_,
                 (unsigned long long)tx_msgs_, (unsigned long long)rmc_in_, (unsigned long long)migrations_in_,
+                (unsigned long long)migrations_back_,
                 (unsigned long long)resends_, idgen_answered_, idgen_asked_, double(body_.x), double(body_.y),
                 double(body_.z), trail_.size(), routes_ok_, routes_failed_);
   return s;

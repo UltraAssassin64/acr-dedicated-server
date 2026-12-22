@@ -55,7 +55,7 @@ def u32(b,o): return struct.unpack_from("<I",b,o)[0]
 JOINER=0x00c00002; HOST=0x00c00001
 gens=[0x01400013,0x01400017,0x0140001c,0x01400023,0x01400005]
 idcalls={}
-t_end=time.time()+float(sys.argv[2]) if len(sys.argv)>2 else time.time()+12; migrated=False; t_join=None
+t_end=time.time()+float(sys.argv[2]) if len(sys.argv)>2 else time.time()+12; migrated=False; handed={}; returned=set(); t_join=None
 
 def ds1_pos(x,y,t,z=0.0):
     # NetPlayer ds1 holding NetPos only (see src/bots/move.h)
@@ -162,7 +162,20 @@ def handle(m):
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==2 and len(m)==8 and m[6]&0xf0==0xb0:
         print("BIT FIELD %02x"%((m[6]&15)<<4|m[7]>>4), "%.1f s"%(time.time()-t_join), "at", bot_pos[-1:])
     elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
-    elif t==0x11: print("MIGRATION", m.hex())
+    elif t==0x11:
+        call,frm,obj=struct.unpack_from("<HII",m,1)
+        if frm==HOST and obj in handed and handed[obj][0]==call:
+            # The bot's echo. The game sends its message once more, then the object is the bot's.
+            handed[obj][2]+=1
+            if handed[obj][2]==1: rsend(m)
+        elif frm==JOINER and obj in handed:
+            # Back to us. A count that isn't one up is ignored, as in the game.
+            h=handed[obj]
+            if m[15]!=h[1]+1 or h[2]<2: print("STALE handover ignored", m.hex())
+            else:
+                h[3]+=1; rsend(b"\x08"+m[1:3]+bytes.fromhex("01000600")); rsend(m)
+                if h[3]==2: returned.add(obj); print("NPC back", hex(obj), len(returned), "of", len(handed))
+        else: print("MIGRATION", m.hex())
     elif t==0x0d: print("FETCH", m.hex())
 while time.time()<t_end:
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
@@ -204,7 +217,8 @@ while time.time()<t_end:
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:
             migrated=True
-            rsend(bundle([b"\x11"+struct.pack("<HIII",0x3f+i,HOST,0x06000018+i,JOINER)+bytes.fromhex("03010000000200c000")
+            for i in range(int(os.environ.get("CROWD","1"))): handed[0x06000018+i]=[0x3f+i,3+i%3,0,0]
+            rsend(bundle([b"\x11"+struct.pack("<HIII",0x3f+i,HOST,0x06000018+i,JOINER)+bytes([3+i%3])+bytes.fromhex("010000000200c000")
                           for i in range(int(os.environ.get("CROWD","1")))]))
         continue
     peer=a

@@ -132,6 +132,14 @@ def main():
                 answered = {mm.u16(m, 1) for _, who, m in log if who == "R" and m[0] == 8}
                 if not set(range(0x3f, 0x3f + int(env["CROWD"]))) <= answered:
                     problems["didn't answer for every character it was handed"] = 1
+                # Given back with a count one up, and said twice: otherwise the host ignores it and
+                # nobody moves the character any more.
+                back = {}
+                for _, who, m in log:
+                    if who == "R" and m[0] == 17 and mm.u32(m, 3) == 0x00c00002:
+                        back.setdefault(mm.u32(m, 7), []).append(m[15])
+                if back != {0x06000018 + i: [4 + i % 3] * 2 for i in range(int(env["CROWD"]))}:
+                    problems["didn't give every character back: %s" % back] = 1
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
