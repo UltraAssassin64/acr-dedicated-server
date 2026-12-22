@@ -950,7 +950,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       if (method == 21 && target != player_) on_hide_move(target, args);
       if (learn_climbs_ && on_nav_ && target != player_ && target >> 22 == kClsPlayer) {
-        if (method == 40) watches_[target].forget();  // a hit on the way
+        // A hit on the way, or S2C_GettingIrrelevant: from then on only positions come, no moves.
+        if (method == 40 || method == 24) watches_[target].forget();
         else watches_[target].on_message(now_, method, args);
       }
       if (method == kOnTrigger && target >> 22 == kClsBreaker) on_trigger(target, rd32(m, 7), args);
