@@ -104,18 +104,23 @@ static void nav_learn(NavMap& m) {
   LOGI("[nav] map %u is %s (saved in maps.txt)", g_match_map, m.path().c_str());
 }
 
+bool nav_match_known() {
+  auto& v = maps();
+  return g_match_map && g_current < v.size() && v[g_current]->map_id == g_match_map;
+}
+
 bool nav_select(float x, float y, float z) {
   auto& v = maps();
-  if (g_current < v.size() && v[g_current]->has_ground(x, y, z)) {
-    nav_learn(*v[g_current]);
-    return true;
-  }
-  for (size_t i = 0; i < v.size(); i++) {
-    // A dump made for another map id is not this match's, whatever its coordinates.
-    if (i == g_current || (g_match_map && v[i]->map_id && v[i]->map_id != g_match_map)) continue;
-    if (v[i]->has_ground(x, y, z)) {
+  if (nav_match_known()) return true;
+  // Ground right under the player first; else (on a wall, a roof edge, in the air) a map with
+  // ground close by. The current map is asked first; a dump of another map id never fits.
+  for (int pass = 0; pass < 2; pass++) {
+    for (size_t k = 0; k < v.size(); k++) {
+      size_t i = (g_current + k) % v.size();
+      if (g_match_map && v[i]->map_id && v[i]->map_id != g_match_map) continue;
+      if (pass == 0 ? !v[i]->has_ground(x, y, z) : v[i]->locate(x, y, z, 12.0f) < 0) continue;
+      if (i != g_current) LOGI("[nav] this match is on %s", v[i]->path().c_str());
       g_current = i;
-      LOGI("[nav] this match is on %s", v[i]->path().c_str());
       nav_learn(*v[i]);
       return true;
     }
@@ -243,10 +248,48 @@ bool NavMap::walk_route(const float* a, const float* b, std::vector<float>& out)
   if (ta < 0 || tb < 0 || wcomp_[ta] != wcomp_[tb]) return false;
   std::vector<uint8_t> jump;
   int expanded = 0;
-  if (!nav_route(g_.get(), w_, a, &g_->c[tb * 3], out, &expanded, &jump)) return false;
+  // Go to b itself when it is on the ground, else to the middle of the nearest triangle.
+  float e[3] = {b[0], b[1], b[2]};
+  if (!height(b[0], b[1], b[2], 2.5f, &e[2])) std::copy(&g_->c[tb * 3], &g_->c[tb * 3] + 3, e);
+  if (!nav_route(g_.get(), w_, a, e, out, &expanded, &jump, true)) return false;
   for (auto j : jump)
     if (j) return false;
   return out.size() >= 3;
+}
+
+bool NavMap::height(float x, float y, float z, float maxdz, float* out) const {
+  if (!g_) return false;
+  int t = nav_locate(g_.get(), x, y, z, maxdz, false);
+  if (t < 0) return false;
+  const float *a = &g_->tv[t * 9], *b = a + 3, *c = a + 6;
+  float d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+  if (std::fabs(d) < 1e-6f) return false;
+  float l0 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d;
+  float l1 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d;
+  *out = l0 * a[2] + l1 * b[2] + (1 - l0 - l1) * c[2];
+  return true;
+}
+
+bool NavMap::nearest_main(float x, float y, float z, float* out) const {
+  if (!g_ || main_walk_ < 0) return false;
+  int t = nav_locate(g_.get(), x, y, z, 2.0f, false);
+  if (t >= 0 && wcomp_[t] == main_walk_ && height(x, y, z, 2.0f, &out[2])) {
+    out[0] = x, out[1] = y;
+    return true;
+  }
+  {
+    float best = 1e30f;
+    t = -1;
+    for (int i = 0; i < g_->tris; i++) {
+      if (wcomp_[i] != main_walk_) continue;
+      const float* c = &g_->c[i * 3];
+      float dx = c[0] - x, dy = c[1] - y, dz = c[2] - z, d = dx * dx + dy * dy + 0.25f * dz * dz;
+      if (d < best) best = d, t = i;
+    }
+  }
+  if (t < 0) return false;
+  for (int k = 0; k < 3; k++) out[k] = g_->c[t * 3 + k];
+  return true;
 }
 
 bool NavMap::random_point(uint32_t& seed, float* out) const {

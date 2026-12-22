@@ -194,14 +194,44 @@ static std::string pid_hex(uint32_t pid) {
   return s;
 }
 
+// Weapon object id of each character, from the persona lists and picks in the two-PC captures.
+// 0 = not seen yet (the pick then keeps the Count's).
+uint32_t character_weapon(uint8_t skin) {
+  switch (skin) {
+    case 0x34: return 0x0f1bf9;
+    case 0x3a: return 0x0f1c5d;  // Corsair
+    case 0x3c: return 0x0f1d25;  // Deacon
+    case 0x3f: return 0x0f1d89;  // Count
+    case 0x42: return 0x0f1ded;  // Renegade
+    case 0x47: return 0x0ad5d5;  // Ottoman Doctor
+    case 0x48: return 0x0afce5;  // Bombardier
+    case 0x49: return 0x0b2585;
+  }
+  return 0;
+}
+
+// Character names, confirmed by eye in live matches; "?" until seen.
+const char* character_name(uint8_t skin) {
+  switch (skin) {
+    case 0x3a: return "Corsair";
+    case 0x3c: return "Deacon";
+    case 0x3f: return "Count";
+    case 0x42: return "Renegade";
+    case 0x47: return "Ottoman Doctor";
+    case 0x48: return "Bombardier";
+  }
+  return "?";
+}
+
 std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin) {
   std::vector<uint8_t> a;  // {u32 player, u8 character, rest as the Deck sent it}
   put32(a, player);
   a.push_back(skin);
   auto t = unhex(kSkinTail);
-  // One loadout id differs per character: the Deck sent 0f1d89 with the Count (3f) and 0f1ded
-  // with the Renegade (42). Other characters keep the Count's until we have their captures.
-  if (skin == 0x42) t[31] = 0xed;
+  // The character's own weapon (u32 at 31). With another character's weapon it hangs from the
+  // wrong bone (the Count's mace in the Corsair's head).
+  if (uint32_t w = character_weapon(skin))
+    for (int i = 0; i < 4; i++) t[31 + i] = uint8_t(w >> (8 * i));
   a.insert(a.end(), t.begin(), t.end());
   return a;
 }
@@ -770,14 +800,18 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (p.has_pos && (p.x != 0 || p.y != 0 || p.t != 0)) {
           host_pos_ = p;
           host_pos_at_ = now_;
-          if (now_ - nav_checked_at_ > 5000) {  // which map are we on? (any loaded navmesh under the host)
+          // Which map are we on? Asked until a navmesh fits, then kept for the whole match: the
+          // host climbing off the mesh must not send bots back to the trail.
+          if (!on_nav_ && now_ - nav_checked_at_ > 1000) {
             nav_checked_at_ = now_;
-            bool on = nav_select(p.x, p.y, p.z);
-            if (on != on_nav_)
-              LOGI("[bot %s] %s", cfg_.name.c_str(), on ? "this map has a navmesh: walking my own routes"
-                                                        : "no navmesh for this map: walking where you walked");
-            on_nav_ = on;
+            on_nav_ = nav_select(p.x, p.y, p.z);
+            if (on_nav_) LOGI("[bot %s] this map has a navmesh: walking my own routes", cfg_.name.c_str());
           }
+          // Session clock: the host's stamps arrive with jitter, so follow them smoothly.
+          double off = double(p.t) - double(now_) / 1000.0;
+          if (!clock_set_ || std::fabs(off - clock_off_) > 1.0) clock_off_ = off;
+          else clock_off_ += (off - clock_off_) * 0.1;
+          clock_set_ = true;
           trail_.add(p.x, p.y, p.z);
         }
       }
@@ -1268,7 +1302,7 @@ std::vector<uint8_t> getting_relevant_args(float x, float y, float z) {
 
 // Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
 bool Peer::place_body(uint64_t now) {
-  if (on_nav_ && cfg_.pose == 0) return nav_place(now);
+  if (on_nav_ && cfg_.pose == 0) return nav_place(now, 20, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
   if (!host_pos_.has_pos || !trail_.size()) return false;
   float hx = host_pos_.x, hy = host_pos_.y;
   size_t idx = 0;
@@ -1316,6 +1350,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   last_move_ = now;
   if (dead_ || stun_step_) {
     body_.speed = 0;
+    body_.gait = 0x08;
   } else if (nav) {
     nav_step(now, std::min(dt, 0.5f));
   } else if (cfg_.pose == 0) {
@@ -1361,106 +1396,202 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
       body_.x = p[0], body_.y = p[1], body_.z = p[2];
     }
   }
-  body_.t = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+  {
+    float t = float(double(now) / 1000.0 + clock_off_);
+    if (t <= body_.t && body_.t - t < 1.0f) t = body_.t + 0.001f;  // never backwards
+    body_.t = t;
+  }
   body_.ground = true;
   return player_ds1(body_);
 }
 
 // ---- navmesh brain ----
 
-// A spot of its own: random walkable points scored by distance to the host and (double) to
-// the nearest other bot; the best of 80.
-bool Peer::nav_place(uint64_t now) {
-  NavMap& nm = nav_map();
-  float hx = host_pos_.x, hy = host_pos_.y, best = -1, p[3], bp[3] = {0, 0, 0};
-  for (int i = 0; i < 80; i++) {
-    if (!nm.random_point(seed_, p)) break;
-    float sc = std::min(float(std::hypot(p[0] - hx, p[1] - hy)), 2.0f * nearest_bot(p[0], p[1]));
-    sc = std::min(sc, 60.0f) + float(seed_ % 100) / 100.0f;  // past 60 m any spot will do
-    if (sc > best) best = sc, bp[0] = p[0], bp[1] = p[1], bp[2] = p[2];
+// Paces measured on real players (two-PC capture): speed byte 19 = 1.9 m/s, 65 = 5.1 m/s. The
+// speed we send has to match how fast we move, or the host's copy drifts and snaps back.
+static const float kWalkPace = 1.9f, kWalkSpeed = 0.2f, kRunPace = 5.1f, kRunSpeed = 0.8f;
+
+float Peer::near_ = 40;
+
+// Where a player is, by handle: the host's, or another bot of this server.
+bool Peer::player_pos(uint32_t player, float* p) const {
+  if (!player || player == player_) return false;
+  if (player == host_player_) {
+    if (!host_pos_.has_pos) return false;
+    p[0] = host_pos_.x, p[1] = host_pos_.y, p[2] = host_pos_.z;
+    return true;
   }
-  if (best < 0) return false;
+  for (const Peer* o : all_peers()) {
+    if (o == this || o->player_ != player || !o->placed_ || o->dead_) continue;
+    p[0] = o->body_.x, p[1] = o->body_.y, p[2] = o->body_.z;
+    return true;
+  }
+  return false;
+}
+
+// A spot lo..hi metres from the host on the main walkable part, away from the other bots.
+bool Peer::nav_spot(float lo, float hi, float* out) {
+  NavMap& nm = nav_map();
+  float hx = host_pos_.x, hy = host_pos_.y, best = -1e9f, p[3];
+  for (int i = 0; i < 300; i++) {
+    if (!nm.random_point(seed_, p)) break;
+    float d = std::hypot(p[0] - hx, p[1] - hy);
+    float miss = d < lo ? lo - d : d > hi ? d - hi : 0;
+    float sc = std::min(nearest_bot(p[0], p[1]), 25.0f) - 5.0f * miss;
+    if (sc > best) best = sc, out[0] = p[0], out[1] = p[1], out[2] = p[2];
+  }
+  return best > -1e9f;
+}
+
+bool Peer::nav_place(uint64_t now, float lo, float hi) {
+  float p[3];
+  if (!nav_spot(lo, hi, p)) return false;
   placed_ = true;
   last_move_ = now;
-  body_.x = bp[0], body_.y = bp[1], body_.z = bp[2];
+  body_.x = p[0], body_.y = p[1], body_.z = p[2];
   body_.fx = 1, body_.fy = 0;
   route_.clear();
   route_i_ = 0;
   goal_at_ = 0;
   LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
-       body_.z, double(std::hypot(body_.x - hx, body_.y - hy)));
+       body_.z, double(std::hypot(body_.x - host_pos_.x, body_.y - host_pos_.y)));
   send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z))});
   relevant_ = true;
   return true;
 }
 
-// A new place to walk to: 15-70 m away, on our walkable part, scored away from the host when
-// it is near and away from other bots.
-bool Peer::nav_new_goal(uint64_t now) {
-  NavMap& nm = nav_map();
-  goal_at_ = now;
-  float hx = host_pos_.x, hy = host_pos_.y;
-  bool host_near = std::hypot(body_.x - hx, body_.y - hy) < 25;
-  float me[3] = {body_.x, body_.y, body_.z}, p[3];
-  std::vector<float> best_route;
-  float best = -1e9f;
-  for (int i = 0, tried = 0; i < 60 && tried < 6; i++) {
-    if (!nm.random_point(seed_, p)) return false;
-    float d = std::hypot(p[0] - me[0], p[1] - me[1]);
-    if (d < 15 || d > 70) continue;
-    float sc = float(seed_ % 1000) / 100.0f;                                  // some taste of its own
-    if (host_near) sc += std::min(float(std::hypot(p[0] - hx, p[1] - hy)), 60.0f);  // away from the host
-    sc += std::min(nearest_bot(p[0], p[1]), 20.0f);
-    if (sc <= best) continue;
-    tried++;
-    std::vector<float> r;
-    if (!nm.walk_route(me, p, r)) {
-      routes_failed_++;
-      continue;
-    }
-    best = sc;
-    best_route.swap(r);
+void Peer::come(bool now_here) {
+  if (!placed_ || dead_ || !on_nav_ || cfg_.pose != 0) {
+    LOGW("[bot %s] can't come: %s", cfg_.name.c_str(),
+         dead_ ? "dead, wait for the respawn" : !placed_ ? "not in the match yet" : "no navmesh for this map");
+    return;
   }
-  if (best_route.empty()) return false;
+  if (now_here) {
+    nav_place(now_, 8, 15);
+  } else {
+    coming_until_ = now_ + 90000;
+    route_.clear();
+    route_i_ = 0;
+    goal_at_ = 0;
+    LOGI("[bot %s] coming to you", cfg_.name.c_str());
+  }
+}
+
+// Plans a route to p (or the nearest ground of the main part to it).
+bool Peer::nav_go(const float* p) {
+  float me[3] = {body_.x, body_.y, body_.z}, g[3];
+  std::vector<float> r;
+  if (!nav_map().nearest_main(p[0], p[1], p[2], g) || !nav_map().walk_route(me, g, r)) {
+    routes_failed_++;
+    if (++fails_ >= 6) {  // standing where no route starts: begin again on the main part
+      fails_ = 0;
+      nav_place(now_, 15, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
+    }
+    return false;
+  }
+  fails_ = 0;
   routes_ok_++;
-  route_.swap(best_route);
-  route_i_ = 1;  // waypoint 0 is where we stand
+  route_.swap(r);
+  route_i_ = 0;  // nav_route leaves the start out: waypoint 0 is the first corner
   return true;
 }
 
-// One movement step along the route at this bot's pace; a new goal when it arrives, every
-// 40 s, when the host comes close, or when another bot is in the way.
-void Peer::nav_step(uint64_t now, float dt) {
-  float hx = host_pos_.x, hy = host_pos_.y;
-  float dh = std::hypot(body_.x - hx, body_.y - hy);
-  bool done = route_i_ * 3 >= route_.size();
-  bool stale = now - goal_at_ > 40000 || (dh < 12 && now - goal_at_ > 3000) ||
-               (nearest_bot(body_.x, body_.y) < 3 && now - goal_at_ > 2000);
-  if ((done || stale) && now - goal_at_ > 700) {
-    if (!nav_new_goal(now)) route_.clear(), route_i_ = 0;
-    done = route_i_ * 3 >= route_.size();
+// Somewhere to stroll to: 12-60 m away, within the `bot near` distance of the host.
+bool Peer::nav_new_goal(uint64_t now) {
+  goal_at_ = now;
+  float p[3];
+  for (int i = 0; i < 6; i++) {
+    if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
+    float d = std::hypot(p[0] - body_.x, p[1] - body_.y);
+    if (d >= 12 && (d <= 60 || i >= 4) && nav_go(p)) return true;
   }
-  if (done) {
+  return false;
+}
+
+// One movement step. A bot called with `bot come` runs to the host; a bot with a contract goes
+// to its target (running while far); the others stroll near the host.
+void Peer::nav_step(uint64_t now, float dt) {
+  float q[3];
+  bool come = now < coming_until_ && player_pos(host_player_, q);
+  bool hunt = !come && player_pos(contract_target_, q);
+  bool run = false;
+  if (come || hunt) {
+    float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
+    // Bots after the same player stop in a row, not inside each other.
+    float stop = 2.5f;
+    for (const Peer* o : all_peers())
+      if (o != this && o->placed_ && !o->dead_ && o->chasing_ && o->cfg_.pid < cfg_.pid &&
+          std::hypot(o->goal_[0] - q[0], o->goal_[1] - q[1]) < 6)
+        stop += 1.3f;
+    if (d < stop && std::fabs(q[2] - body_.z) < 3) {  // there: stand and face them
+      if (come) coming_until_ = 0;
+      route_.clear();
+      route_i_ = 0;
+      if (d > 0.3f) body_.fx = (q[0] - body_.x) / d, body_.fy = (q[1] - body_.y) / d;
+      body_.speed = 0;
+      body_.gait = 0x08;
+      return;
+    }
+    run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f);
+    // Plan again when the target has moved off the end of the route, at most once a second.
+    float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]);
+    bool done = route_i_ * 3 >= route_.size();
+    if (now - goal_at_ >= 1000 && (done || moved > std::max(2.0f, d * 0.15f) || !chasing_)) {
+      goal_at_ = now;
+      if (nav_go(q)) goal_[0] = q[0], goal_[1] = q[1];
+    }
+    chasing_ = true;
+  } else {
+    if (chasing_) route_.clear(), route_i_ = 0, goal_at_ = 0;
+    chasing_ = false;
+    bool done = route_i_ * 3 >= route_.size();
+    if ((done && now - goal_at_ > 1500) || now - goal_at_ > 60000) nav_new_goal(now);
+  }
+  running_ = run;
+  if (route_i_ * 3 >= route_.size()) {
     body_.speed = 0;
+    body_.gait = 0x08;
     return;
   }
-  float pace = 1.6f + 0.15f * float(cfg_.slot % 6);
-  float left = pace * dt;
-  while (left > 0 && route_i_ * 3 < route_.size()) {
-    const float* w = &route_[route_i_ * 3];
-    float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
-    if (d > 0.01f) body_.fx = dx / d, body_.fy = dy / d;
-    if (d <= left) {
-      body_.x = w[0], body_.y = w[1], body_.z = w[2];
-      left -= d;
-      route_i_++;
-    } else {
-      float k = left / d;
-      body_.x += dx * k, body_.y += dy * k, body_.z += (w[2] - body_.z) * k;
-      left = 0;
+  // Another bot right in front: let it go first (for 2 s at most, so nobody blocks for good).
+  bool blocked = false;
+  for (const Peer* o : all_peers()) {
+    if (o == this || !o->placed_ || o->dead_ || o->cfg_.pid > cfg_.pid) continue;
+    float dx = o->body_.x - body_.x, dy = o->body_.y - body_.y;
+    blocked |= std::hypot(dx, dy) < 1.4f && dx * body_.fx + dy * body_.fy > 0 && std::fabs(o->body_.z - body_.z) < 2;
+  }
+  if (!blocked) {
+    if (now - blocked_at_ > 6000) blocked_at_ = 0;
+  } else {
+    if (!blocked_at_) blocked_at_ = now;
+    if (now - blocked_at_ < 2000) {
+      body_.speed = 0;
+      body_.gait = 0x08;
+      return;
     }
   }
-  body_.speed = 0.2f;
+  float left = (run ? kRunPace : kWalkPace) * dt;
+  while (left > 1e-4f && route_i_ * 3 < route_.size()) {
+    const float* w = &route_[route_i_ * 3];
+    float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
+    if (d < 0.02f) {
+      route_i_++;
+      continue;
+    }
+    // Short sub-steps, each put on the ground: ramps and stairs are not straight between corners.
+    float s = std::min({left, d, 0.2f});
+    body_.fx = dx / d, body_.fy = dy / d;
+    body_.x += dx / d * s, body_.y += dy / d * s;
+    float z = body_.z + (w[2] - body_.z) * s / d;
+    float h;
+    if (nav_map().height(body_.x, body_.y, body_.z, 1.2f, &h))
+      body_.z += std::max(-0.15f, std::min(0.15f, h - body_.z));  // a high step is climbed over a few frames
+    else
+      body_.z = z;
+    left -= s;
+  }
+  body_.speed = run ? kRunSpeed : kWalkSpeed;
+  body_.gait = run ? 0x00 : 0x08;
 }
 
 float Peer::nearest_bot(float x, float y) const {

@@ -22,6 +22,7 @@ struct BodyFrame {
   float t = 0;                // session time in seconds (what the host's own frames carry)
   float fx = 1, fy = 0;       // facing (unit vector)
   float speed = 0;            // 0 standing .. ~0.4 running (as the game sends it)
+  uint8_t gait = 0x08;         // Ground flags: 08 standing / walking, 0c fast walk, 00 running
   bool ground = true;         // false = position only (what a not yet spawned player sends)
 };
 

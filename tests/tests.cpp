@@ -338,9 +338,17 @@ static void test_bot_move() {
     cl = read_contracts(acr::bots::unhex("c7800100004000408000800000c0400100403001404070014040b0014040f00140"));
     CHECK(cl.ok && !cl.guessed && cl.list.size() == 4 && cl.list[3].first == 0x05c00301 &&
           cl.list[3].second == 0x05c00101);
+    cl = read_contracts(acr::bots::unhex("c5000080004000804000c0403001404070014040f00140"));
+    CHECK(cl.ok && !cl.guessed && cl.list.size() == 2 && cl.list[1].first == 0x05c00301 &&
+          cl.list[1].second == 0x05c00101);
     // PostRespawn as the Deck sent it (at -4.00 37.00, facing -0.62 -0.78, 266.845 s).
     CHECK(post_respawn_args(-4.0f, 37.0f, 0.0f, -0.62f, -0.78f, 266845) ==
           acr::bots::unhex("70fe740e0100c2ffb2ff01005d1204000000000000"));
+    // The weapon id is the character's own (Corsair 0f1c5d, not the Count's 0f1d89).
+    {
+      auto k = skin_pick_args(0x05c00101, 0x3a), w = acr::bots::unhex("5d1c0f0065230f00");
+      CHECK(std::search(k.begin(), k.end(), w.begin(), w.end()) != k.end());
+    }
     // Character pick of the Renegade, as the Deck sent it.
     CHECK(skin_pick_args(0x05c00101, 0x42) ==
           acr::bots::unhex("0101c005423d000f00000000000000000000000000000000000000000000000000000000ed1d0f0065230f000000000000000000aaf0a15f000000ff729371ca000000ff00"));

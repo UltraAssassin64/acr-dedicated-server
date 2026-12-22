@@ -32,6 +32,8 @@ bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, cons
 // The joiner's JOIN_REQUEST message (type 0), as the Deck sent it, for `pid`.
 std::vector<uint8_t> join_request(uint32_t pid);
 // Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
+uint32_t character_weapon(uint8_t skin);
+const char* character_name(uint8_t skin);
 std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
 std::vector<uint8_t> unhex(const char* h);
 struct ContractList {
@@ -70,6 +72,10 @@ class Peer {
   void leave();                    // DELETE our objects, DISCONNECT
   bool finished() const { return state_ == State::Gone; }
   void set_pose(int p) { cfg_.pose = p; }
+  // Calls the bot to the host's player: runs there, or (now_here) appears 8-15 m away.
+  void come(bool now_here);
+  // All bots spawn and stroll within this many metres of the host (0 = anywhere).
+  static void set_near(float m) { near_ = m; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
   bool refused_busy() const { return refused_code_ == 0x80650002; }
@@ -177,14 +183,23 @@ class Peer {
   std::vector<std::pair<uint32_t, uint32_t>> contracts_;
   bool place_body(uint64_t now);
   // Navmesh brain (when the server has a navmesh): its own spot, its own goals, its own pace.
-  bool nav_place(uint64_t now);
+  bool nav_place(uint64_t now, float lo, float hi);
+  bool nav_spot(float lo, float hi, float* out);
+  bool nav_go(const float* p);
+  bool player_pos(uint32_t player, float* p) const;
+  uint64_t coming_until_ = 0, blocked_at_ = 0;
+  float goal_[2] = {0, 0};
+  bool chasing_ = false, running_ = false;
+  double clock_off_ = 0;  // session clock (s) - our clock
+  bool clock_set_ = false;
+  static float near_;
   void nav_step(uint64_t now, float dt);
   bool nav_new_goal(uint64_t now);
   std::vector<float> route_;  // waypoints xyz
   size_t route_i_ = 0;        // next waypoint
   uint64_t goal_at_ = 0, nav_checked_at_ = 0;
   uint32_t seed_ = 1;
-  int routes_ok_ = 0, routes_failed_ = 0;
+  int fails_ = 0, routes_ok_ = 0, routes_failed_ = 0;
   bool on_nav_ = false;  // a loaded navmesh has ground under the host
   uint64_t target_check_at_ = 0;
   void tell_spawned(const std::vector<uint8_t>& answer);

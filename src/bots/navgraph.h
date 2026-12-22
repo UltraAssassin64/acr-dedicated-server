@@ -345,9 +345,9 @@ inline bool nav_walkable(const NavGraph* g, const float* a, const float* b) {
 // has to freerun to reach it (a meta link, or the last step when the goal is on a part we can't walk to).
 // When the goal's part can't be reached at all, the route ends at the nearest reachable point within 12 m of it
 // and then goes straight at the goal (flagged). Returns false when the start is off the mesh or the goal is too
-// far from anything reachable.
+// far from anything reachable. walk_only leaves freerun jumps out of the search.
 inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const float* e, std::vector<float>& out,
-                      int* expanded = nullptr, std::vector<uint8_t>* jump = nullptr) {
+                      int* expanded = nullptr, std::vector<uint8_t>* jump = nullptr, bool walk_only = false) {
   out.clear();
   if (jump) jump->clear();
   int a = nav_locate(g, s[0], s[1], s[2], 2.5f, true), z = nav_locate(g, e[0], e[1], e[2], 2.5f, true);
@@ -388,6 +388,7 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
     if (u == z) { found = true; break; }
     const float* pu = &g->c[u * 3];
     for (int j = g->ofs[u]; j < g->ofs[u + 1]; ++j) {
+      if (walk_only && g->kind[j] == 2) continue;
       int v = g->nb[j];
       const float* pv = &g->c[v * 3];
       float step = sqrtf((pv[0] - pu[0]) * (pv[0] - pu[0]) + (pv[1] - pu[1]) * (pv[1] - pu[1]) +

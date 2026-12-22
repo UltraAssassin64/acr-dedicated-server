@@ -119,7 +119,7 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
     uint8_t sp = uint8_t(std::max(0, std::min(127, int(f.speed * 127.0f))));
     w.u8(sp);
     w.u8(sp);
-    w.u8(0x08);  // mode 0 (on the ground), the flag every standing/walking frame had
+    w.u8(f.gait);
     w.u8(uint8_t(dir8(f.fx)));
     w.u8(uint8_t(dir8(f.fy)));
     w.u8(0);

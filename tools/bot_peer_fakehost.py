@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Scripted Net-Z host for testing `bot join` without the game: run the server, type
 `bot host 127.0.0.1:<port>` and `bot join`, and run this with the same port. It answers the way the
-real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends."""
-import socket, struct, sys, time, zlib
+real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
+Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
+HUNT=1 (contract: bot -> host), NOKILL=1."""
+import os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
 HOSTSIG=0xccaa0152; SESS=0xbe
@@ -50,10 +52,10 @@ gens=[0x01400013,0x01400017,0x0140001c,0x01400023,0x01400005]
 idcalls={}
 t_end=time.time()+float(sys.argv[2]) if len(sys.argv)>2 else time.time()+12; migrated=False; t_join=None
 
-def ds1_pos(x,y,t):
+def ds1_pos(x,y,t,z=0.0):
     # NetPlayer ds1 holding NetPos only (see src/bots/move.h)
     bits="11"
-    for v in (int(round(x*100))&0xffff, int(round(y*100))&0xffff, 1):
+    for v in (int(round(x*100))&0xffff, int(round(y*100))&0xffff, (int(round(z*100))+1)&0x7fff):
         for b in struct.pack("<H",v): bits+=f"{b:08b}"
     for b in struct.pack("<f",t): bits+=f"{b:08b}"
     bits+="00"; bits+="0"*(-len(bits)%8)
@@ -62,8 +64,14 @@ def read_pos(d):
     bits="".join(f"{b:08b}" for b in d)
     if bits[:2]!="11": return None
     by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
-    x,y=struct.unpack("<hh",by(2,32)); t=struct.unpack("<f",by(50,32))[0]
-    return x/100,y/100,round(t,2)
+    x,y=struct.unpack("<hh",by(2,32)); z=struct.unpack("<H",by(34,16))[0]; t=struct.unpack("<f",by(50,32))[0]
+    return x/100,y/100,round(t,2),(z-1)/100
+def contracts(pairs,players):
+    d=bytes([len(pairs)])+b"".join(bytes([a,b,0]) for a,b in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
+    bits="11"+"".join(f"{b:08b}" for b in struct.pack("<H",len(d))+d)+"0"; bits+="0"*(-len(bits)%8)
+    return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
+hunted=[False]
 host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
 def handle(m):
     global t_join
@@ -108,8 +116,13 @@ def handle(m):
 while time.time()<t_end:
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
         last_host[0]=time.time(); host_walk[0]+=0.2
-        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(-10+host_walk[0],40.0,100+host_walk[0]))
-    if t_join and not killed[0] and time.time()-t_join>9 and jsig is not None:
+        el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
+        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 else 0))
+        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],100+el,pos[2]))
+        if os.environ.get("HUNT") and el>8 and not hunted[0]:
+            hunted[0]=True; print("CONTRACT bot -> host")
+            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
+    if t_join and not os.environ.get("NOKILL") and not killed[0] and time.time()-t_join>9 and jsig is not None:
         killed[0]=True; print("KILL the bot")
         rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00e1ca804300000000000000000d0401"))
     try: d,a=s.recvfrom(4096)
@@ -148,4 +161,7 @@ while time.time()<t_end:
 types={}
 for m in got: types[m[0]]=types.get(m[0],0)+1
 if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))
+big=[(a,b) for a,b in zip(bot_pos,bot_pos[1:]) if ((a[0]-b[0])**2+(a[1]-b[1])**2)**.5>6.5*max(b[2]-a[2],0.05)+0.1]
+print("JUMPS", len(big), big[:4], "clock steps back", sum(b[2]<=a[2] for a,b in zip(bot_pos,bot_pos[1:])))
+if HOST_AT and bot_pos: print("DISTANCE to host over time", [round(((p[0]-HOST_AT[0])**2+(p[1]-HOST_AT[1])**2)**.5) for p in bot_pos[::20]], "heights", [p[3] for p in bot_pos[::20]])
 print("message types from bot:", {hex(k):v for k,v in types.items()})

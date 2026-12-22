@@ -24,6 +24,12 @@ class NavMap {
   // Snap a point to the mesh: the triangle centre nearest (x, y, z) within `radius`, any part
   // that allows walking. -1 if none.
   int locate(float x, float y, float z, float radius) const;
+  // Height of the ground at (x, y) nearest to z, within maxdz. False when no triangle is there.
+  bool height(float x, float y, float z, float maxdz, float* out) const;
+  // (x, y) itself when it is on the main walkable part, else the centre of the part's nearest
+  // triangle; height counts little, so
+  // a player on a roof maps to the street below. False if the map is empty.
+  bool nearest_main(float x, float y, float z, float* out) const;
   // A random walkable triangle centre (of the main part); false if the map is empty.
   bool random_point(uint32_t& seed, float* out) const;
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
@@ -43,6 +49,8 @@ NavMap& nav_map();
 int nav_load(const std::string& file_or_folder);
 // Makes the map with ground under (x, y, z) current; true if one has (or the current one does).
 bool nav_select(float x, float y, float z);
+// The current map carries the match's map id, so no position check is needed.
+bool nav_match_known();
 // The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). Picks the dump
 // with that id at once: its file name starts with the id, or <folder>/maps.txt has "<id> <file>".
 // A dump picked by position while the id is unknown gets the id written to maps.txt.

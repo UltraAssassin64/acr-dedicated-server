@@ -407,7 +407,9 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       std::ofstream f((std::filesystem::path(ctx.cfg.data_dir) / "bot-next-skin.txt").string());
       if (f) f << next_skin << "\n";
     }
-    if (pc.skin) LOGI("[bot] %s gets character %02x (%zu of %zu)", a->name.c_str(), pc.skin,
+    if (pc.skin && !bots::character_weapon(pc.skin))
+      LOGI("[bot] character %02x: weapon id not known yet, it will carry the Count's", pc.skin);
+    if (pc.skin) LOGI("[bot] %s gets character %02x %s (%zu of %zu)", a->name.c_str(), pc.skin, bots::character_name(pc.skin),
                       (next_skin + skin_order.size() - 1) % skin_order.size() + 1, skin_order.size());
     pc.delay_ms = (uint32_t)(i * 2500);
     pc.pose = bot_pose;
@@ -431,7 +433,8 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]");
+         "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  "
+         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -482,6 +485,25 @@ void App::Impl::run_command(const std::string& line) {
                                  "send no position"};
     for (auto& p : peers) p->set_pose(bot_pose);
     LOGI("[bot] after spawning, bots %s (also the %zu already in)", what[bot_pose], peers.size());
+  } else if (sub == "come" || sub == "bring") {
+    bool any = false;
+    for (auto& p : peers) {
+      bool match = args.empty() || args[0] == "all";
+      for (auto& a : args) {
+        std::string x = a, y = p->config().name;
+        for (auto& c : x) c = (char)std::tolower((unsigned char)c);
+        for (auto& c : y) c = (char)std::tolower((unsigned char)c);
+        match |= x == y;
+      }
+      if (match) p->come(sub == "bring"), any = true;
+    }
+    if (!any) LOGW("[bot] no such bot in the match (type: bots)");
+  } else if (sub == "near" && !args.empty()) {
+    float m = args[0] == "off" ? 0.0f : (float)std::atof(args[0].c_str());
+    if (m != 0) m = (std::max)(10.0f, (std::min)(500.0f, m));
+    bots::Peer::set_near(m);
+    if (m > 0) LOGI("[bot] bots spawn and stroll within %.0f m of you", m);
+    else LOGI("[bot] bots use the whole map");
   } else if (sub == "nav") {
     if (args.empty()) {
       LOGI("[bot] navmeshes: %s", bots::nav_list().c_str());
