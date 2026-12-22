@@ -1176,22 +1176,33 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
     r.ok = len == 2 || len == 0;
     return r;
   }
-  // Known layout (one contract): {u16 1, u16 count, {u8 2, u32 hunter, u32 target}*}. Lists with
-  // more players have not been seen whole yet, so check every handle and, when the plain
-  // layout doesn't hold, pick out {02, player, player} triples wherever they are.
+  // Layout (live lists with 2, 3 and 4 players): {u8 n, n x {u8 hunter, u8 target, u8 kind},
+  // u8 players, players x u32 handle}; hunter/target index the handle table.
   auto is_player = [](uint32_t h) { return (h >> 22) == 0x17 && (h & 0xff) == 1; };
-  size_t count = rd16(in, 2);
-  bool plain = 4 + count * 9 <= in.size();
-  for (size_t i = 0; plain && i < count; i++) {
-    size_t o = 4 + 9 * i;
-    plain = in[o] == 2 && is_player(rd32(in, o + 1)) && is_player(rd32(in, o + 5));
+  size_t n = in[0], tab = 1 + 3 * n;
+  if (tab < in.size()) {
+    size_t np = in[tab];
+    if (tab + 1 + 4 * np == in.size()) {
+      std::vector<uint32_t> h;
+      bool ok = true;
+      for (size_t k = 0; k < np; k++) {
+        h.push_back(rd32(in, tab + 1 + 4 * k));
+        ok &= is_player(h.back());
+      }
+      for (size_t k = 0; ok && k < n; k++) {
+        uint8_t a = in[1 + 3 * k], b = in[2 + 3 * k];
+        if (a >= np || b >= np) ok = false;
+        else r.list.push_back({h[a], h[b]});
+      }
+      if (ok) {
+        r.ok = true;
+        return r;
+      }
+      r.list.clear();
+    }
   }
-  if (plain) {
-    for (size_t i = 0; i < count; i++) r.list.push_back({rd32(in, 4 + 9 * i + 1), rd32(in, 4 + 9 * i + 5)});
-    r.ok = true;
-    return r;
-  }
-  for (size_t o = 4; o + 9 <= in.size();) {
+  // Not that layout: pick out {02, player, player} triples wherever they are (old guess).
+  for (size_t o = 0; o + 9 <= in.size();) {
     if (in[o] == 2 && is_player(rd32(in, o + 1)) && is_player(rd32(in, o + 5))) {
       r.list.push_back({rd32(in, o + 1), rd32(in, o + 5)});
       o += 9;

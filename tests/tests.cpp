@@ -330,20 +330,14 @@ static void test_bot_move() {
     CHECK(cl.ok && cl.list.size() == 1 && cl.list[0].first == 0x05c00001 && cl.list[0].second == 0x05c00201);
     cl = read_contracts(acr::bots::unhex("c080000000"));
     CHECK(cl.ok && cl.list.empty());
-    // Longer lists, packed the same way: three contracts, and one with an unknown extra byte.
-    auto pack = [](const std::vector<uint8_t>& in) {
-      std::vector<int> bits = {1, 1};
-      auto byte = [&](uint8_t v) { for (int i = 7; i >= 0; i--) bits.push_back((v >> i) & 1); };
-      byte(uint8_t(in.size())), byte(uint8_t(in.size() >> 8));
-      for (auto v : in) byte(v);
-      std::vector<uint8_t> out((bits.size() + 7) / 8);
-      for (size_t i = 0; i < bits.size(); i++) out[i / 8] |= uint8_t(bits[i] << (7 - (i & 7)));
-      return out;
-    };
-    cl = read_contracts(pack(acr::bots::unhex("01000300020100c0050102c005020102c0050103c005020103c0050100c005")));
-    CHECK(cl.ok && !cl.guessed && cl.list.size() == 3 && cl.list[1].first == 0x05c00201 && cl.list[2].second == 0x05c00001);
-    cl = read_contracts(pack(acr::bots::unhex("010002007f020100c0050102c005020102c0050100c005")));
-    CHECK(cl.ok && cl.guessed && cl.list.size() == 2 && cl.list[1].first == 0x05c00201);
+    // Lists the host sent with 3 and 4 players (live run 2026-12-22).
+    cl = read_contracts(acr::bots::unhex("c5c000c0004000408000800000c0403001404070014040b00140"));
+    CHECK(cl.ok && !cl.guessed && cl.list.size() == 3 && cl.list[0].first == 0x05c00001 &&
+          cl.list[0].second == 0x05c00101 && cl.list[1].first == 0x05c00101 && cl.list[1].second == 0x05c00201 &&
+          cl.list[2].first == 0x05c00201 && cl.list[2].second == 0x05c00001);
+    cl = read_contracts(acr::bots::unhex("c7800100004000408000800000c0400100403001404070014040b0014040f00140"));
+    CHECK(cl.ok && !cl.guessed && cl.list.size() == 4 && cl.list[3].first == 0x05c00301 &&
+          cl.list[3].second == 0x05c00101);
     // PostRespawn as the Deck sent it (at -4.00 37.00, facing -0.62 -0.78, 266.845 s).
     CHECK(post_respawn_args(-4.0f, 37.0f, 0.0f, -0.62f, -0.78f, 266845) ==
           acr::bots::unhex("70fe740e0100c2ffb2ff01005d1204000000000000"));
