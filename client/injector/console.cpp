@@ -2291,7 +2291,28 @@ void cmd_skins(const std::vector<std::string>& a, Out& o) {
       if (len >= 4 && readable(p + len, 1) && c[len] == 0) b.f(" +%x \"%.*s\"", off, len, c);
     }
     b.f("\n   ");
-    nav_hex(b, data, 0x60);
+    nav_hex(b, data, 0xd0);
+    b.f("\n   ids:");
+    // Object ids (e.g. the character's weapon, 0f1d89 for the Count) sit behind the record's
+    // pointers: list every value of that size up to 3 pointers deep with its path.
+    struct Node { uint32_t at; int depth; std::string path; };
+    std::vector<Node> todo = {{data, 0, ""}};
+    std::vector<uint32_t> seen = {data};
+    for (size_t k = 0; k < todo.size() && k < 400; ++k) {
+      Node nd = todo[k];
+      uint32_t size = nd.depth ? 0x40 : 0xd0;
+      for (uint32_t off = 0; off < size && readable(nd.at + off, 4); off += 4) {
+        uint32_t v = rd(nd.at + off);
+        char step[16];
+        snprintf(step, sizeof step, "+%x", off);
+        if (v >= 0x40000 && v < 0x200000) b.f(" %s%s=%06x", nd.path.c_str(), step, v);
+        else if (nd.depth < 3 && v >= 0x1000000 && !(v & 3) && readable(v, 0x10) &&
+                 std::find(seen.begin(), seen.end(), v) == seen.end()) {
+          seen.push_back(v);
+          todo.push_back({v, nd.depth + 1, nd.path + step + ">"});
+        }
+      }
+    }
     b.f("\n");
   }
   if (a.size() >= 2) {
