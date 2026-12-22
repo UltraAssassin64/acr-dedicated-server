@@ -244,10 +244,14 @@ std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin) {
   return a;
 }
 
-std::vector<uint8_t> join_request(uint32_t pid) {
+// The station name is "<3 bytes><session id> <game version> <pid>", all hex. The host checks both
+// numbers against its own match (0x80650002 for another session id, 0x8065000a for the version).
+std::vector<uint8_t> join_request(uint32_t pid, uint32_t session_id, uint32_t version) {
   // AuthenticationInfo (3 x u8, 4 x u32) then StationIdentification (2 strings, 2 x u32).
   std::vector<uint8_t> m = unhex("0002020a0300010073bf0400d102000000000000");
-  put_qstring(m, std::string("\x02\x02\x01", 3) + "1000 2FD3F198 " + pid_hex(pid));
+  char ids[32];
+  snprintf(ids, sizeof ids, "%X %X ", session_id, version);
+  put_qstring(m, std::string("\x02\x02\x01", 3) + ids + pid_hex(pid));
   put_qstring(m, "");
   put32(m, 0);
   put32(m, 0);
@@ -631,7 +635,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
     }
     case kParticipants:
       if (state_ == State::Participants) {
-        send_msg(join_request(cfg_.pid));  // on its own, not in a bundle (as the Deck sent it)
+        send_msg(join_request(cfg_.pid, cfg_.session_id, cfg_.game_version));  // on its own, not in a bundle (as the Deck sent it)
         state_ = State::Joining;
       }
       break;
@@ -645,7 +649,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else {
         if (m.size() >= 6) refused_code_ = rd32(m, 2);
         LOGW("[bot %s] the host refused the join: %s%s", cfg_.name.c_str(), hex(m).c_str(),
-             refused_busy() ? " (its game is busy and not taking joins right now)" : "");
+             refused_busy() ? " (its game is busy, or the session id is not its match)" : "");
         state_ = State::Gone;
       }
       break;

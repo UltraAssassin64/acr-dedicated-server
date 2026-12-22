@@ -30,7 +30,7 @@ std::vector<prudp::Packet> split_datagram(const uint8_t* d, size_t len, bool* al
 // with `to`, shifting the rest of the bit stream. Returns false if `from` is not found.
 bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, const std::string& to);
 // The joiner's JOIN_REQUEST message (type 0), as the Deck sent it, for `pid`.
-std::vector<uint8_t> join_request(uint32_t pid);
+std::vector<uint8_t> join_request(uint32_t pid, uint32_t session_id = 0x1000, uint32_t version = 0x2FD3F198);
 // Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
 uint32_t character_weapon(uint8_t skin);
 const char* character_name(uint8_t skin);
@@ -51,6 +51,8 @@ struct PeerConfig {
   uint32_t pid = 0;
   std::string name;
   net::Endpoint host;       // the host game's peer socket (port 3074)
+  uint32_t session_id = 0x1000;       // the match's game session id: the host refuses any other
+  uint32_t game_version = 0x2FD3F198;  // session attribute 100
   uint32_t local_ip = 0;    // address the host can reach us on (our URLs)
   uint8_t skin = 0;         // character id for the skin pick (0 = no pick)
   std::string log_path;     // peerlog-format traffic log (tools/peerlog_decode.py), empty = none
@@ -71,6 +73,7 @@ class Peer {
   void poll(uint64_t now_ms);      // receive + timers
   void leave();                    // DELETE our objects, DISCONNECT
   bool finished() const { return state_ == State::Gone; }
+  bool was_in_match() const { return spawned_; }
   void set_pose(int p) { cfg_.pose = p; }
   // Calls the bot to the host's player: runs there, or (now_here) appears 8-15 m away.
   void come(bool now_here);

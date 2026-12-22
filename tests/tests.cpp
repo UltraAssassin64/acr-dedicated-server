@@ -405,6 +405,11 @@ static void test_bot_peer() {
   CHECK(fr.size() == 1 && fr[0] == H("150100000000"));
   CHECK(do_frame(H("0a3b003c0400000200c000030080040e003602000000000000")) ==
         H("190000000a3b003c0400000200c000030080040e0036020000000000002e"));
+  // A later match on the same server: its own session id goes in the station name.
+  {
+    auto j1 = join_request(9507), j2 = join_request(9507, 0x1001);
+    CHECK(j1.size() == j2.size() && std::string(j2.begin(), j2.end()).find("1001 2FD3F198 ") != std::string::npos);
+  }
   CHECK(join_request(9507) == H("0002020a0300010073bf0400d1020000000000001600020201313030302032464433463139382032"
                                     "353233000100000000000000000000"));
   CHECK(do_bundle(std::vector<std::vector<uint8_t>>{H("020100c00501c000000000400000000000")}) ==

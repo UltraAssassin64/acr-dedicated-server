@@ -61,6 +61,7 @@ struct App::Impl {
                                      0x3e, 0x3b, 0x39, 0x43, 0x36, 0x34, 0x37, 0x40, 0x41, 0x3d};
   void run_command(const std::string& line);
   void bot_join(std::vector<std::string> args);
+  void give_back_skin(uint8_t skin);
   bool find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session);
 
   void map_ports(bool log);
@@ -251,6 +252,19 @@ void App::poll(int timeout_ms) {
                        std::chrono::steady_clock::now().time_since_epoch()).count();
     for (auto it = d_->retries.begin(); it != d_->retries.end();) {
       if (now < it->at) { ++it; continue; }
+      // The match may have been replaced by a new one since the refusal.
+      uint32_t host_pid = 0;
+      GameSession* session = nullptr;
+      if (!d_->find_match_host(it->cfg.host, host_pid, &session)) {
+        d_->give_back_skin(it->cfg.skin);
+        it = d_->retries.erase(it);
+        continue;
+      }
+      if (session) {
+        it->cfg.session_id = session->id;
+        it->cfg.game_version = session->attr(100, it->cfg.game_version);
+        session->participants.insert(it->cfg.pid);
+      }
       auto peer = std::make_unique<bots::Peer>(it->cfg);
       if (peer->start()) {
         d_->peers.push_back(std::move(peer));
@@ -281,6 +295,7 @@ void App::poll(int timeout_ms) {
         }
         else {
           uint32_t pid = (*it)->config().pid;
+          if (!(*it)->was_in_match()) d_->give_back_skin((*it)->config().skin);
           d_->retries.erase(std::remove_if(d_->retries.begin(), d_->retries.end(),
                                            [&](const Impl::Retry& r) { return r.cfg.pid == pid; }),
                             d_->retries.end());
@@ -335,6 +350,17 @@ bool App::Impl::find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSes
   host.ip = ctx.ip_of(host_pid);
   host.port = 3074;
   return host.ip != 0;
+}
+
+// A bot that never got into the match hands its character back, so the rotation doesn't skip it.
+void App::Impl::give_back_skin(uint8_t skin) {
+  auto it = std::find(skin_order.begin(), skin_order.end(), skin);
+  if (!skin || it == skin_order.end()) return;
+  size_t n = skin_order.size(), i = size_t(it - skin_order.begin());
+  if ((next_skin + n - i) % n > 7) return;  // handed out long ago
+  next_skin = i;
+  std::ofstream f((std::filesystem::path(ctx.cfg.data_dir) / "bot-next-skin.txt").string());
+  if (f) f << next_skin << "\n";
 }
 
 void App::Impl::bot_join(std::vector<std::string> args) {
@@ -392,6 +418,10 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.pid = a->pid;
     pc.name = a->name;
     pc.host = host;
+    if (session) {
+      pc.session_id = session->id;
+      pc.game_version = session->attr(100, pc.game_version);
+    }
     pc.local_ip = net::local_ip_towards(host.ip);
     if (!pc.local_ip || (host.ip >> 24) == 127) pc.local_ip = host.ip;
     // A character no bot in the match has yet, in skin_order.
@@ -400,6 +430,7 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       uint8_t c = skin_order[(next_skin + k) % skin_order.size()];
       bool used = false;
       for (auto& p : peers) used |= p->config().skin == c;
+      for (auto& r : retries) used |= r.cfg.skin == c;
       if (!used) pc.skin = c, next_skin = (next_skin + k + 1) % skin_order.size();
     }
     // Keep going round the list across bot leave/join and server restarts (to see every character).
@@ -452,6 +483,7 @@ void App::Impl::run_command(const std::string& line) {
     bot_join(args);
   } else if (sub == "leave" || sub == "remove") {
     bool all = args.empty() || args[0] == "all";
+    for (auto& r : retries) give_back_skin(r.cfg.skin);
     retries.clear();
     for (auto& p : peers) {
       bool match = all;
