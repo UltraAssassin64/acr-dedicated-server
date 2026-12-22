@@ -12,10 +12,9 @@ namespace acr {
 
 namespace {
 constexpr uint32_t kNotifyParticipantJoined = 3001;
-constexpr uint32_t kNotifyParticipantLeft = 3002;   // assumed; not seen in captures
+constexpr uint32_t kNotifyParticipantLeft = 7002;  // param = who left; the host leaving ends the session
 constexpr uint32_t kNotifyInvitation = 7005;
 constexpr uint32_t kNotifySessionMessage = 7012;
-constexpr uint32_t kNotifySessionEnded = 7002;
 
 // Match attributes seen in captures. Searches send an upper bound for these two.
 constexpr uint32_t kAttrUpperBound1 = 0x6c;
@@ -89,22 +88,26 @@ static GameSession* find(ServerContext& ctx, uint32_t type, uint32_t id) {
   return it == ctx.sessions->all.end() ? nullptr : &it->second;
 }
 
-static void join(ServerContext& ctx, GameSession& s, uint32_t pid) {
+// `by` is who made the call. As in the captures: when the host adds players, everyone in the session
+// (the new player too) gets one "joined" event that names the host. A player who joins by itself
+// (42.22) gets none.
+static void join(ServerContext& ctx, GameSession& s, uint32_t pid, uint32_t by) {
   if (!s.participants.insert(pid).second) return;
-  for (uint32_t p : s.participants) {
-    ctx.notify(p, pid, kNotifyParticipantJoined, pid, s.id);
-    if (p != pid) ctx.notify(pid, p, kNotifyParticipantJoined, p, s.id);
-  }
+  for (uint32_t p : s.participants)
+    if (p != pid || by != pid || s.host == pid) ctx.notify(p, by, kNotifyParticipantJoined, by, s.id, "", s.type);
   LOGI("session %u/%u: pid %u joined (%zu players)", s.type, s.id, pid, s.participants.size());
 }
 
-static void leave(ServerContext& ctx, uint32_t type, uint32_t id, uint32_t pid) {
+// Everyone still in the session hears who left; so does a player who was removed by someone else.
+static void leave(ServerContext& ctx, uint32_t type, uint32_t id, uint32_t pid, uint32_t by) {
   auto* s = find(ctx, type, id);
   if (!s) return;
-  s->participants.erase(pid);
-  for (uint32_t p : s->participants) ctx.notify(p, pid, kNotifyParticipantLeft, pid, s->id);
+  bool was_in = s->participants.erase(pid) != 0;
+  if (was_in) {
+    for (uint32_t p : s->participants) ctx.notify(p, pid, kNotifyParticipantLeft, pid, s->id, "", s->type);
+    if (by != pid) ctx.notify(pid, pid, kNotifyParticipantLeft, pid, s->id, "", s->type);
+  }
   if (s->host == pid || s->participants.empty()) {
-    for (uint32_t p : s->participants) ctx.notify(p, s->host, kNotifySessionEnded, s->host, s->id);
     LOGI("session %u/%u closed", type, id);
     ctx.sessions->all.erase({type, id});
   }
@@ -114,7 +117,7 @@ void session_player_left(ServerContext& ctx, uint32_t pid) {
   std::vector<std::pair<uint32_t, uint32_t>> keys;
   for (auto& kv : ctx.sessions->all)
     if (kv.second.host == pid || kv.second.participants.count(pid)) keys.push_back(kv.first);
-  for (auto& k : keys) leave(ctx, k.first, k.second, pid);
+  for (auto& k : keys) leave(ctx, k.first, k.second, pid, pid);
   ctx.sessions->invitations.erase(pid);
   ctx.sessions->urls.erase(pid);
 }
@@ -162,12 +165,12 @@ void register_game_session(Dispatcher& d) {
   d.add(42, 3, [](Call& c) {
     uint32_t type = c.in.u32(), id = c.in.u32();
     auto* s = find(c.ctx, type, id);
-    if (s && s->host == c.conn->pid) leave(c.ctx, type, id, s->host);
+    if (s && s->host == c.conn->pid) leave(c.ctx, type, id, s->host, c.conn->pid);
   });
   // 42.5 LeaveSession(type, id)
   d.add(42, 5, [](Call& c) {
     uint32_t type = c.in.u32(), id = c.in.u32();
-    leave(c.ctx, type, id, c.conn->pid);
+    leave(c.ctx, type, id, c.conn->pid, c.conn->pid);
   });
   // 42.6 GetSession(type, id) -> session
   d.add(42, 6, [](Call& c) {
@@ -197,13 +200,13 @@ void register_game_session(Dispatcher& d) {
     auto priv = c.in.u32_list();
     auto* s = find(c.ctx, type, id);
     if (!s) return;
-    for (auto p : pub) join(c.ctx, *s, p);
-    for (auto p : priv) join(c.ctx, *s, p);
+    for (auto p : pub) join(c.ctx, *s, p, c.conn->pid);
+    for (auto p : priv) join(c.ctx, *s, p, c.conn->pid);
   });
   // 42.9 RemoveParticipants(type, id, pids)
   d.add(42, 9, [](Call& c) {
     uint32_t type = c.in.u32(), id = c.in.u32();
-    for (auto p : c.in.u32_list()) leave(c.ctx, type, id, p);
+    for (auto p : c.in.u32_list()) leave(c.ctx, type, id, p, c.conn->pid);
   });
   // 42.11 GetParticipants(type, id, offset, count) -> list<(pid, role, 0)>
   d.add(42, 11, [](Call& c) {
@@ -259,12 +262,12 @@ void register_game_session(Dispatcher& d) {
   // 42.22 JoinSession(type, id)
   d.add(42, 22, [](Call& c) {
     uint32_t type = c.in.u32(), id = c.in.u32();
-    if (auto* s = find(c.ctx, type, id)) join(c.ctx, *s, c.conn->pid);
+    if (auto* s = find(c.ctx, type, id)) join(c.ctx, *s, c.conn->pid, c.conn->pid);
   });
   // 42.23 AbandonSession(type, id)
   d.add(42, 23, [](Call& c) {
     uint32_t type = c.in.u32(), id = c.in.u32();
-    leave(c.ctx, type, id, c.conn->pid);
+    leave(c.ctx, type, id, c.conn->pid, c.conn->pid);
   });
   // 42.24 GetSessionsOfParticipants(type, pids) -> list<(session, participants)>. Polled; with an empty list the
   // original returned the caller's own sessions.

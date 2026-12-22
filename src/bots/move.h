@@ -11,8 +11,8 @@ namespace acr::bots {
 //   skip code for n: k zeros, a 1, then n - (2^k - 1) in k bits (k = smallest with 2(2^k-1) >= n)
 // Members (in this order): 0 NetPos, 1 HumanGroundData, 2 HumanNarrowObjectData,
 // 3 HumanRagdollData, 4 NetPosInAir, 5 NetRot, 6 SpeedBoost.
-//   NetPos: s16 x*100, s16 y*100, u16 {bit15 has-target, 15-bit z*100+1}, f32 time (session
-//           clock, s), [has-target: s16 x, s16 y, u8 angle, u8], 1 bit extra (+ payload)
+//   NetPos: s16 x*100, s16 y*100, u16 {bit15 has-camera, 15-bit z*100+1}, f32 time (session
+//           clock, s), [camera: s16 x, s16 y, u8 yaw = (180 - degrees) * 256/360, s8 pitch], 1 bit extra (+ payload)
 //   Ground: u8 speed*127, u8 speed2*127, u8 flags (low 2 bits mode), 3x s8 facing*128,
 //           [mode 1: 3x s8] [mode 3: 3x s16 pos], f32 time
 // (exe: member writers in vtables @224c908.., dataset loop @16de6a0, skip code @14cffb0).
@@ -26,6 +26,10 @@ struct BodyFrame {
   bool ground = true;         // false = position only (what a not yet spawned player sends)
   // In a kill / stun animation: the game sets the sign bit of NetPos' time (not Ground's).
   bool acting = false;
+  // The player's camera, looking from there at the body.
+  bool camera = false;
+  float cam_x = 0, cam_y = 0;
+  int8_t cam_pitch = -16;
   // S2C_Transition repeated inside NetPos, as the game does in the frame after the message:
   // the time of the hit it belongs to and the message's payload (empty = none).
   float event_hit = 0;

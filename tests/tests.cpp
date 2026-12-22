@@ -326,6 +326,24 @@ static void test_bot_move() {
     // U2A_NotifyEscape as both games sent it in the two-PC capture (stunned host; the Deck, its prey)
     CHECK(escape_args(0x05c00001, 0x05c00201, 4, 0, f(0x435ca4ddu), 1) == ::unhex("0100c0050102c005040000000000dda45c430040"));
     CHECK(escape_args(0x05c00001, 0x05c00201, 10, 0, f(0x435cb74cu), 0) == ::unhex("0100c0050102c0050a00000000004cb75c430000"));
+    // S2C_NotifyDamageKill from the Deck as station 2 and 3 (killed by the host), and from the host.
+    CHECK(damage_kill_args(0x05c00001, 0x05c00101) == ::unhex("80806002c040700140"));
+    CHECK(damage_kill_args(0x05c00001, 0x05c00201) == ::unhex("80806002c040b00140"));
+    CHECK(damage_kill_args(0x05c00101, 0x05c00001) == ::unhex("8080e002c040300140"));
+    CHECK(damage_kill_args(0x05c00201, 0x05c00001) == ::unhex("80816002c040300140"));
+    // Gamer cards while the Deck went through the character picker, and the hosts' own.
+    auto card = [](const char* head, const char* weapon) {
+      std::string h = std::string(head) + std::string(60, '0') + weapon + "01948c3c000000000000000002abc2857c000003fdca4dc728000003fc0";
+      return ::unhex(h.c_str());
+    };
+    CHECK(gamer_card(0x3e) == card("840f83c0", "224743c"));
+    CHECK(gamer_card(0x46) == card("841183c0", "316b828"));
+    CHECK(gamer_card(0x49) == card("841243c0", "214942c"));
+    CHECK(gamer_card(0x42) == card("841083c0", "3b4743c"));
+    CHECK(gamer_card(0x3f) == card("840fc3c0", "224743c"));
+    CHECK(gamer_card(0x41) == card("841043c0", "094743c"));
+    CHECK(gamer_card(0x3b) == card("840ec3c0", "2546c3c"));
+    CHECK(gamer_card(0x48) == card("841203c0", "397f028"));
     // m_BitField: running and chased (the Deck), stunned (the host)
     CHECK(bit_field_update(0x86) == ::unhex("b860"));
     CHECK(bit_field_update(0x40) == ::unhex("b400"));
@@ -390,6 +408,13 @@ static void test_bot_move() {
   CHECK(act.has_pos && act.acting && std::fabs(act.t - 220.494f) < 0.01f);
   a.acting = true;
   CHECK(read_player_ds1(player_ds1(a)).acting);
+  // With the camera (capture 2, the Deck walking).
+  BodyFrame c;
+  c.x = -45.42f; c.y = 28.98f; c.z = 0; c.t = tf(1107773096u); c.fx = 0.640625f; c.fy = 0.7578125f; c.speed = 0.2f;
+  c.camera = true; c.cam_x = -47.89f; c.cam_y = 26.05f; c.cam_pitch = 0;
+  CHECK(player_ds1(c) == H("d0bb9482c0602a1181d092fb4b42970018c8c84293080542303a10"));
+  c.x = -44.37f; c.y = 30.2f; c.t = tf(1107996180u); c.fx = 0.5390625f; c.fy = 0.8359375f; c.cam_x = -46.4f; c.cam_y = 26.99f;
+  CHECK(player_ds1(c) == H("eafbb302c060052b8290b83b62c2958018c8c8422b5800a5705210"));
   // Walking a trail: turns at the ends, keeps to the points.
   Trail tr;
   for (int i = 0; i <= 10; i++) tr.add(float(i), 0, 0);

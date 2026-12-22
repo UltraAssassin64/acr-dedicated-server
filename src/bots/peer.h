@@ -33,6 +33,7 @@ bool splice_bit_string(std::vector<uint8_t>& blob, const std::string& from, cons
 std::vector<uint8_t> join_request(uint32_t pid, uint32_t session_id = 0x1000, uint32_t version = 0x2FD3F198);
 // Arguments of the character pick (C2S_Skin_WantToSelectSkin = RMC 102 on NetGameInfo).
 uint32_t character_weapon(uint8_t skin);
+std::vector<uint8_t> gamer_card(uint8_t skin);
 const char* character_name(uint8_t skin);
 std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
 std::vector<uint8_t> unhex(const char* h);
@@ -48,7 +49,8 @@ std::vector<uint8_t> bit_field_update(uint8_t v);
 const char* game_message_name(uint16_t id);
 std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
-std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0);
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0, float last_hit = -1);
+std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim);
 
 struct PeerConfig {
   uint32_t pid = 0;
@@ -154,6 +156,8 @@ class Peer {
   int clock_sent_ = 0;
   uint64_t last_clock_ = 0, last_ds1_ = 0;
   bool skin_sent_ = false;
+  bool card_sent_ = false;
+  uint32_t frames_ = 0;
   uint32_t refused_code_ = 0;
   // spawn
   uint32_t spawn_mgr_ = 0, host_player_ = 0;
@@ -193,6 +197,7 @@ class Peer {
   std::set<uint16_t> unhandled_;
   uint32_t stunner_ = 0;
   float hit_time_ = 0;
+  uint32_t killer_ = 0;
   float event_hit_ = 0;
   std::vector<uint8_t> event_;  // S2C_Transition to repeat in the next movement frame
   float session_time(uint64_t now) const { return float(double(now) / 1000.0 + clock_off_); }

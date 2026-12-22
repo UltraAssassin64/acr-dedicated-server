@@ -109,8 +109,15 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
   w.u16(uint16_t(clamp16(double(f.y) * 100.0)));
   int iz = int(std::lround(double(f.z) * 100.0)) + 1;
   iz = std::max(-0x4000, std::min(0x3fff, iz));
-  w.u16(uint16_t(iz & 0x7fff));  // bit 15 clear: no target point
+  w.u16(uint16_t((iz & 0x7fff) | (f.camera ? 0x8000 : 0)));
   w.f32(f.acting ? -f.t : f.t);
+  if (f.camera) {
+    w.u16(uint16_t(clamp16(double(f.cam_x) * 100.0)));
+    w.u16(uint16_t(clamp16(double(f.cam_y) * 100.0)));
+    double deg = std::atan2(double(f.y - f.cam_y), double(f.x - f.cam_x)) * 180.0 / 3.14159265358979;
+    w.u8(uint8_t(int((180.0 - deg) * 256.0 / 360.0) & 0xff));
+    w.u8(uint8_t(f.cam_pitch));
+  }
   w.bit(!f.event.empty());
   if (!f.event.empty()) {  // u3 count, u10 length (low byte first), u32 time of the hit, bytes
     w.small(1, 3);

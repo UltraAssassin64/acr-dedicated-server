@@ -76,9 +76,24 @@ def main():
         assert r.u32() == 1 and r.u32() == 1 and r.u32() == gid and r.u32() == a.pid
         r.strlist(); [(r.u32(), r.u32()) for _ in range(r.u32())]
         assert [r.u32() for _ in range(r.u32())] == [a.pid] and r.o == len(r.b), r.b.hex()
-        b.call(42, 8, u32(1, gid, 0, 1, b.pid))
-        n = a.secure.notifications()
-        assert any(p == 14 and struct.unpack_from("<II", x, 4) == (3001, b.pid) for p, m, x in n), n
+        # The host adds Bob: both get one "joined" event naming the host, as in the captures
+        # ({u32 host, u32 3001, u32 host, u32 session, string "", u32 session type}).
+        a.secure.notifications(0.2); b.secure.notifications(0.2)
+        def events(who): return [x for p, m, x in who.secure.notifications() if p == 14]
+        joined = u32(a.pid, 3001, a.pid, gid) + s_str("") + u32(1)
+        a.call(42, 8, u32(1, gid, 1, b.pid, 0))
+        assert events(a) == [joined] and events(b) == [joined]
+        # Bob is removed and hears it too (7002 names who left), then is added again and leaves by himself
+        left = u32(b.pid, 7002, b.pid, gid) + s_str("") + u32(1)
+        a.call(42, 9, u32(1, gid, 1, b.pid))
+        assert events(a) == [left] and events(b) == [left]
+        a.call(42, 8, u32(1, gid, 1, b.pid, 0)); events(a), events(b)
+        b.call(42, 5, u32(1, gid))
+        assert events(a) == [left] and events(b) == []
+        a.call(42, 8, u32(1, gid, 1, b.pid, 0)); events(a), events(b)
+        # Presence data (109.1) comes back for friends' status (109.2)
+        b.call(109, 1, u32(11) + s_str("00100000004000000010000000900000"))
+        assert a.call(109, 2, u32(1, b.pid)) == u32(1, b.pid) + b"\x01" + u32(105) + s_str("00100000004000000010000000900000")
         b.call(3, 1, u32(1) + s_str(a.public_url))
         n = a.secure.notifications()
         assert any(p == 3 and m == 2 for p, m, x in n), n

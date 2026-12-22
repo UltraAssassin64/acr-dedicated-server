@@ -38,6 +38,7 @@ struct ServerContext {
   // Debugging aid: data/override/<proto>.<method>.hex replaces our reply body for that method
   // with the given bytes (e.g. copied from a capture), to bisect client problems.
   std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> overrides;
+  std::map<uint32_t, std::string> presence;  // pid -> last data from 109.1
 
   ServerContext();
   ~ServerContext();

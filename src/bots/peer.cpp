@@ -42,6 +42,7 @@ static const char kPlayerDs2Third[] = "9408";
 static const char kPlayerDs2Fourth[] =
     "840f83c0000000000000000000000000000000000000000000000000000000000000224743c01948c3c000000000000000002abc2857c0"
     "00003fdca4dc728000003fc0";
+static const size_t kGamerCardWeaponBit = 274;  // in kPlayerDs2Fourth, 3 bytes, low byte first
 static const char kStationTail[] = "01000001000001000000000000000000000000000000000000";
 // Skin pick (RMC 102 on NetGameInfo) after the player handle and the character byte.
 static const char kSkinTail[] =
@@ -198,16 +199,31 @@ static std::string pid_hex(uint32_t pid) {
 // 0 = not seen yet (the pick then keeps the Count's).
 uint32_t character_weapon(uint8_t skin) {
   switch (skin) {
-    case 0x34: return 0x0f1bf9;
+    case 0x34: return 0x0f1bf9;  // Vanguard
     case 0x3a: return 0x0f1c5d;  // Corsair
+    case 0x3b: return 0x0f1b95;  // Thespian
     case 0x3c: return 0x0f1d25;  // Deacon
+    case 0x3e: return 0x0f1d89;  // Courtesan
     case 0x3f: return 0x0f1d89;  // Count
+    case 0x40: return 0x0f1d25;  // Privateer
+    case 0x41: return 0x0f1d25;  // Gladiator
     case 0x42: return 0x0f1ded;  // Renegade
+    case 0x46: return 0x0aaec5;  // Ottoman Jester
     case 0x47: return 0x0ad5d5;  // Ottoman Doctor
     case 0x48: return 0x0afce5;  // Bombardier
-    case 0x49: return 0x0b2585;
+    case 0x49: return 0x0b2585;  // Knight
   }
   return 0;
+}
+
+// The gamer card part of a NetPlayer's ds2: the character shown (bits 10..17) and its weapon id. The
+// game sends one for each character looked at in the picker and one after the pick.
+std::vector<uint8_t> gamer_card(uint8_t skin) {
+  auto d = unhex(kPlayerDs2Fourth);
+  set_bits(d, 10, 8, skin);
+  if (uint32_t w = character_weapon(skin))
+    for (int i = 0; i < 3; i++) set_bits(d, kGamerCardWeaponBit + 8 * i, 8, (w >> (8 * i)) & 0xff);
+  return d;
 }
 
 // Character names, confirmed by eye in live matches; "?" until seen.
@@ -792,11 +808,13 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         LOGW("[bot %s] the host asked for our state again (stunned: %d)", cfg_.name.c_str(), stun_step_ != 0);
         if (!stun_step_) {
           out.push_back(rmc_call(0x807, player_, 24, {}));
-          out.push_back(rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_)));
+          out.push_back(rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? hit_time_ : -1.0f)));
         }
       } else if (method == 18 && target == player_ && player_ && host_player_) {
-        // C2S_SetSpawnState from the host: answer with ours, as the Deck did.
-        out.push_back(rmc_call(0x587, host_player_, 18, unhex("0103000000")));
+        // C2S_SetSpawnState {u8 1, u32 sender's station index} from the host: answer with ours.
+        std::vector<uint8_t> state{1};
+        put32(state, my_station_ & 0x3fffff);
+        out.push_back(rmc_call(0x587, host_player_, 18, state));
         if (!spawned_) {
           LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
           spawned_at_ = now_;
@@ -914,6 +932,7 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
     transitions_ = 0;
     died_at_ = now_;
     death_step_ = 0;
+    killer_ = attacker;
     LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), attacker);
   }
 }
@@ -1206,7 +1225,7 @@ void Peer::timers(uint64_t now) {
       }
       if (death_step_ == 1 && a >= 1000) {
         death_step_ = 2;
-        send_msgs({rmc_call(0x607, player_, 28, unhex("80806002c040b00140"))});
+        send_msgs({rmc_call(0x607, player_, 28, damage_kill_args(killer_, player_))});
         if (bits_) send_msgs({update(player_, 2, bit_field_update(0))});  // no longer running or chased
         bits_ = 0;
       }
@@ -1284,6 +1303,12 @@ void Peer::timers(uint64_t now) {
       send_msgs({rmc_call(0x587, game_info_, 102, a)});
       LOGI("[bot %s] picked character %02x", cfg_.name.c_str(), cfg_.skin);
     }
+    // After the pick: the gamer card with that character, then ready state 2 with its flag.
+    if (skin_sent_ && !card_sent_ && now - spawn_at_ >= 100) {
+      card_sent_ = true;
+      send_msgs({update(player_, 2, gamer_card(cfg_.skin)), update(nsm_, 2, {0xa0, 0x00}),
+                 update(player_, 2, unhex("940a"))});
+    }
   }
 }
 
@@ -1293,10 +1318,22 @@ void Peer::leave() {
     state_ = State::Gone;
     return;
   }
-  // As the Deck did when it quit: remove our station, then close the link.
-  std::vector<uint8_t> d{kDelete};
-  put32(d, my_station_);
-  send_msgs({d});
+  // As the Deck did when it quit: out of the match, station state 4 and 5, delete our objects, the
+  // station last, then close the link.
+  std::vector<std::vector<uint8_t>> out;
+  if (player_ && spawned_) {
+    out.push_back(update(player_, 2, unhex("b0084dbff0")));
+    out.push_back(update(player_, 2, unhex("847fc000")));
+  }
+  out.push_back(update(my_station_, 4, {0x04, 0x00}));
+  out.push_back(update(my_station_, 4, {0x05, 0x00}));
+  for (uint32_t obj : {nsm_, player_, sound_, chatter_, my_station_}) {
+    if (!obj) continue;
+    std::vector<uint8_t> d{kDelete};
+    put32(d, obj);
+    out.push_back(d);
+  }
+  send_msgs(out);
   prudp::Packet p;
   p.type = prudp::DISCONNECT;
   p.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
@@ -1456,20 +1493,32 @@ std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, 
 }
 
 // S2C_GettingRelevant (RMC 25 on our own player), as the Deck sent it once its body was in the
-// world: {u8 number of the next S2C_Transition, f32 -1, u16 14, u16 4, f32 x, y, z}.
-std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition) {
+// world: {u8 number of the next S2C_Transition, f32 time of the hit the last one
+// belonged to (-1 = none), u16 14, u16 4, f32 x, y, z}.
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition, float last_hit) {
   std::vector<uint8_t> a{next_transition};
   auto f32 = [&](float f) {
     uint32_t v;
     std::memcpy(&v, &f, 4);
     put32(a, v);
   };
-  f32(-1.0f);
+  f32(last_hit);
   put16(a, 14);
   put16(a, 4);
   f32(x);
   f32(y);
   f32(z);
+  return a;
+}
+
+// S2C_NotifyDamageKill (RMC 28 on the victim's player), bits: {1, u32 killer, 1, u32 victim}.
+std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim) {
+  std::vector<uint8_t> a(9);
+  size_t bit = 0;
+  for (uint32_t h : {killer, victim}) {
+    set_bits(a, bit++, 1, 1);
+    for (int i = 0; i < 4; i++, bit += 8) set_bits(a, bit, 8, (h >> (8 * i)) & 0xff);
+  }
   return a;
 }
 
@@ -1506,7 +1555,7 @@ bool Peer::place_body(uint64_t now) {
   LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), body_.x, body_.y,
        pz, double(std::hypot(body_.x - hx, body_.y - hy)), trail_.size());
   (void)p;
-  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_))});
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? hit_time_ : -1.0f))});
   relevant_ = true;
   return true;
 }
@@ -1577,6 +1626,10 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   body_.ground = true;
   // As real victims do: from the hit until 2.2 s into a stun, or until the respawn.
   body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1;
+  // The camera, 4 m behind and looking slightly down: real players add it to about every third frame.
+  body_.camera = ++frames_ % 3 == 0;
+  body_.cam_x = body_.x - 4 * body_.fx;
+  body_.cam_y = body_.y - 4 * body_.fy;
   body_.event_hit = event_hit_;
   body_.event.swap(event_);
   event_.clear();
@@ -1631,7 +1684,7 @@ bool Peer::nav_place(uint64_t now, float lo, float hi) {
   goal_at_ = 0;
   LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
        body_.z, double(std::hypot(body_.x - host_pos_.x, body_.y - host_pos_.y)));
-  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_))});
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? hit_time_ : -1.0f))});
   relevant_ = true;
   return true;
 }

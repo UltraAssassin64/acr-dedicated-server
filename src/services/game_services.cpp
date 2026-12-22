@@ -256,13 +256,21 @@ void register_game_services(Dispatcher& d) {
   });
 
   // ---- Tracking (109) and misc Ubisoft services ----------------------------------------------
-  d.add(109, 1, [](Call&) {});
+  // 109.1 SetPresence(u32 which fields, string data): shown to friends through 109.2.
+  d.add(109, 1, [](Call& c) {
+    c.in.u32();
+    std::string data = c.in.string();
+    if (data.size() <= 1024) c.ctx.presence[c.conn->pid] = data;
+  });
   d.add(109, 2, [](Call& c) {
     auto pids = c.in.u32_list();
     std::vector<uint32_t> on;
     for (auto p : pids) if (c.ctx.is_online(p)) on.push_back(p);
     c.out.u32((uint32_t)on.size());
-    for (auto p : on) c.out.u32(p).u8(1).u32(Store::kTrackingPid).string("00000000");
+    for (auto p : on) {
+      auto it = c.ctx.presence.find(p);
+      c.out.u32(p).u8(1).u32(Store::kTrackingPid).string(it == c.ctx.presence.end() ? "00000000" : it->second);
+    }
   });
   d.add(111, 1, [](Call& c) { c.out.u8(1); });
   d.add(120, 5, [](Call& c) { c.out.u32(0); });  // Uplay rewards: none

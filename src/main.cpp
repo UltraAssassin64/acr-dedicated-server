@@ -1,5 +1,7 @@
 #include <atomic>
 #include <csignal>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -89,5 +91,9 @@ int main(int argc, char** argv) {
   LOGI("shutting down");
   app.reset();  // removes the router port mappings
   g_done = true;
-  return 0;
+  // Not a plain return: the command thread may still wait for a line, holding stdin's lock, and a
+  // normal exit would wait for that lock.
+  std::fflush(stdout);
+  std::fflush(stderr);
+  std::_Exit(0);
 }
