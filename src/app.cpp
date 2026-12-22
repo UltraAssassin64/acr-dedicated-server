@@ -17,6 +17,7 @@
 #include <thread>
 #include "net/socket.h"
 #include "prudp/server.h"
+#include "services/profile.h"
 #include "services/registry.h"
 #include "services/game_session.h"
 #include "bots/nav.h"
@@ -34,6 +35,7 @@ struct App::Impl {
   std::unique_ptr<OnlineConfigServer> http;
   std::unique_ptr<NatCheckServer> nat;
   Relay relay;
+  ProfileEditor profiles{ctx};
   // Router port mappings (upnp = true). A router can take ~0.5 s per mapping, so mapping and
   // renewing run on their own thread and never stall the server; removed at shutdown.
   Upnp upnp;
@@ -120,6 +122,9 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->secure_handler.set_server(d_->secure.get());
   d_->ctx.secure = d_->secure.get();
   d_->http = std::make_unique<OnlineConfigServer>(c);
+  d_->http->on_profile = [this](const std::string& query, uint32_t ip, bool console, int& code) {
+    return d_->profiles.http(query, ip, console, code);
+  };
   d_->nat = std::make_unique<NatCheckServer>(c);
   d_->auth->set_packet_logging(c.verbose);
   d_->secure->set_packet_logging(c.verbose);
@@ -173,6 +178,7 @@ bool App::start() {
   } else {
     LOGW("game settings file %s missing: matches will not load. See README (Game settings).", c.gamesettings_path.c_str());
   }
+  d_->profiles.load_levels();
   load_overrides(ctx);
   bool ok = d_->auth->start(c.bind_ip, c.auth_port) && d_->secure->start(c.bind_ip, c.secure_port) &&
             d_->nat->start();
@@ -477,11 +483,17 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  "
          "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off");
+    LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
     if (peers.empty()) LOGI("[bot] no bots in a match. Host a match, then type: bot join");
     for (auto& p : peers) LOGI("[bot] %s", p->status().c_str());
+    return;
+  }
+  if (w[0] == "profile") {
+    std::istringstream lines(profiles.command({w.begin() + 1, w.end()}));
+    for (std::string l; std::getline(lines, l);) LOGI("[profile] %s", l.c_str());
     return;
   }
   if (w[0] != "bot") {

@@ -25,6 +25,9 @@ struct Config {
   std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped
   std::string gamesettings_name = "gamesettings_c16233.cxb";
   uint32_t start_credits = 15;
+  // Who may change their own level, prestige, XP and credits from the game console (`profile`):
+  // off, local (players on this PC or this network), on (everyone). The server window always can.
+  std::string profile_edit = "local";
   std::string news_title = "Welcome to acr-server";
   std::string news_body = "This is a community server.";
   std::string news_url = "https://github.com/UltraAssassin64/acr-dedicated-server";

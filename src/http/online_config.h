@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -13,6 +14,8 @@ namespace acr {
 //     the game's bootstrap request: JSON list the client reads its server addresses from.
 //   GET /acr/client/manifest.txt and /acr/client/<file>
 //     client files for acr-launcher, when client_files_dir is set.
+//   GET /acr/profile?name=<player>...
+//     a player's own level, prestige, XP and credits (services/profile.h).
 class OnlineConfigServer {
  public:
   explicit OnlineConfigServer(const Config& cfg) : cfg_(cfg) {}
@@ -27,6 +30,8 @@ class OnlineConfigServer {
   // Returns the response for a request path (status line code, content type, body).
   struct Response { int code = 404; std::string type = "text/plain"; std::string body = "not found"; };
   Response handle(const std::string& path, uint32_t client_ip = 0) const;
+  // Answers /acr/profile: (query, client address, sent by a game console, status code) -> text.
+  std::function<std::string(const std::string&, uint32_t, bool, int&)> on_profile;
  private:
   struct Client {
     std::string buf;

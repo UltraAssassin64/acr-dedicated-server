@@ -57,7 +57,7 @@ Response `u32 size | proto | 1 | u32 call | u32 method|0x8000 | data`; error `..
 | 42 GameSession | 1 Create, 2 Update, 5 Leave, 6 Get, 7 Search, 8 AddParticipants, 9 Remove, 11 GetParticipants, 14 GetInvitationsReceived, 17 AcceptInvitation, 21 RegisterURLs, 22 Join, 23 Abandon, 24 sessions of participants |
 | 108 Stats | 2 Write(boards), 3 Read(boards, names) |
 | 113 Game settings | 6 constants, 7 find settings file |
-| 7003 Wallet | 4 AddCredits(amount) -> balance, 6 GetBalance, 10 Purchase(qty, item, price) -> (ok, balance) |
+| 7003 Wallet | 4 AddCredits(amount) -> balance, 6 GetBalance, 10 Purchase(qty, item, price) -> (ok, balance), 11 GetBoughtItems -> list<u32 item, u64 when> |
 
 Others (23, 29, 31, 33, 35, 39, 109, 111, 120, 142, 143, 5002-5008, 7100) are informational and
 answered with the shapes recorded from the original service.
@@ -72,4 +72,6 @@ Read returns per player `pid, name, list<board{id, u64 0, list<stat{u8 id, curre
 
 Search sends `(type, queryId, attrs)`. Attributes `0x6c` and `0x70` behave as upper bounds; all
 others must match exactly. Sessions that are full (`0x75` = max players) are skipped.
+Board 1 stat 1 is the total XP; the game derives level and prestige from it (level table in the game
+settings file, last level = M XP, prestige = XP / M - 1 above it). Stat 14 repeats the prestige.
 The client computes XP and credits itself; the server only stores what it is told.

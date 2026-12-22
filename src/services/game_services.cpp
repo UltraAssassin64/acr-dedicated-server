@@ -313,7 +313,12 @@ void register_game_services(Dispatcher& d) {
     }
     c.out.u8(ok ? 1 : 0).u32(a ? a->credits : 0);
   });
-  d.add(7003, 11, [](Call& c) { c.out.u32(0); });
+  d.add(7003, 11, [](Call& c) {  // items bought earlier -> list of {u32 item, u64 when}; the game unlocks them
+    auto* a = c.ctx.store.by_pid(c.conn->pid);
+    c.out.u32(a ? (uint32_t)a->owned_items.size() : 0);
+    if (a)
+      for (auto item : a->owned_items) c.out.u32(item).u64(quazal_now());
+  });
 }
 
 }  // namespace acr

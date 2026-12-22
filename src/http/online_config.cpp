@@ -2,6 +2,8 @@
 #include "core/log.h"
 #include "crypto/sha256.h"
 #include "dist/client_manifest.h"
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -130,10 +132,26 @@ void OnlineConfigServer::respond(Client& c) {
   auto sp1 = c.buf.find(' ');
   auto sp2 = c.buf.find(' ', sp1 + 1);
   std::string path = (sp1 == std::string::npos || sp2 == std::string::npos) ? "" : c.buf.substr(sp1 + 1, sp2 - sp1 - 1);
-  Response r = handle(path, c.from.ip);
-  if (r.code == 200) LOGI("[http] %s GET %s (%zu bytes)", c.from.str().c_str(), path.c_str(), r.body.size());
-  else LOGD("[http] %s 404 %s", c.from.str().c_str(), path.c_str());
-  c.out = "HTTP/1.1 " + std::string(r.code == 200 ? "200 OK" : "404 Not Found") + "\r\nContent-Type: " + r.type +
+  Response r;
+  const std::string profile = "/acr/profile?";
+  const bool is_profile = on_profile && path.rfind(profile, 0) == 0;
+  if (is_profile) {
+    // The header keeps web pages from changing a profile: a browser won't send it to another site.
+    std::string head = c.buf;
+    std::transform(head.begin(), head.end(), head.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+    bool console = head.find("\r\nx-acr-console: 1\r\n") != std::string::npos;
+    r.type = "text/plain; charset=utf-8";
+    r.body = on_profile(path.substr(profile.size()), c.from.ip, console, r.code);
+  } else {
+    r = handle(path, c.from.ip);
+  }
+  const char* status = r.code == 200 ? "200 OK" : r.code == 403 ? "403 Forbidden" : r.code == 400 ? "400 Bad Request" : "404 Not Found";
+  // Games ask for their profile every few seconds: not logged here (edits are, in services/profile.cpp).
+  if (!is_profile) {
+    if (r.code == 200) LOGI("[http] %s GET %s (%zu bytes)", c.from.str().c_str(), path.c_str(), r.body.size());
+    else LOGD("[http] %s 404 %s", c.from.str().c_str(), path.c_str());
+  }
+  c.out = "HTTP/1.1 " + std::string(status) + "\r\nContent-Type: " + r.type +
           "\r\nContent-Length: " + std::to_string(r.body.size()) + "\r\nConnection: close\r\n\r\n" + r.body;
   c.sent = 0;
   c.responding = true;

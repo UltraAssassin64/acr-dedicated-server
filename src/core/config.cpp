@@ -44,6 +44,7 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("gamesettings_path", c.gamesettings_path);
   get("gamesettings_name", c.gamesettings_name);
   get("start_credits", c.start_credits);
+  get("profile_edit", c.profile_edit);
   get("news_title", c.news_title);
   get("news_body", c.news_body);
   get("news_url", c.news_url);

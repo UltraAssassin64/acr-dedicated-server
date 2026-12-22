@@ -37,6 +37,7 @@
 #include "hook.h"
 #include "bots/navgraph.h"
 #include "peerlog.h"
+#include "profile.h"
 
 namespace acrc {
 namespace {
@@ -2810,6 +2811,7 @@ const char kHelp[] =
     "contracts                 the contract table   targets [refresh]   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "nav | nav at [x y z] | nav dump <file>   the game's navmesh: managers, triangle under a point, text dump of it all\n"
     "skins [file]                  the game's character table (ids + names) for bot characters\n"
+    "profile | profile level 50 | prestige 3 | xp <n> | credits <n>   show or change your own profile on the server you are on\n"
     "nav build | nav route <x> <y> <z> | bot routes on|off   route graph from the navmesh, test a route from you, bots follow routes\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
@@ -2846,6 +2848,7 @@ std::string run(const std::string& line) {
   else if (c == "targets") cmd_targets(a, 1, o);
   else if (c == "nav") cmd_nav(a, o);
   else if (c == "skins") cmd_skins(a, o);
+  else if (c == "profile") o.s = profile_command(a);
   else if (c == "netlog") cmd_netlog(a, o);
   else if (c == "peerlog") o.s += a.size() < 2 ? peerlog_status() : a[1] == "off" ? peerlog_stop() : peerlog_start(a[1].c_str());
   else if (c == "msgs") cmd_msgs(o);

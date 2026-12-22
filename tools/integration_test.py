@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Starts acr-dedicated on high ports and drives two scripted players through login, friends,
 matchmaking, end-of-match writes and the store. Usage: integration_test.py path/to/acr-dedicated"""
-import os, struct, subprocess, sys, tempfile, time
+import os, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gamesettings
 from acr_client import Player, R, s_str, u32, RmcError
 
 def main():
@@ -10,7 +11,11 @@ def main():
     work = tempfile.mkdtemp(prefix="acr-it-")
     # Bigger than the real file (210 KB) and incompressible, so it needs >255 fragments and
     # exercises the send window against the client's small receive window.
-    gs = b"FAKE-GAMESETTINGS" + os.urandom(300000)
+    # The front is a real bundle with a small level table: level 1 at 0 XP, 2 at 1000, 3 at 3000, 4 at 9000.
+    levels = "<root>" + "".join('<XPElement memberName="Elements"><XP value="%d" /></XPElement>' % x for x in (0, 1000, 3000, 9000)) + "</root>"
+    entries = [("globalparams", gamesettings.encode_entry(b"<root>" + b"x" * 200 + b"</root>")),
+               ("levelxpmanager", gamesettings.encode_entry(levels.encode()))]
+    gs = gamesettings.write_bundle(entries, bytes(48)) + os.urandom(300000)
     with open(os.path.join(work, "gs.cxb"), "wb") as f:
         f.write(gs)
     with open(os.path.join(work, "acr.ini"), "w") as f:
@@ -21,7 +26,7 @@ def main():
     os.makedirs(os.path.join(work, "data"), exist_ok=True)
     with open(os.path.join(work, "data", "bots.txt"), "w") as f:
         f.write("# test roster\nEzioAuditore min=40 max=60\nMajorNelson look=Alice skill=hard\n")
-    srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     time.sleep(0.5)
     ok = False
     try:
@@ -165,6 +170,38 @@ def main():
         assert r.u8() == 1 and r.u32() == 52
         r = R(a.call(7003, 10, u32(1, 685, 9999)))
         assert r.u8() == 0
+        r = R(a.call(7003, 11))   # what she bought comes back at the next login
+        assert r.u32() == 1 and r.u32() == 684 and r.u64() > 0
+        # Live profile changes: own account only, and only from a game console
+        def profile(query, console=True):
+            req = urllib.request.Request("http://127.0.0.1:18080/acr/profile?" + query)
+            if console: req.add_header("X-ACR-Console", "1")
+            try:
+                return 200, urllib.request.urlopen(req, timeout=5).read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode()
+        code, t = profile("name=Alice")
+        assert code == 200 and "revision 0\nxp 6250\n" in t and "credits 52\n" in t, t
+        code, t = profile("name=alice&xp=12345&credits=700")
+        assert code == 200 and "revision 2\nxp 12345\n" in t and "credits 700\n" in t, t
+        assert R(a.call(7003, 6)).u32() == 700
+        assert profile("name=Alice&xp=1", console=False)[0] == 403
+        assert profile("name=Alice&credits=-5")[0] == 400
+        assert profile("name=EzioAuditore&xp=1")[0] == 403 and profile("name=Nobody&xp=1")[0] == 403
+        srv.stdin.write(b"profile Alice credits 33\n"); srv.stdin.flush()
+        for _ in range(50):
+            t = profile("name=Alice")[1]
+            if "credits 33\n" in t: break
+            time.sleep(0.1)
+        assert "revision 3\nxp 12345\n" in t and "credits 33\n" in t, t
+        # Level and prestige are XP: 9000 XP is the last level here, each further 9000 a prestige
+        t = profile("name=Alice&level=3")[1]
+        assert "xp 3000\nprestige -1\n" in t and "level 3, prestige 0" in t, t
+        t = profile("name=Alice&prestige=2")[1]
+        assert "xp 27000\nprestige 2\n" in t and "level 4, prestige 2" in t, t
+        t = profile("name=Alice&prestige=0")[1]
+        assert "xp 9000\nprestige -1\n" in t and "level 4, prestige 0" in t, t
+        assert profile("name=Alice&level=5")[0] == 400 and profile("name=Alice&prestige=100")[0] == 400
         ok = True
         print("integration test passed")
     finally:

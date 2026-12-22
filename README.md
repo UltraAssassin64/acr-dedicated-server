@@ -120,6 +120,26 @@ A bot with a contract walks to its target (it runs while it is far away) and sto
 
 `bot attack on` (or `bot_attack = on` in the ini; off by default) lets bots fight: a bot kills its target once it is within 2 m, and stuns a pursuer it has noticed. How sure a bot is about a pursuer rises while that player runs, climbs, keeps turning about or follows it closely in view, faster in front of the bot than behind it, and falls while the player is blended, walks calmly or is out of sight. Bots learn a hiding spot when they see a player use it. One that sees its target jump in kills it there; one that loses its target close by looks around and sometimes jumps into a known spot, which pushes out whoever is inside. Bots can only attack your player and each other, not other real players in the match.
 
+## Changing a player's level, prestige and credits
+
+In the server window, for any player:
+
+```
+profile                                 who is online, with level, prestige, XP and credits
+profile <player>                        one player
+profile <player> level 50               1 to 50; also ends any prestige
+profile <player> prestige 3 credits 5000
+profile <player> xp 12345
+```
+
+In the game console, for your own account while you are connected to the server: the same without the
+name (`profile`, `profile level 50 credits 5000`). `profile_edit` in the ini says who may do that (by
+default players on the same PC or network). The game loads the change within a few seconds, with no
+restart; during a match it waits until you are back in the menus. Players without this repository's
+`dinput8.dll` get it at their next login.
+
+The game derives level and prestige from the total XP, with the level table in the game settings file.
+
 ## Connecting the PC version
 
 The game needs two things a stock install no longer has: something to answer its Ubisoft launcher

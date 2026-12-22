@@ -1,0 +1,53 @@
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace acr {
+
+struct ServerContext;
+struct Account;
+
+// Total XP each level starts at (level 1 first), read from the game settings bundle, which is where
+// the game gets it too. Empty when the bundle is missing or can't be read.
+std::vector<uint32_t> read_level_table(const std::vector<uint8_t>& gamesettings);
+
+// The game stores no level or prestige: it works both out of the total XP. The last level starts at
+// M XP; from there every further M XP is one prestige, and the game caps them at 99.
+struct LevelTable {
+  std::vector<uint32_t> xp;
+  bool known() const { return !xp.empty() && xp.back() > 0; }
+  int max_level() const { return (int)xp.size(); }
+  int level(uint32_t total) const;     // 1..max_level
+  int prestige(uint32_t total) const;  // -1 below the last level, as the game keeps it
+  uint32_t xp_for_level(int level) const { return xp[(size_t)level - 1]; }
+  uint32_t xp_for_prestige(int prestige) const { return xp.back() * (uint32_t)(prestige + 1); }
+};
+
+// Changes a player's XP (level, prestige) and credits while the server runs. Used by `profile` in
+// the server window (any player) and by the game console's `profile` through GET /acr/profile (the
+// player's own account). Games with our injector poll that address and load a change without a restart.
+class ProfileEditor {
+ public:
+  explicit ProfileEditor(ServerContext& ctx) : ctx_(ctx) {}
+  void load_levels();
+  // `profile ...` in the server window; args are the words after "profile". Returns lines to print.
+  std::string command(const std::vector<std::string>& args);
+  // GET /acr/profile?name=<player>[&level=|&prestige=|&xp=|&credits=<n>]. The caller must be that
+  // player: online, connected from the same address. `may_edit` is false for requests that no game
+  // console sent. Returns the reply text; code is the HTTP status.
+  std::string http(const std::string& query, uint32_t client_ip, bool may_edit, int& code);
+
+ private:
+  // Applies one field. False with a message in err when the value is not valid.
+  bool set(Account& a, const std::string& field, const std::string& value, std::string& err);
+  std::string describe(const Account& a) const;
+  uint32_t xp_of(const Account& a) const;
+  ServerContext& ctx_;
+  LevelTable levels_;
+  std::map<uint32_t, uint32_t> revision_;  // pid -> edits since the server started
+};
+
+}  // namespace acr
