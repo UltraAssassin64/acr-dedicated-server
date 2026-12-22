@@ -1,0 +1,54 @@
+#pragma once
+// Bots attacking: the hit message, and how a bot notices the player hunting it.
+#include <cstdint>
+#include <vector>
+
+namespace acr::bots {
+
+struct Spot {
+  float x = 0, y = 0, z = 0;
+};
+
+// M2All_WantsKill (RMC 40) on the attacker's player: a kill, or a stun of a pursuer. `fx, fy` is the way
+// the victim faces; its game picks the animation from it and from the flags.
+std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
+                              float fy, bool stun);
+
+// m_BlendData alone in a NetPlayer ds2 update: 100100, then u32 (0 = not blended). False = another update.
+bool read_blend(const std::vector<uint8_t>& ds2, bool* blended);
+// m_BitField in a NetPlayer ds2 update, alone or with the chased player after it: 04 running, 80 ran in
+// the last 3 s.
+bool read_bit_field(const std::vector<uint8_t>& ds2, uint8_t* bits);
+
+// What a bot can see of its pursuer at one moment.
+struct Sighting {
+  Spot at;
+  bool in_view = false;   // clear ground between, and near enough
+  bool ahead = false;     // in front of the bot (behind it, a bot notices less)
+  bool running = false;   // the game's own flag
+  bool blended = false;   // in a blend group or spot
+  bool off_ground = false;  // climbing, jumping, on a roof
+};
+
+// How sure a bot is that someone is its pursuer, 0..1. It rises while the pursuer does what no civilian
+// does (runs, climbs, turns about, follows closely) in view, and falls while it is blended, walks calmly
+// or is out of sight.
+class Suspicion {
+ public:
+  void see(const Sighting& s, const Spot& me, float dt);
+  void chased() { level_ = 1; }  // an open chase: no doubt left
+  void reset() { *this = Suspicion(); }
+  float level() const { return level_; }
+
+ private:
+  float level_ = 0;
+  Spot last_;
+  bool seen_ = false;
+  float window_ = 0;            // seconds since last_
+  float speed_ = 0;             // m/s
+  float hx_ = 0, hy_ = 0;       // heading
+  float turning_ = 0;           // sharp turns lately, fades
+  float following_ = 0;         // seconds spent coming straight at us
+};
+
+}  // namespace acr::bots

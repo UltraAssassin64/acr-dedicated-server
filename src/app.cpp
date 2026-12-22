@@ -129,6 +129,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     if (f >> n) d_->next_skin = n % d_->skin_order.size();
   }
   {
+    bots::Peer::set_attack(c.bot_attack == "on");
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
     std::error_code ec;
     std::string nav = c.bot_navmesh.empty() ? (std::filesystem::path(c.data_dir) / "nav").string() : c.bot_navmesh;
@@ -475,7 +476,7 @@ void App::Impl::run_command(const std::string& line) {
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  "
-         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off");
+         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
@@ -540,6 +541,10 @@ void App::Impl::run_command(const std::string& line) {
       if (match) p->come(sub == "bring"), any = true;
     }
     if (!any) LOGW("[bot] no such bot in the match (type: bots)");
+  } else if (sub == "attack") {
+    if (!args.empty()) bots::Peer::set_attack(args[0] == "on");
+    LOGI("[bot] attacks %s", bots::Peer::attack() ? "on: bots kill their target and stun a pursuer they notice"
+                                                  : "off: bots only walk up to their target");
   } else if (sub == "near" && !args.empty()) {
     float m = args[0] == "off" ? 0.0f : (float)std::atof(args[0].c_str());
     if (m != 0) m = (std::max)(10.0f, (std::min)(500.0f, m));

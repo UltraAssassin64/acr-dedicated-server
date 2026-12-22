@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "bots/fight.h"
 #include "bots/move.h"
 #include "net/socket.h"
 #include "prudp/packet.h"
@@ -98,6 +99,9 @@ class Peer {
   void come(bool now_here);
   // All bots spawn and stroll within this many metres of the host (0 = anywhere).
   static void set_near(float m) { near_ = m; }
+  // Bots kill their target and stun a pursuer they have noticed (off: they only walk up to it).
+  static void set_attack(bool on) { attack_ = on; }
+  static bool attack() { return attack_; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
   bool refused_busy() const { return refused_code_ == 0x80650002; }
@@ -236,6 +240,24 @@ class Peer {
   uint64_t coming_until_ = 0, blocked_at_ = 0;
   float goal_[2] = {0, 0};
   bool chasing_ = false, running_ = false;
+  // attacking
+  static bool attack_;
+  void fight(uint64_t now);
+  bool can_hit(uint32_t player, uint64_t now, float reach, float* at) const;
+  void hit(uint64_t now, uint32_t victim, const float* at, bool stun);
+  bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < 2000; }
+  uint64_t hit_at_ = 0;                   // our last own attack
+  uint32_t hit_victim_ = 0;
+  bool hit_stun_ = false, stun_told_ = true;
+  uint64_t strike_at_ = 0;                // when we act on the chance we have now (0 = no chance yet)
+  uint32_t strike_victim_ = 0;
+  uint64_t fight_at_ = 0;
+  std::map<uint32_t, uint64_t> down_until_;  // players killed or stunned: out of the game until then
+  std::map<uint32_t, Suspicion> suspects_;   // our pursuers
+  std::map<uint32_t, bool> noticed_;         // logged as noticed
+  bool host_blended_ = false;
+  uint8_t host_bits_ = 0;
+  float host_fx_ = 1, host_fy_ = 0;       // which way the host's player walks
   double clock_off_ = 0;  // session clock (s) - our clock
   bool clock_set_ = false;
   static float near_;

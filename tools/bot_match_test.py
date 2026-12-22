@@ -6,6 +6,7 @@ what real players sent in the recordings (match_messages.py, match_profile.json)
 """
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,34 @@ RUNS = {
     "killed, then called off": ({"REFUSE": "1"}, {"join", "spawn", "killed", "refused", "leave"}),
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
+    "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
+
+
+def flat_map(path, size=30, step=4.0):
+    """A navmesh dump of an empty square around 0, 0, for the scenes where bots walk to a player."""
+    n = size + 1
+    with open(path, "w") as f:
+        f.write("# acr navmesh dump v1 (made up)\nmgr 0 id 1 meshes 1\nmesh 0 verts %d tris %d\n" % (n * n, 2 * size * size))
+        for i in range(n * n):
+            f.write("v %.3f %.3f 0.000 0\n" % ((i % n - size / 2) * step, (i // n - size / 2) * step))
+        f.write("t 0\n" * (2 * size * size))
+        for y in range(size):
+            for x in range(size):
+                a = y * n + x
+                f.write("i %d %d %d %d %d %d\n" % (a, a + 1, a + n + 1, a, a + n + 1, a + n))
+
+
+def attacks(log):
+    """[(stun?, victim, metres between the two)] of the hits the bot sent."""
+    out = []
+    for _, who, m in log:
+        if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40:
+            x, y, _, vx, vy, _ = (v / 100 for v in struct.unpack_from("<6h", m, 17 + 28))
+            out.append((bool(m[17 + 23] & 8), mm.u32(m, 17), ((x - vx) ** 2 + (y - vy) ** 2) ** 0.5))
+    return out
 
 
 def run(server, tmp, n, env, out):
@@ -32,6 +60,9 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
+        if "FIGHT" in env:
+            f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
+            flat_map(os.path.join(folder, "flat.txt"))
     dump = os.path.join(folder, "dump.txt")
     with open(os.path.join(folder, "host.txt"), "w") as host_out, open(os.path.join(folder, "server.txt"), "w") as srv_out:
         host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), "42"],
@@ -87,6 +118,13 @@ def main():
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
+            hits = attacks(log)
+            wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"))
+            if wanted_stun is None and hits:
+                problems["attacked although it shouldn't: %s" % hits] = 1
+            elif wanted_stun is not None and (not hits or any(
+                    h[0] != wanted_stun or h[1] != 0x05c00001 or h[2] > 2.4 for h in hits)):
+                problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             if "TAKEN" in env:
                 # The host's player has the bot's first choice, and the host swaps the second: the bot
                 # has to pick another one, then show the one it was given.

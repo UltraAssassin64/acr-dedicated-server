@@ -65,3 +65,5 @@ client_manifest_extra =
 bots_fill_to = 0
 # Bot roster file; default <data_dir>/bots.txt
 # bots_file = data/bots.txt
+# Bots kill their target and stun a pursuer they notice (server window: bot attack on|off).
+bot_attack = off

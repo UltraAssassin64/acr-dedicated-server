@@ -396,6 +396,41 @@ static void test_bot_move() {
       list[0]++;
       CHECK(!read_skins_used(list, u) && !read_skins_used({}, u));
     }
+    // Attacks. A recorded kill of a victim facing its attacker, rebuilt from its positions.
+    {
+      auto a = hit_args(0x05c00001, f(0x42bccf5cu), {-3.63f, 21.38f, 0.03f}, {-5.71f, 21.38f, 0.02f}, 126, 1, false);
+      auto want = acr::bots::unhex("0100c0052b005ccfbc4200000000000000000000070514900000000095fe5a080300c5fd5a080200ff7e01000000000100");
+      want[41] = 0x7f;  // the game rounds down a little differently
+      CHECK(a == want);
+      CHECK(is_stun(hit_args(1, 1, {}, {1, 0, 0}, 1, 0, true)) && !is_stun(a));
+      CHECK(hit_args(1, 1, {}, {1, 0, 0}, 1, 0, false)[20] == 0x05);  // from behind
+      bool blended = false;
+      CHECK(read_blend(acr::bots::unhex("923ec6a54e"), &blended) && blended);
+      CHECK(read_blend(acr::bots::unhex("9000000000"), &blended) && !blended);
+      CHECK(!read_blend(acr::bots::unhex("9408"), &blended) && !read_blend(acr::bots::unhex("8e0100c00500"), &blended));
+      uint8_t bits = 0;
+      CHECK(read_bit_field(acr::bots::unhex("b840"), &bits) && bits == 0x84);
+      CHECK(!read_bit_field(acr::bots::unhex("b00a0680"), &bits));
+      // Ten seconds of a pursuer coming at a bot, by how it behaves.
+      auto level = [](float speed, bool running, bool blended_, bool ahead, bool zigzag, int steps = 100) {
+        Suspicion s;
+        Sighting w;
+        w.in_view = true, w.ahead = ahead, w.running = running, w.blended = blended_;
+        w.at.x = 25;
+        for (int i = 0; i < steps; i++) {
+          if (zigzag && i / 7 % 2) w.at.y += speed * 0.1f;
+          else if (zigzag) w.at.y -= speed * 0.1f;
+          else w.at.x = std::max(1.5f, w.at.x - speed * 0.1f);
+          s.see(w, {}, 0.1f);
+        }
+        return s.level();
+      };
+      CHECK(level(5, true, false, true, false) > 0.9f);                                       // runs at it
+      CHECK(level(5, true, false, false, false, 20) < level(5, true, false, true, false, 20));       // ... from behind
+      CHECK(level(1.8f, false, true, true, false) == 0);                                      // blended
+      CHECK(level(1.8f, false, false, true, false) < 0.6f);                                   // strolls up
+      CHECK(level(1.8f, false, false, true, true) > level(1.8f, false, false, true, false));  // turns about
+    }
     // PostRespawn as the Deck sent it (at -4.00 37.00, facing -0.62 -0.78, 266.845 s).
     CHECK(post_respawn_args(-4.0f, 37.0f, 0.0f, -0.62f, -0.78f, 266845) ==
           acr::bots::unhex("70fe740e0100c2ffb2ff01005d1204000000000000"));

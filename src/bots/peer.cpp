@@ -804,6 +804,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       uint32_t target = rd32(m, 11);
       uint16_t method = rd16(m, 15);
       std::vector<uint8_t> args(m.size() > 17 ? m.begin() + 17 : m.end(), m.end());
+      if (method == 27) down_until_[target] = now_ + 4000;  // S2C_PostRespawn: back, leave it a moment
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
         tell_respawned(args);
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
@@ -816,6 +817,13 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         // us (another player's), that a hit didn't count, and that our chaser is out of the chase.
         uint32_t attacker = rd32(args, 0), victim = rd32(args, 4);
         bool counts = hit_counts(args);
+        // args[31] is the hit's flag byte (args[23] of WantsKill, behind 8 more bytes here).
+        if (counts) down_until_[victim] = now_ + (args.size() > 31 && (args[31] & 0x08) ? 9000 : 15000);
+        if (attacker == player_ && victim == hit_victim_) {
+          LOGI("[bot %s] our %s of %08x %s", cfg_.name.c_str(), hit_stun_ ? "stun" : "kill", victim,
+               counts ? "counts" : "was called off by the host");
+          if (!counts) stun_told_ = true;
+        }
         if (victim == player_) {
           std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
           hit.insert(hit.end(), args.begin() + 12, args.end() - 1);
@@ -869,6 +877,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         host_target_ = rd32(m, 7);
         target_check_at_ = now_ + 1000;
       }
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 2) {
+        std::vector<uint8_t> d(m.begin() + 6, m.end());
+        read_blend(d, &host_blended_);
+        read_bit_field(d, &host_bits_);
+      }
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
         if (read_skins_used({m.begin() + 6, m.end()}, skins_used_)) on_skins_used(out);
@@ -901,6 +914,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         host_ds1_.assign(m.begin() + 6, m.end());
         auto p = read_player_ds1(host_ds1_);
         if (p.has_pos && (p.x != 0 || p.y != 0 || p.t != 0)) {
+          float dx = p.x - host_pos_.x, dy = p.y - host_pos_.y, d = std::hypot(dx, dy);
+          if (d > 0.05f && d < 3) host_fx_ = dx / d, host_fy_ = dy / d;
           host_pos_ = p;
           host_pos_at_ = now_;
           // Which map are we on? Asked until a navmesh fits, then kept for the whole match: the
@@ -1330,6 +1345,7 @@ void Peer::timers(uint64_t now) {
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
     chase_timer(now);
+    fight(now);
     bit_field(now);
     // m_uploadQualities (ds2 member 16) every 10 s, as the Deck did all match long.
     if (spawned_ && now - qualities_at_ >= 10000) {
@@ -1716,7 +1732,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   }
   body_.ground = true;
   // As real victims do: from the hit until 2.2 s into a stun, or until the respawn.
-  body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1;
+  body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1 ||
+                 (busy_hitting(now) && now - hit_at_ >= 100);
   // The camera, 4 m behind and looking slightly down: real players add it to about every third frame.
   body_.camera = ++frames_ % 3 == 0;
   body_.cam_x = body_.x - 4 * body_.fx;
@@ -1732,6 +1749,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 // ---- navmesh brain ----
 
 float Peer::near_ = 40;
+bool Peer::attack_ = false;
 
 // Where a player is, by handle: the host's, or another bot of this server.
 bool Peer::player_pos(uint32_t player, float* p) const {
@@ -1848,6 +1866,11 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
 // to its target (running while far); the others stroll near the host.
 void Peer::nav_step(uint64_t now, float dt) {
   float q[3];
+  if (busy_hitting(now)) {  // the attack animation: stay where it happens
+    body_.speed = 0;
+    body_.gait = 0x08;
+    return;
+  }
   bool flee = chaser_ && player_pos(chaser_, q);
   bool come = !flee && now < coming_until_ && player_pos(host_player_, q);
   bool hunt = !flee && !come && player_pos(contract_target_, q);
@@ -1859,7 +1882,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   } else if (come || hunt) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     // Bots after the same player stop in a row, not inside each other.
-    float stop = 2.5f;
+    float stop = attack_ && !come ? 1.2f : 2.5f;
     for (const Peer* o : all_peers())
       if (o != this && o->placed_ && !o->dead_ && o->chasing_ && o->cfg_.pid < cfg_.pid &&
           std::hypot(o->goal_[0] - q[0], o->goal_[1] - q[1]) < 6)
@@ -1933,6 +1956,120 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   body_.speed = run ? kRunSpeed : kWalkSpeed;
   body_.gait = run ? 0x00 : 0x08;
+}
+
+// ---- attacking ----
+
+// Is this player close enough for a hit, and up?
+bool Peer::can_hit(uint32_t player, uint64_t now, float reach, float* at) const {
+  auto it = down_until_.find(player);
+  if (it != down_until_.end() && now < it->second) return false;
+  if (!player_pos(player, at)) return false;
+  if (player == host_player_ && (host_pos_.acting || now - host_pos_at_ > 1000)) return false;
+  for (const Peer* o : all_peers())
+    if (o->player_ == player && (o->stun_step_ || !o->spawned_)) return false;
+  return std::hypot(at[0] - body_.x, at[1] - body_.y) <= reach && std::fabs(at[2] - body_.z) < 1;
+}
+
+void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun) {
+  float fx = host_fx_, fy = host_fy_;
+  for (const Peer* o : all_peers())
+    if (o->player_ == victim) fx = o->body_.fx, fy = o->body_.fy;
+  float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
+  if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
+  hit_at_ = now;
+  hit_victim_ = victim;
+  hit_stun_ = stun;
+  stun_told_ = !stun;
+  route_.clear();
+  route_i_ = 0;
+  goal_at_ = 0;
+  send_msgs({rmc_call(0x207, player_, 40, hit_args(victim, session_time(now), {body_.x, body_.y, body_.z},
+                                                   {at[0], at[1], at[2]}, fx, fy, stun))});
+  LOGI("[bot %s] tries to %s %08x from %.1f m", cfg_.name.c_str(), stun ? "stun" : "kill", victim, double(d));
+}
+
+// Kills our contract target within reach, and stuns a pursuer within reach once we are sure who it is.
+// Both take a moment, so a bot is never faster than a person.
+void Peer::fight(uint64_t now) {
+  // Whoever stuns also tells everyone the pursuer is out of it (the Deck, 1 s after its stun).
+  if (!stun_told_ && now - hit_at_ >= 1000 && game_info_) {
+    stun_told_ = true;
+    send_msgs({rmc_call(0x3007, game_info_, 71, escape_args(hit_victim_, player_, 10, 0, session_time(now), 0))});
+  }
+  float dt = std::min(0.5f, float(now - fight_at_) / 1000.0f);
+  if (now - fight_at_ < 100) return;
+  fight_at_ = now;
+  if (!attack_ || !spawned_ || dead_ || stun_step_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
+    strike_at_ = 0;
+    suspects_.clear();
+    noticed_.clear();
+    return;
+  }
+  Spot me{body_.x, body_.y, body_.z};
+  uint32_t victim = 0;
+  bool stun = false;
+  float at[3], best[3] = {0, 0, 0};
+  std::set<uint32_t> hunters;
+  for (auto& c : contracts_) {
+    if (c.second != player_ || !player_pos(c.first, at)) continue;
+    hunters.insert(c.first);
+    Sighting s;
+    s.at = {at[0], at[1], at[2]};
+    float dx = at[0] - me.x, dy = at[1] - me.y, d = std::hypot(dx, dy);
+    float from[3] = {me.x, me.y, me.z}, h;
+    s.in_view = d < 4 || (d < 30 && (!on_nav_ || nav_walkable(nav_map().graph(), from, at)));
+    s.ahead = d < 2 || dx * body_.fx + dy * body_.fy > 0;
+    if (c.first == host_player_) {
+      s.running = (host_bits_ & 0x04) != 0;
+      s.blended = host_blended_;
+      s.off_ground = on_nav_ && !nav_map().height(at[0], at[1], at[2], 1.2f, &h);
+    } else {
+      for (const Peer* o : all_peers())
+        if (o->player_ == c.first) s.running = o->running_;
+    }
+    Suspicion& su = suspects_[c.first];
+    su.see(s, me, dt);
+    if (c.first == chaser_) su.chased();
+    bool sure = su.level() >= 0.6f;
+    if (sure != noticed_[c.first]) {
+      noticed_[c.first] = sure;
+      LOGI("[bot %s] %s its pursuer %08x (%.0f m away%s)", cfg_.name.c_str(), sure ? "noticed" : "lost track of",
+           c.first, double(d), s.blended ? ", blended" : "");
+    }
+    if (sure && !victim && can_hit(c.first, now, 2.3f, at)) {
+      victim = c.first, stun = true;
+      std::copy(at, at + 3, best);
+    }
+  }
+  for (auto it = suspects_.begin(); it != suspects_.end();) {
+    if (hunters.count(it->first)) {
+      ++it;
+      continue;
+    }
+    noticed_.erase(it->first);
+    it = suspects_.erase(it);
+  }
+  if (!victim && contract_target_ && !hunters.count(contract_target_) && can_hit(contract_target_, now, 2.0f, at)) {
+    victim = contract_target_;
+    std::copy(at, at + 3, best);
+  }
+  // Not right after our own spawn or last attack.
+  if (now - spawned_at_ < 8000 || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) victim = 0;
+  if (!victim) {
+    strike_at_ = 0;
+    return;
+  }
+  if (!strike_at_ || strike_victim_ != victim) {
+    seed_ = seed_ * 1103515245u + 12345u;
+    strike_victim_ = victim;
+    strike_at_ = now + (stun ? 350 : 500) + (seed_ >> 16) % 900;
+    return;
+  }
+  if (now < strike_at_) return;
+  strike_at_ = 0;
+  hit(now, victim, best, stun);
+  if (stun) suspects_.erase(victim), noticed_.erase(victim);
 }
 
 float Peer::nearest_bot(float x, float y) const {

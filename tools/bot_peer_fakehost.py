@@ -86,6 +86,14 @@ TAKEN=int(os.environ.get("TAKEN","0"),16)  # the host's own character
 SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pick
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
+# FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
+FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]
+def fight_step(dt):
+    if FIGHT!="kill" and bot_pos and hunted[0]:
+        dx,dy=bot_pos[-1][0]-fight_pos[0],bot_pos[-1][1]-fight_pos[1]; d=(dx*dx+dy*dy)**.5
+        go=min((5.0 if FIGHT=="stun" else 1.7)*dt,max(0,d-1.5))
+        if go>0: fight_pos[0]+=dx/d*go; fight_pos[1]+=dy/d*go
+    return fight_pos[0],fight_pos[1],0.0
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 def handle(m):
     global t_join
@@ -115,6 +123,10 @@ def handle(m):
         elif meth==102:
             print("SKIN PICK", m.hex())
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
+        elif meth==40:
+            a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
+            print("BOT HITS", "stun" if a[23]&8 else "kill", hex(u32(a,0)), "at", [v/100 for v in at], "host", fight_pos)
+            verdicts.append((time.time(),a))
         elif meth==122:
             print("ASK SPAWN", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0100070800000100c000010080067c00")+bytes.fromhex("0ef49a0f8180000000")]))
@@ -141,8 +153,14 @@ while time.time()<t_end:
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
         last_host[0]=time.time(); host_walk[0]+=0.2
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
+        if FIGHT: pos=fight_step(0.1)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 else 0))
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
+        if FIGHT and el>5 and not hunted[0]:
+            hunted[0]=True; print("CONTRACT", FIGHT)
+            if FIGHT=="stun": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
+            if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended
+            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101]))
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
@@ -154,6 +172,9 @@ while time.time()<t_end:
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
         rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
+    while verdicts and time.time()-verdicts[0][0]>0.45:  # the real host answers a hit after 0.45 s
+        a=verdicts.pop(0)[1]
+        rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<I",0x05c00101)+a[:4]+a[6:10]+a[4:]+b"\x01")
     if t_join and not os.environ.get("NOKILL") and not killed[0] and time.time()-t_join>9 and jsig is not None:
         killed[0]=True; print("KILL the bot")
         expect[0]=0

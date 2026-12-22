@@ -1,0 +1,99 @@
+#include "bots/fight.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace acr::bots {
+
+static void put(std::vector<uint8_t>& b, uint32_t v, int bytes) {
+  for (int i = 0; i < bytes; i++) b.push_back(uint8_t(v >> (8 * i)));
+}
+
+std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
+                              float fy, bool stun) {
+  float len = std::hypot(fx, fy);
+  if (len < 0.01f) fx = 1, fy = 0, len = 1;
+  fx /= len, fy /= len;
+  // Flags of the recorded hits (bits 27.. = 18 kill, 19 stun): one set for a victim facing its attacker,
+  // one for a victim hit from behind.
+  bool behind = fx * (victim_at.x - attacker.x) + fy * (victim_at.y - attacker.y) > 0;
+  uint32_t flags = stun ? 0x98100008u : behind ? 0x90140105u : 0x90140507u;
+  std::vector<uint8_t> a;
+  put(a, victim, 4);
+  put(a, 43, 2);
+  uint32_t t;
+  std::memcpy(&t, &now_s, 4);
+  put(a, t, 4);
+  put(a, 0, 4);
+  put(a, 0, 4);
+  put(a, stun ? 1 : 0, 1);  // kind
+  put(a, 0, 1);
+  put(a, flags, 4);
+  put(a, 0, 4);
+  for (const Spot* s : {&attacker, &victim_at})
+    for (float v : {s->x, s->y, s->z}) put(a, uint32_t(int32_t(std::lround(v * 100))), 2);
+  put(a, 0xff, 1);
+  put(a, uint32_t(int32_t(std::lround(fx * 127))), 1);
+  put(a, uint32_t(int32_t(std::lround(fy * 127))), 1);
+  put(a, 0, 4);
+  put(a, 1, 2);
+  return a;
+}
+
+bool read_blend(const std::vector<uint8_t>& d, bool* blended) {
+  if (d.size() < 5 || (d[0] & 0xfc) != 0x90) return false;
+  uint32_t id = uint32_t(d[0] & 3) << 30 | uint32_t(d[1]) << 22 | uint32_t(d[2]) << 14 | uint32_t(d[3]) << 6 | d[4] >> 2;
+  *blended = id != 0;
+  return true;
+}
+
+bool read_bit_field(const std::vector<uint8_t>& d, uint8_t* bits) {
+  if ((d.size() != 2 && d.size() != 7) || (d[0] & 0xf0) != 0xb0) return false;
+  *bits = uint8_t(d[0] << 4 | d[1] >> 4);
+  return true;
+}
+
+void Suspicion::see(const Sighting& s, const Spot& me, float dt) {
+  auto add = [&](float v) { level_ = std::max(0.0f, std::min(1.0f, level_ + v * dt)); };
+  // Speed and heading over half a second: positions arrive in small uneven steps.
+  if (!seen_) {
+    seen_ = true;
+    last_ = s.at;
+    window_ = 0;
+  }
+  window_ += dt;
+  if (window_ >= 0.5f) {
+    float dx = s.at.x - last_.x, dy = s.at.y - last_.y, d = std::hypot(dx, dy);
+    speed_ = d / window_;
+    if (speed_ > 12) speed_ = 0;  // respawned elsewhere
+    if (speed_ > 0.8f) {
+      float nx = dx / d, ny = dy / d;
+      if (nx * hx_ + ny * hy_ < 0.3f && (hx_ != 0 || hy_ != 0)) turning_ += 1;  // more than ~70 degrees at once
+      hx_ = nx, hy_ = ny;
+      float tx = me.x - s.at.x, ty = me.y - s.at.y, tl = std::hypot(tx, ty);
+      bool at_us = tl < 15 && nx * tx + ny * ty > 0.94f * tl;
+      following_ = at_us ? following_ + window_ : 0;
+    } else {
+      following_ = std::max(0.0f, following_ - window_);
+    }
+    last_ = s.at;
+    window_ = 0;
+  }
+  turning_ = std::max(0.0f, turning_ - 0.25f * dt);  // forgotten after some 4 s each
+
+  bool fast = s.running || speed_ > 3.2f;
+  if (!s.in_view) return add(-0.04f);
+  float dist = std::hypot(s.at.x - me.x, s.at.y - me.y);
+  float eye = (s.ahead ? 1.0f : 0.35f) * (dist < 10 ? 1.0f : 0.6f);
+  if (s.blended && !fast) return add(-0.25f);
+  float odd = 0;
+  if (fast) odd += 0.45f;
+  else if (speed_ > 2.2f) odd += 0.06f;  // civilians stroll at under 2 m/s
+  if (s.off_ground) odd += 0.40f;
+  if (turning_ > 1.5f) odd += 0.15f;
+  if (following_ > 3) odd += 0.12f;
+  add(odd > 0 ? odd * eye : -0.08f);
+}
+
+}  // namespace acr::bots
