@@ -213,12 +213,20 @@ uint32_t character_weapon(uint8_t skin) {
 // Character names, confirmed by eye in live matches; "?" until seen.
 const char* character_name(uint8_t skin) {
   switch (skin) {
+    case 0x33: return "Sentinel";
+    case 0x35: return "Guardian";
+    case 0x36: return "Vizier";
+    case 0x39: return "Champion";
     case 0x3a: return "Corsair";
+    case 0x3b: return "Thespian";
     case 0x3c: return "Deacon";
     case 0x3f: return "Count";
     case 0x42: return "Renegade";
+    case 0x43: return "Crusader";
+    case 0x46: return "Ottoman Jester";
     case 0x47: return "Ottoman Doctor";
     case 0x48: return "Bombardier";
+    case 0x49: return "Knight";
   }
   return "?";
 }
@@ -892,6 +900,16 @@ void Peer::ask_spawn(uint32_t reason) {
   LOGI("[bot %s] asked the host for a %s point", cfg_.name.c_str(), reason == 5 ? "respawn" : "spawn");
 }
 
+// S2C_Transition from our player, also queued for the next movement frame. `kind` = {u8 type, u8
+// counter}: other games only take it when the counter is one more than the last they saw (a death
+// resets it so that the next is 0, a stun so that it is 1).
+std::vector<uint8_t> Peer::transition(uint16_t len, uint16_t kind, float now_s, const std::vector<uint8_t>& tail) {
+  auto a = transition_args(hit_time_, len, kind, now_s, tail);
+  event_hit_ = hit_time_;
+  event_.assign(a.begin() + 6, a.end());  // after {f32 hit, u16 length}
+  return rmc_call(0x807, player_, 21, a);
+}
+
 void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   if (answer.size() < 5) return;
   respawn_asked_ = false;
@@ -902,15 +920,14 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   post_respawn_step_ = 1;
   placed_ = false;  // a new spot on the trail, announced again
   place_body(now_);
-  uint32_t ms = uint32_t((host_pos_.t + float(now_ - host_pos_at_) / 1000.0f) * 1000.0f);
+  uint32_t ms = uint32_t(session_time(now_) * 1000.0f);
   // The Deck's order: TellServerSpawnIsDone, S2C_PostRespawn, bit field 0x80; then
   // WantsNotifyGameplayInfo, S2C_Transition (0x13), PerformBehindLook, SetMoveReplicationMode.
   send_msgs({rmc_call(0x587, spawn_mgr_, 123, t),
              rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms)),
              update(player_, 2, unhex("b800"))});
   send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
-             rmc_call(0x807, player_, 21, transition_args(hit_time_, 0x13, 1, float(ms) / 1000.0f,
-                                                          unhex("060a0e08000000000000000000"))),
+             transition(0x13, 1, float(ms) / 1000.0f, unhex("060a0e08000000000000000000")),
              rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
   respawns_++;
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
@@ -1090,7 +1107,7 @@ void Peer::timers(uint64_t now) {
         ask_spawn(5);
       }
     }
-    // Stunned (the host in capture 2): WantsNotifyGameplayInfo 010080 after ~1.7 s, 010000 after ~6 s.
+    // Stunned (the host in capture 2): WantsNotifyGameplayInfo 010080 after ~2.2 s, 010000 after ~6.5 s.
     // The stunned host also set m_BitField to 0x40 about 0.5 s in and cleared it at the end.
     if (stun_step_ == 1 && now - stunned_at_ >= 500 && !stun_bits_sent_) {
       stun_bits_sent_ = true;
@@ -1105,7 +1122,7 @@ void Peer::timers(uint64_t now) {
       put32(e, stunner_);
       put32(e, 4);
       put16(e, 0);
-      float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
+      float now_s = session_time(now);
       uint32_t fb;
       std::memcpy(&fb, &now_s, 4);
       put32(e, fb);
@@ -1113,15 +1130,15 @@ void Peer::timers(uint64_t now) {
       e.push_back(0x40);
       send_msgs({rmc_call(0x807, game_info_, 71, e)});
     }
-    if (stun_step_ == 1 && now - stunned_at_ >= 1700) {
+    if (stun_step_ == 1 && now - stunned_at_ >= 2200) {
       stun_step_ = 2;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010080"))});
     }
-    if (stun_step_ == 2 && now - stunned_at_ >= 6000) {
+    if (stun_step_ == 2 && now - stunned_at_ >= 6500) {
       stun_step_ = 0;
-      float now_s = host_pos_.t + float(now - host_pos_at_) / 1000.0f;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
-                 rmc_call(0x807, player_, 21, transition_args(hit_time_, 9, 0x0102, now_s, unhex("04bb01")))});
+                 transition(9, 0x0102, session_time(now), unhex("04bb01"))});
+      LOGI("[bot %s] up again after the stun", cfg_.name.c_str());
     }
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
       post_respawn_step_ = 2;
@@ -1266,9 +1283,9 @@ std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, floa
   return a;
 }
 
-// S2C_Transition (RMC 21 on our player, flags 807): {f32 time of the hit, u16 kind, u16, f32 now,
-// tail}. The Deck sent kind 13 (tail 060a0e08 + 9 zero bytes) right after respawning, and the
-// stunned host kind 9 (u16 0102, tail 04bb01) when it got up.
+// S2C_Transition (RMC 21 on our player, flags 807): {f32 time of the hit, u16 length of the rest,
+// u8 type, u8 counter, f32 now, tail}. The Deck sent length 13 (tail 060a0e08 + 9 zero bytes) right after respawning, and the
+// stunned host length 9 (type 2, counter 1, tail 04bb01) when it got up.
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail) {
   std::vector<uint8_t> a;
   uint32_t v;
@@ -1402,7 +1419,14 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     body_.t = t;
   }
   body_.ground = true;
-  return player_ds1(body_);
+  // As real victims do: from the hit until 2.2 s into a stun, or until the respawn.
+  body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1;
+  body_.event_hit = event_hit_;
+  body_.event.swap(event_);
+  event_.clear();
+  auto d = player_ds1(body_);
+  body_.event.clear();
+  return d;
 }
 
 // ---- navmesh brain ----

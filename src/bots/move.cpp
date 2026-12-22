@@ -110,8 +110,15 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
   int iz = int(std::lround(double(f.z) * 100.0)) + 1;
   iz = std::max(-0x4000, std::min(0x3fff, iz));
   w.u16(uint16_t(iz & 0x7fff));  // bit 15 clear: no target point
-  w.f32(f.t);
-  w.bit(false);  // no extra payload
+  w.f32(f.acting ? -f.t : f.t);
+  w.bit(!f.event.empty());
+  if (!f.event.empty()) {  // u3 count, u10 length (low byte first), u32 time of the hit, bytes
+    w.small(1, 3);
+    w.u8(uint8_t(f.event.size()));
+    w.small(uint32_t(f.event.size() >> 8), 2);
+    w.f32(f.event_hit);
+    for (uint8_t b : f.event) w.u8(b);
+  }
   if (f.ground) {
     // member 1: HumanGroundData, right after NetPos (skip 0)
     w.bit(true);
@@ -145,7 +152,8 @@ NetPosRead read_player_ds1(const std::vector<uint8_t>& d) {
   r.x = x / 100.0f;
   r.y = y / 100.0f;
   r.z = (z15 - 1) / 100.0f;
-  r.t = t;
+  r.acting = std::signbit(t);
+  r.t = std::fabs(t);
   return r;
 }
 

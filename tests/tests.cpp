@@ -373,6 +373,16 @@ static void test_bot_move() {
   CHECK(!read_player_ds1(H("9d324c34ec30")).has_pos);
   auto rt = read_player_ds1(player_ds1(b));
   CHECK(rt.has_pos && std::fabs(rt.x - 17.72f) < 0.006f && std::fabs(rt.z) < 0.006f);
+  // A player getting up from a stun (capture 2): S2C_Transition repeated inside the position.
+  BodyFrame up;
+  up.x = -17.32f; up.y = 41.10f; up.z = 0; up.t = tf(1130516447u); up.fx = 0.984375f; up.fy = -0.125f;
+  up.event_hit = tf(0x435bbb23u); up.event = H("02015e3a624304bb01");
+  CHECK(player_ds1(up) == H("cf3e4384004037d3d890e42423bb5b4302015e3a624304bb01c000021fbc0037d3d890c0"));
+  // In a kill / stun animation the position's time carries a sign bit; it is still the same clock.
+  auto act = read_player_ds1(H("c07e484400401ddf9730d991906418b803bbf2e218"));
+  CHECK(act.has_pos && act.acting && std::fabs(act.t - 220.494f) < 0.01f);
+  a.acting = true;
+  CHECK(read_player_ds1(player_ds1(a)).acting);
   // Walking a trail: turns at the ends, keeps to the points.
   Trail tr;
   for (int i = 0; i <= 10; i++) tr.add(float(i), 0, 0);

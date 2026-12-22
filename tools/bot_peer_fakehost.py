@@ -3,7 +3,7 @@
 `bot host 127.0.0.1:<port>` and `bot join`, and run this with the same port. It answers the way the
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
-HUNT=1 (contract: bot -> host), NOKILL=1."""
+HUNT=1 (contract: bot -> host), NOKILL=1, STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -60,19 +60,20 @@ def ds1_pos(x,y,t,z=0.0):
     for b in struct.pack("<f",t): bits+=f"{b:08b}"
     bits+="00"; bits+="0"*(-len(bits)%8)
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+signs=[]
 def read_pos(d):
     bits="".join(f"{b:08b}" for b in d)
     if bits[:2]!="11": return None
     by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
     x,y=struct.unpack("<hh",by(2,32)); z=struct.unpack("<H",by(34,16))[0]; t=struct.unpack("<f",by(50,32))[0]
-    return x/100,y/100,round(t,2),(z-1)/100
+    signs.append((time.time(),t<0)); return x/100,y/100,round(abs(t),2),(z-1)/100
 def contracts(pairs,players):
     d=bytes([len(pairs)])+b"".join(bytes([a,b,0]) for a,b in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<H",len(d))+d)+"0"; bits+="0"*(-len(bits)%8)
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
-host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
+stunned=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
 def handle(m):
     global t_join
     got.append(m)
@@ -106,6 +107,7 @@ def handle(m):
             print("TELL SPAWNED", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
         elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
+        elif meth in (21,71): print("RMC", meth, m[17:].hex(), "%.2f s after the stun"%(time.time()-stunned[0]) if stunned[0] else "")
         elif meth in (28,41): print("RMC", meth, m[17:].hex())
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
         p=read_pos(m[6:])
@@ -118,10 +120,13 @@ while time.time()<t_end:
         last_host[0]=time.time(); host_walk[0]+=0.2
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 else 0))
-        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],100+el,pos[2]))
+        rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
+    if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
+        stunned[0]=time.time(); print("STUN the bot")
+        rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
     if t_join and not os.environ.get("NOKILL") and not killed[0] and time.time()-t_join>9 and jsig is not None:
         killed[0]=True; print("KILL the bot")
         rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00e1ca804300000000000000000d0401"))
@@ -158,6 +163,8 @@ while time.time()<t_end:
             for m in unframe(data): handle(m)
         elif t==4 and f&4: send(pkt(4,9,SESS,jsig,p["seq"]))
         elif t==3: print("DISCONNECT"); send(pkt(3,9,SESS,jsig,p["seq"]))
+if stunned[0]:
+    neg=[a-stunned[0] for a,n in signs if n]; print("ACTING frames %d, from %.2f to %.2f s after the stun"%(len(neg), neg[0] if neg else 0, neg[-1] if neg else 0))
 types={}
 for m in got: types[m[0]]=types.get(m[0],0)+1
 if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))

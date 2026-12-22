@@ -24,13 +24,20 @@ struct BodyFrame {
   float speed = 0;            // 0 standing .. ~0.4 running (as the game sends it)
   uint8_t gait = 0x08;         // Ground flags: 08 standing / walking, 0c fast walk, 00 running
   bool ground = true;         // false = position only (what a not yet spawned player sends)
+  // In a kill / stun animation: the game sets the sign bit of NetPos' time (not Ground's).
+  bool acting = false;
+  // S2C_Transition repeated inside NetPos, as the game does in the frame after the message:
+  // the time of the hit it belongs to and the message's payload (empty = none).
+  float event_hit = 0;
+  std::vector<uint8_t> event;
 };
 
 std::vector<uint8_t> player_ds1(const BodyFrame& f);
 
 struct NetPosRead {
   bool has_pos = false;
-  float x = 0, y = 0, z = 0, t = 0;
+  float x = 0, y = 0, z = 0, t = 0;  // t without the sign bit
+  bool acting = false;               // the sign bit: in a kill / stun animation
 };
 // Reads NetPos from a ds 1 update, if it holds one.
 NetPosRead read_player_ds1(const std::vector<uint8_t>& d);

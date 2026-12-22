@@ -175,6 +175,10 @@ class Peer {
   bool stun_bits_sent_ = false, escape_sent_ = false;
   uint32_t stunner_ = 0;
   float hit_time_ = 0;
+  float event_hit_ = 0;
+  std::vector<uint8_t> event_;  // S2C_Transition to repeat in the next movement frame
+  float session_time(uint64_t now) const { return float(double(now) / 1000.0 + clock_off_); }
+  std::vector<uint8_t> transition(uint16_t len, uint16_t kind, float now_s, const std::vector<uint8_t>& tail);
   int stun_step_ = 0;
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;
