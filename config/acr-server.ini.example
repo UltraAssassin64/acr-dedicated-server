@@ -70,7 +70,7 @@ bots_fill_to = 0
 # bots_file = data/bots.txt
 # Bots kill their target and stun a pursuer they notice (server window: bot attack on|off).
 bot_attack = off
-# learned: bots repeat the climbs, roof jumps and drops they see players do in the same match.
+# learned: bots repeat the climbs, roof jumps and drops they see players do, and remember them per map.
 # on: also climb wherever else the map allows (no climbing animations there yet). off: on foot only.
 # Server window: bot climb learned|on|off
 bot_climb = learned

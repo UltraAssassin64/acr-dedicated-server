@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <random>
 #include "core/log.h"
 #include "bots/nav.h"
@@ -2306,26 +2310,43 @@ void Peer::nav_step(uint64_t now, float dt) {
 
 // ---- climbs learned from players ----
 
-// Shared by all bots, for one match: the ledge ids in them may not mean the same in the next.
-static std::vector<std::shared_ptr<const LearnedClimb>>& learned_climbs(uint32_t session) {
-  static std::vector<std::shared_ptr<const LearnedClimb>> climbs;
-  static std::string match;
-  std::string m = nav_map().path() + "#" + std::to_string(session);
-  if (match != m) match = m, climbs.clear();
-  return climbs;
+std::string Peer::climb_dir_;
+
+static std::string climb_file(const std::string& dir) {
+  return (std::filesystem::path(dir) / std::filesystem::path(nav_map().path()).filename()).string();
+}
+
+// Shared by all bots, one list per map. Kept in <data_dir>/climbs, in a file named like the map's navmesh dump.
+static std::vector<std::shared_ptr<const LearnedClimb>>& learned_climbs(const std::string& dir) {
+  static std::map<std::string, std::vector<std::shared_ptr<const LearnedClimb>>> maps;
+  auto [it, first] = maps.try_emplace(nav_map().path());
+  if (first && !dir.empty()) {
+    std::ifstream f(climb_file(dir), std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(f)), {});
+    for (auto& c : read_climbs(text)) it->second.push_back(std::make_shared<LearnedClimb>(c));
+    if (!it->second.empty()) LOGI("[bot] %zu climbs known on this map from before", it->second.size());
+  }
+  return it->second;
 }
 
 void Peer::watch_climb(uint32_t player, float x, float y, float z) {
   if (!learn_climbs_ || !on_nav_) return;
   LearnedClimb c;
   if (!watches_[player].on_position(now_, x, y, z, nav_map().on_main(x, y, z), &c)) return;
-  auto& known = learned_climbs(cfg_.session_id);
+  auto& known = learned_climbs(climb_dir_);
   for (auto& k : known)
     if (std::hypot(k->from[0] - c.from[0], k->from[1] - c.from[1]) < 1.5f &&
         std::hypot(k->to[0] - c.to[0], k->to[1] - c.to[1]) < 1.5f)
       return;
   if (known.size() >= 200) return;
   known.push_back(std::make_shared<LearnedClimb>(c));
+  if (!climb_dir_.empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(climb_dir_, ec);
+    std::ofstream f(climb_file(climb_dir_), std::ios::app | std::ios::binary);
+    f << climb_text(c);
+    if (!f) LOGW("[bot %s] could not save the climb in %s", cfg_.name.c_str(), climb_dir_.c_str());
+  }
   LOGI("[bot %s] learned a climb from %.1f, %.1f to %.1f, %.1f: %.0f m up, %.0f s (%zu known)", cfg_.name.c_str(),
        c.from[0], c.from[1], c.to[0], c.to[1], double(c.top - c.from[2]), c.ms() / 1000.0, known.size());
   if (!contract_target_ && !chaser_ && !climbing_ && !leaping_) route_.clear(), route_i_ = 0;  // try it next
@@ -2340,7 +2361,7 @@ bool Peer::go_climb(uint64_t now, const float* away_from) {
   bool any = (seed_ >> 16) % 4 == 0;
   std::shared_ptr<const LearnedClimb> best;
   float near_by = away_from ? 20.0f : 60.0f;
-  for (auto& c : learned_climbs(cfg_.session_id)) {
+  for (auto& c : learned_climbs(climb_dir_)) {
     if (!away_from && !any && tried_.count(c.get())) continue;
     float d = std::hypot(c->from[0] - body_.x, c->from[1] - body_.y);
     if (d > near_by) continue;

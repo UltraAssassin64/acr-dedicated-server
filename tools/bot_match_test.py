@@ -28,6 +28,7 @@ RUNS = {
     "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "repeats a climb saved in an earlier match": ({"BREAKERS": "none", "SAVED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -64,6 +65,19 @@ def attacks(log):
     return out
 
 
+# Up a wall and down again, as the server writes it after learning.
+SAVED_CLIMB = """climb 5.00 5.00 0.00 9.00 5.00 0.00 3.00
+say 0 41 010001
+at 100 0 5.00 5.00 1.00
+say 200 22 %s
+at 1000 0 6.00 5.00 3.00
+at 2000 1 8.00 5.00 3.00
+at 2500 0 9.00 5.00 0.00
+say 2500 41 010081
+end
+""" % ("00" * 13 + "14ec71500000007d00000000000000803f00ffffffff000000000d")
+
+
 def run(server, tmp, n, env, out):
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
@@ -76,6 +90,10 @@ def run(server, tmp, n, env, out):
             flat_map(os.path.join(folder, "flat.txt"))
         if "CLIMB" in env:
             f.write("bot_climb = on\n")
+    if "SAVED" in env:
+        os.makedirs(os.path.join(folder, "data", "climbs"))
+        with open(os.path.join(folder, "data", "climbs", "flat.txt"), "w") as f:
+            f.write(SAVED_CLIMB)
     dump = os.path.join(folder, "dump.txt")
     with open(os.path.join(folder, "host.txt"), "w") as host_out, open(os.path.join(folder, "server.txt"), "w") as srv_out:
         host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), "42"],
@@ -163,6 +181,10 @@ def main():
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
             if others != 1:
                 problems["said %d times that it heard of a handover between two others, should be once" % others] = 1
+            if "SAVED" in env and not any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 22 for _, who, m in log):
+                problems["never used the saved climb"] = 1
+            if "CLIMBER" in env and not os.path.exists(os.path.join(tmp, str(n), "data", "climbs", "flat.txt")):
+                problems["didn't save the climb"] = 1
             if "CLIMBER" in env:
                 problems.update(check_climb(log))
             if "CROWD" in env:

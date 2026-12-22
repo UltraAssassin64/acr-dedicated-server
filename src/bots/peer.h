@@ -110,6 +110,7 @@ class Peer {
   // Bots repeat the climbs they saw players do (learned), or also take the map's freerun links without the
   // right animations (on), or stay where they can walk (off).
   static void set_climb(const std::string& mode) { climb_ = mode == "on", learn_climbs_ = mode != "off"; }
+  static void set_climb_dir(const std::string& dir) { climb_dir_ = dir; }  // where learned climbs are kept
   static const char* climb() { return climb_ ? "on" : learn_climbs_ ? "learned" : "off"; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
@@ -286,6 +287,7 @@ class Peer {
   bool in_view(const float* p) const;
   // climbing and freerunning
   static bool climb_, learn_climbs_;
+  static std::string climb_dir_;
   std::map<uint32_t, ClimbWatch> watches_;            // by player handle
   std::set<const LearnedClimb*> tried_;
   std::shared_ptr<const LearnedClimb> climb_next_;    // on the way to its start

@@ -1,10 +1,13 @@
 #pragma once
 // Climbs, roof jumps and drops, learned from players. A climb is a run of S2C_TransitionToLedgeClimb messages
 // (RMC 22: {u64 session ms, f32 time of the last hit, u8 number, climb data}) between S2C_Transition ones, with
-// NetPos all along. The climb data names the ledges by the game's own ids, so bots can't make one up: they repeat
-// what a player did, from the moment it left the ground until it is back, with their own times and numbers.
+// NetPos all along. The climb data starts with a u32 that names the move (the same one on three buildings of a
+// recording), then the point the hands go to and the ledge's outline in world coordinates: nothing in it belongs
+// to one match. Bots repeat what a player did, from the moment it left the ground until it is back, with their
+// own times and numbers.
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace acr::bots {
@@ -41,5 +44,9 @@ class ClimbWatch {
 };
 
 constexpr uint32_t kMaxClimbMs = 150000;
+
+// A climb as text, one line per step, and back. read_climbs skips climbs that don't make sense.
+std::string climb_text(const LearnedClimb& c);
+std::vector<LearnedClimb> read_climbs(const std::string& text);
 
 }  // namespace acr::bots

@@ -139,6 +139,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   {
     bots::Peer::set_attack(c.bot_attack == "on");
     bots::Peer::set_climb(c.bot_climb);
+    bots::Peer::set_climb_dir((std::filesystem::path(c.data_dir) / "climbs").string());
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
     std::error_code ec;
     std::string nav = c.bot_navmesh.empty() ? (std::filesystem::path(c.data_dir) / "nav").string() : c.bot_navmesh;
@@ -565,7 +566,7 @@ void App::Impl::run_command(const std::string& line) {
     }
     if (!args.empty()) bots::Peer::set_climb(args[0]);
     std::string mode = bots::Peer::climb();
-    LOGI("[bot] climbing %s", mode == "learned" ? "learned: bots repeat the climbs they see players do in this match"
+    LOGI("[bot] climbing %s", mode == "learned" ? "learned: bots repeat the climbs they saw players do on this map"
                               : mode == "on"    ? "on: learned climbs, and wherever else the map allows (no animations there yet)"
                                                 : "off: bots stay on foot");
   } else if (sub == "attack") {

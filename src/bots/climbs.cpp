@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <sstream>
 
 namespace acr::bots {
 
@@ -77,6 +79,69 @@ bool ClimbWatch::on_position(uint64_t now, float x, float y, float z, bool stree
   street_ = street;
   last_at_ = now;
   return done;
+}
+
+std::string climb_text(const LearnedClimb& c) {
+  char b[160];
+  std::snprintf(b, sizeof b, "climb %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n", c.from[0], c.from[1], c.from[2], c.to[0],
+                c.to[1], c.to[2], c.top);
+  std::string out = b;
+  for (auto& s : c.steps) {
+    if (!s.method) {
+      std::snprintf(b, sizeof b, "at %u %d %.2f %.2f %.2f\n", s.ms, s.ground ? 1 : 0, s.x, s.y, s.z);
+      out += b;
+      continue;
+    }
+    out += "say " + std::to_string(s.ms) + " " + std::to_string(s.method) + " ";
+    for (uint8_t v : s.args) std::snprintf(b, sizeof b, "%02x", v), out += b;
+    out += "\n";
+  }
+  return out + "end\n";
+}
+
+static bool from_hex(const std::string& h, std::vector<uint8_t>* out) {
+  if (h.size() % 2 || h.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+  for (size_t i = 0; i < h.size(); i += 2) out->push_back(uint8_t(std::stoul(h.substr(i, 2), nullptr, 16)));
+  return true;
+}
+
+std::vector<LearnedClimb> read_climbs(const std::string& text) {
+  std::vector<LearnedClimb> out;
+  LearnedClimb c;
+  bool good = false;
+  std::istringstream in(text);
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream l(line);
+    std::string what;
+    l >> what;
+    ClimbStep s;
+    if (what == "climb") {
+      c = {};
+      good = bool(l >> c.from[0] >> c.from[1] >> c.from[2] >> c.to[0] >> c.to[1] >> c.to[2] >> c.top);
+      continue;
+    }
+    if (what == "end") {
+      if (good && !c.steps.empty()) out.push_back(c);
+      good = false;
+      continue;
+    }
+    if (what == "at") {
+      int ground = 0;
+      good = good && l >> s.ms >> ground >> s.x >> s.y >> s.z;
+      s.ground = ground != 0;
+    } else if (what == "say") {
+      std::string hex;
+      good = good && l >> s.ms >> s.method >> hex && from_hex(hex, &s.args) &&
+             ((s.method == 41 && s.args.size() == 3) || (s.method == 21 && s.args.size() > kState) ||
+              (s.method == 22 && s.args.size() > 13)) &&
+             s.args.size() < 1000;
+    } else {
+      continue;
+    }
+    if (s.ms > kMaxClimbMs || s.ms < c.ms()) good = false;
+    if (good) c.steps.push_back(s);
+  }
+  return out;
 }
 
 }  // namespace acr::bots

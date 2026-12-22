@@ -13,7 +13,7 @@ constexpr uint32_t kClsBreaker = 39;
 constexpr uint16_t kOnTrigger = 148;
 
 struct Breaker {
-  uint32_t id = 0, world = 0;  // both change with every match
+  uint32_t id = 0, world = 0;  // both from the map file, the same in every match
   float x = 0, y = 0, z = 0;
   uint64_t closed_at = 0;      // when somebody closed it last
   uint32_t closed_by = 0;      // player handle

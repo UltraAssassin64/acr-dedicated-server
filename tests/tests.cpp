@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "bots/climbs.h"
 #include "bots/move.h"
 #include "bots/peer.h"
 #include "core/log.h"
@@ -558,7 +559,26 @@ static void test_bot_peer() {
   CHECK(pk.size() == 2 && ok && pk[0].seq == 4 && pk[1].seq == 5 && pk[0].type == acr::prudp::DATA);
 }
 
+static void test_climbs() {
+  using namespace acr::bots;
+  LearnedClimb c;
+  c.from[0] = -4.88f, c.to[1] = 138.25f, c.top = 15.5f;
+  ClimbStep a, b;
+  a.method = 41, a.args = {1, 0, 1};
+  b.ms = 300, b.ground = true, b.x = -5.25f, b.z = 4.2f;
+  c.steps = {a, b};
+  std::string text = climb_text(c);
+  auto r = read_climbs(text + text);
+  CHECK(r.size() == 2 && climb_text(r[1]) == text);
+  CHECK(r.size() == 2 && r[0].steps[0].args == a.args && r[0].steps[1].ground && r[0].steps[1].x == -5.25f);
+  // Cut off, not hex, or a message too short to send again: left out.
+  CHECK(read_climbs(text.substr(0, text.size() - 4)).empty());
+  CHECK(read_climbs("climb 0 0 0 0 0 0 0\nsay 0 41 01zz01\nend\n" + text).size() == 1);
+  CHECK(read_climbs("climb 0 0 0 0 0 0 0\nsay 0 22 0102\nend\n").empty());
+}
+
 int main() {
+  test_climbs();
   test_friend_requests();
   test_internet_addresses();
   test_sha256();
