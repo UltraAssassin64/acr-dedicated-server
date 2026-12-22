@@ -203,14 +203,14 @@ uint32_t character_weapon(uint8_t skin) {
     case 0x3a: return 0x0f1c5d;  // Corsair
     case 0x3b: return 0x0f1b95;  // Thespian
     case 0x3c: return 0x0f1d25;  // Deacon
-    case 0x3e: return 0x0f1d89;  // Courtesan
+    case 0x3e: return 0x0f1d89;  // Bombardier
     case 0x3f: return 0x0f1d89;  // Count
     case 0x40: return 0x0f1d25;  // Privateer
     case 0x41: return 0x0f1d25;  // Gladiator
     case 0x42: return 0x0f1ded;  // Renegade
     case 0x46: return 0x0aaec5;  // Ottoman Jester
     case 0x47: return 0x0ad5d5;  // Ottoman Doctor
-    case 0x48: return 0x0afce5;  // Bombardier
+    case 0x48: return 0x0afce5;  // Courtesan
     case 0x49: return 0x0b2585;  // Knight
   }
   return 0;
@@ -239,7 +239,7 @@ const char* character_name(uint8_t skin) {
     case 0x3b: return "Thespian";
     case 0x3c: return "Deacon";
     case 0x3d: return "Brigand";
-    case 0x3e: return "Courtesan";
+    case 0x3e: return "Bombardier";
     case 0x3f: return "Count";
     case 0x40: return "Privateer";
     case 0x41: return "Gladiator";
@@ -247,7 +247,7 @@ const char* character_name(uint8_t skin) {
     case 0x43: return "Crusader";
     case 0x46: return "Ottoman Jester";
     case 0x47: return "Ottoman Doctor";
-    case 0x48: return "Bombardier";
+    case 0x48: return "Courtesan";
     case 0x49: return "Knight";
   }
   return "?";
