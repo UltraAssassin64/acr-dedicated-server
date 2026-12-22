@@ -374,6 +374,28 @@ static void test_bot_move() {
     cl = read_contracts(acr::bots::unhex("c5000080004000804000c0403001404070014040f00140"));
     CHECK(cl.ok && !cl.guessed && cl.list.size() == 2 && cl.list[1].first == 0x05c00301 &&
           cl.list[1].second == 0x05c00101);
+    // Characters in use: made-up lists in the recorded layout, byte aligned (update) and 3 bits off (create).
+    {
+      std::vector<uint8_t> list{0x89, 0x00, 2};
+      for (uint32_t i = 0; i < 2; i++) {
+        list.push_back(i ? 0x48 : 0x42);
+        list.push_back(0x0f);
+        list.insert(list.end(), 60, 0);
+        for (int b : {1, 0x01, i ? 0x00 : 0x01, 0xc0, 0x05, i ? 1 : 0}) list.push_back(uint8_t(b));
+      }
+      std::vector<uint8_t> shifted(list.size() + 5);
+      for (size_t b = 0; b < list.size() * 8; b++)
+        if (list[b / 8] >> (7 - b % 8) & 1) shifted[(b + 27) / 8] |= uint8_t(0x80 >> ((b + 27) % 8));
+      for (auto& blob : {list, shifted}) {
+        std::vector<SkinUse> u;
+        CHECK(read_skins_used(blob, u) && u.size() == 2 && u[0].skin == 0x42 && u[1].skin == 0x48 &&
+              u[0].players == std::vector<uint32_t>{0x05c00101} && u[1].players == std::vector<uint32_t>{0x05c00001} &&
+              u[0].left == 0 && u[1].left == 1);
+      }
+      std::vector<SkinUse> u;
+      list[0]++;
+      CHECK(!read_skins_used(list, u) && !read_skins_used({}, u));
+    }
     // PostRespawn as the Deck sent it (at -4.00 37.00, facing -0.62 -0.78, 266.845 s).
     CHECK(post_respawn_args(-4.0f, 37.0f, 0.0f, -0.62f, -0.78f, 266845) ==
           acr::bots::unhex("70fe740e0100c2ffb2ff01005d1204000000000000"));

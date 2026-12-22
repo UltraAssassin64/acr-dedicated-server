@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -37,6 +38,14 @@ std::vector<uint8_t> gamer_card(uint8_t skin);
 const char* character_name(uint8_t skin);
 std::vector<uint8_t> skin_pick_args(uint32_t player, uint8_t skin);
 std::vector<uint8_t> unhex(const char* h);
+// One character in use, from NetGameInfo's m_SkinUsed (dataset 2, member 2).
+struct SkinUse {
+  uint8_t skin = 0;
+  std::vector<uint32_t> players;  // player handles
+  uint8_t left = 0;               // how many more players may take it (0 = locked)
+};
+// Finds that list in an update or a create of NetGameInfo, at any bit offset. False = no list there.
+bool read_skins_used(const std::vector<uint8_t>& blob, std::vector<SkinUse>& out);
 struct ContractList {
   bool ok = false;
   std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
@@ -62,6 +71,9 @@ struct PeerConfig {
   uint32_t game_version = 0x2FD3F198;  // session attribute 100
   uint32_t local_ip = 0;    // address the host can reach us on (our URLs)
   uint8_t skin = 0;         // character id for the skin pick (0 = no pick)
+  // Called right before the pick when others already hold cfg.skin: another free character for this
+  // bot, given the locked ones (0 = none left).
+  std::function<uint8_t(const std::vector<uint8_t>& locked)> other_skin;
   std::string log_path;     // peerlog-format traffic log (tools/peerlog_decode.py), empty = none
   // after spawning: 0 walk the host's trail, 20+ m away (default), 1 copy the host player's movement
   // (a body inside yours), 2 stand at the trail point farthest from the host, 3 old idle frame (no position)
@@ -159,6 +171,8 @@ class Peer {
   uint64_t last_clock_ = 0, last_ds1_ = 0;
   bool skin_sent_ = false;
   bool card_sent_ = false;
+  std::vector<SkinUse> skins_used_;  // characters in use, as the host last said
+  void on_skins_used(std::vector<std::vector<uint8_t>>& out);
   uint32_t frames_ = 0;
   uint32_t refused_code_ = 0;
   // spawn

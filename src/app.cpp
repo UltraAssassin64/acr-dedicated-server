@@ -62,6 +62,7 @@ struct App::Impl {
   void run_command(const std::string& line);
   void bot_join(std::vector<std::string> args);
   void give_back_skin(uint8_t skin);
+  uint8_t take_skin(const std::vector<uint8_t>& locked);
   bool find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session);
 
   void map_ports(bool log);
@@ -363,6 +364,23 @@ void App::Impl::give_back_skin(uint8_t skin) {
   if (f) f << next_skin << "\n";
 }
 
+// The next character in skin_order that no bot has and that isn't in `locked`; 0 = none left. The
+// place in the order is kept across bot leave/join and server restarts (to see every character).
+uint8_t App::Impl::take_skin(const std::vector<uint8_t>& locked) {
+  for (size_t k = 0; k < skin_order.size(); k++) {
+    uint8_t c = skin_order[(next_skin + k) % skin_order.size()];
+    bool used = std::find(locked.begin(), locked.end(), c) != locked.end();
+    for (auto& p : peers) used |= p->config().skin == c;
+    for (auto& r : retries) used |= r.cfg.skin == c;
+    if (used) continue;
+    next_skin = (next_skin + k + 1) % skin_order.size();
+    std::ofstream f((std::filesystem::path(ctx.cfg.data_dir) / "bot-next-skin.txt").string());
+    if (f) f << next_skin << "\n";
+    return c;
+  }
+  return 0;
+}
+
 void App::Impl::bot_join(std::vector<std::string> args) {
   net::Endpoint host;
   uint32_t host_pid = 0;
@@ -424,19 +442,11 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     }
     pc.local_ip = net::local_ip_towards(host.ip);
     if (!pc.local_ip || (host.ip >> 24) == 127) pc.local_ip = host.ip;
-    // A character no bot in the match has yet, in skin_order.
-    pc.skin = 0;
-    for (size_t k = 0; bot_skins && k < skin_order.size() && !pc.skin; k++) {
-      uint8_t c = skin_order[(next_skin + k) % skin_order.size()];
-      bool used = false;
-      for (auto& p : peers) used |= p->config().skin == c;
-      for (auto& r : retries) used |= r.cfg.skin == c;
-      if (!used) pc.skin = c, next_skin = (next_skin + k + 1) % skin_order.size();
-    }
-    // Keep going round the list across bot leave/join and server restarts (to see every character).
-    {
-      std::ofstream f((std::filesystem::path(ctx.cfg.data_dir) / "bot-next-skin.txt").string());
-      if (f) f << next_skin << "\n";
+    // A character no bot in the match has yet. The bot swaps it just before its pick if a real player
+    // has it: only then does it know which ones are locked.
+    if (bot_skins) {
+      pc.skin = take_skin({});
+      pc.other_skin = [this](const std::vector<uint8_t>& locked) { return take_skin(locked); };
     }
     if (pc.skin && !bots::character_weapon(pc.skin))
       LOGI("[bot] character %02x: weapon id not known yet, it will carry the Count's", pc.skin);

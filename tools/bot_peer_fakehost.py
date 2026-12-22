@@ -78,6 +78,12 @@ def contracts(pairs,players):
     d=bytes([len(pairs)])+b"".join(bytes([a,b,0]) for a,b in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<H",len(d))+d)+"0"; bits+="0"*(-len(bits)%8)
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
+def skins_used(*picks):  # NetGameInfo's list of characters in use: (character, player handle)
+    look=bytes.fromhex("0f"+"00"*28+"ed1d0f0065230f"+"00"*9+"aaf0a15f000000ff729371ca000000ff")
+    d=bytes([len(picks)])+b"".join(bytes([c])+look+b"\x01"+struct.pack("<I",p)+b"\0" for c,p in picks)
+    return b"\x02"+struct.pack("<I",0x06400001)+b"\x02\x88"+struct.pack("<H",len(d))+d+b"\0"
+TAKEN=int(os.environ.get("TAKEN","0"),16)  # the host's own character
+SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pick
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
@@ -106,7 +112,9 @@ def handle(m):
             cls=tgt&0x3fffff
             rsend(bundle([b"\x02"+struct.pack("<I",tgt)+b"\x01"+bytes.fromhex("01020000feff3f00"),
                           b"\x0b"+struct.pack("<H",call)+bytes.fromhex("01000600")+struct.pack("<II",0x101,0x201)]))
-        elif meth==102: print("SKIN PICK", m.hex())
+        elif meth==102:
+            print("SKIN PICK", m.hex())
+            if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
         elif meth==122:
             print("ASK SPAWN", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0100070800000100c000010080067c00")+bytes.fromhex("0ef49a0f8180000000")]))
@@ -177,6 +185,7 @@ while time.time()<t_end:
             rsend(bundle([bytes.fromhex("12")+struct.pack("<II",g,HOST)+b"\x02"+bytes.fromhex("0101000000feff3f00") for g in gens]
                          +[bytes.fromhex("12")+struct.pack("<II",0x04800003,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x06400001,HOST)+b"\x02\x01",
                            bytes.fromhex("12")+struct.pack("<II",0x06800001,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x05c00001,HOST)+b"\x02\x01"]))
+            if TAKEN: rsend(skins_used((TAKEN,0x05c00001)))
         elif t==1 and not f&1:
             jsig=p["csig"]; jsess=p["sess"]; print("CONNECT from bot sess %02x sig ok %s"%(p["sess"], p["sig"]==HOSTSIG))
             send(pkt(1,9,SESS,jsig,p["seq"],b"\0"))

@@ -21,7 +21,7 @@ RUNS = {
     "killed, by the host's verdict": ({"VERDICT": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "killed, then called off": ({"REFUSE": "1"}, {"join", "spawn", "killed", "refused", "leave"}),
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
-    "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1"}, {"join", "spawn", "leave"}),
+    "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
 }
 
 
@@ -81,12 +81,22 @@ def main():
             t.start()
         for t in threads:
             t.join()
-        for n, (name, (_, wanted)) in enumerate(RUNS.items()):
+        for n, (name, (env, wanted)) in enumerate(RUNS.items()):
             log = logs.get(n, [])
             problems, notes = mm.check(log, 2, profile)
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
+            if "TAKEN" in env:
+                # The host's player has the bot's first choice, and the host swaps the second: the bot
+                # has to pick another one, then show the one it was given.
+                picks = [m[21] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 102]
+                cards = [(m[7] & 0x3f) << 2 | m[8] >> 6 for _, who, m in log
+                         if who == "R" and m[0] == 2 and len(m) == 73 and m[5] == 2 and m[6] == 0x84]
+                if len(picks) != 1 or picks[0] == int(env["TAKEN"], 16):
+                    problems["picked a character the host's player has: %s" % picks] = 1
+                if not cards or cards[-1] != int(env["SWAP"], 16):
+                    problems["shows another character than the host gave it: %s" % cards] = 1
             print("%s: %d messages, %s" % (name, len(log), notes[0]))
             for p, count in problems.items():
                 print("  PROBLEM %s (x%d)" % (p, count))

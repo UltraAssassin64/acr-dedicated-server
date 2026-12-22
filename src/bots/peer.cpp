@@ -189,6 +189,38 @@ static void set_bits(std::vector<uint8_t>& b, size_t first_bit, int count, uint3
   }
 }
 
+// {u16 length, u8 count, count x {u8 character, 61 bytes of look (weapon...), u8 n, n x u32 player,
+// u8 left}}. The length, the characters and the handles all have to fit, so a wrong offset can't pass.
+bool read_skins_used(const std::vector<uint8_t>& blob, std::vector<SkinUse>& out) {
+  const size_t kLook = 61, bits = blob.size() * 8;
+  for (size_t at = 0; at + 24 <= bits; at++) {
+    auto byte = [&](size_t i) {
+      size_t bit = at + 8 * i, k = bit / 8, s = bit % 8;
+      return uint8_t(s ? blob[k] << s | blob[k + 1] >> (8 - s) : blob[k]);
+    };
+    size_t len = byte(0) | byte(1) << 8, n = byte(2), p = 3, end = 2 + len;
+    if (n < 1 || n > 8 || at + 8 * end > bits) continue;
+    std::vector<SkinUse> v;
+    for (; v.size() < n && p + kLook + 2 <= end; p++) {
+      SkinUse u;
+      u.skin = byte(p);
+      size_t players = byte(p + 1 + kLook);
+      p += 2 + kLook;
+      if (u.skin < 0x33 || u.skin > 0x49 || players > 8 || p + 4 * players + 1 > end) break;
+      for (size_t i = 0; i < players; i++, p += 4)
+        u.players.push_back(uint32_t(byte(p)) | uint32_t(byte(p + 1)) << 8 | uint32_t(byte(p + 2)) << 16 |
+                            uint32_t(byte(p + 3)) << 24);
+      if (std::any_of(u.players.begin(), u.players.end(), [](uint32_t h) { return h >> 22 != kClsPlayer; })) break;
+      u.left = byte(p);
+      v.push_back(u);
+    }
+    if (v.size() != n || p != end) continue;
+    out = v;
+    return true;
+  }
+  return false;
+}
+
 static std::string pid_hex(uint32_t pid) {
   char s[16];
   std::snprintf(s, sizeof s, "%X", pid);
@@ -749,6 +781,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         session_clock_ = obj;
       } else if (cls == kClsGameInfo) {
         game_info_ = obj;
+        // Joining a running match: the characters in use are part of the create.
+        if (read_skins_used({m.begin() + 5, m.end()}, skins_used_)) on_skins_used(out);
       } else if (cls == kClsSpawn) {
         spawn_mgr_ = obj;
       } else if (cls == kClsPlayer && rd32(m, 5) == host_station_ && !host_player_) {
@@ -834,6 +868,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() >= 11 && m[5] == 2 && m[6] == 0x8e) {
         host_target_ = rd32(m, 7);
         target_check_at_ = now_ + 1000;
+      }
+      // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
+      if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
+        if (read_skins_used({m.begin() + 6, m.end()}, skins_used_)) on_skins_used(out);
+        else LOGW("[bot %s] could not read the characters in use: %s", cfg_.name.c_str(), hex(m).c_str());
       }
       // NetGameInfo m_Contracts (ds2 member 0) changed: take our target from it a moment later.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && (m[6] & 0xc0) == 0xc0) {
@@ -1320,6 +1359,15 @@ void Peer::timers(uint64_t now) {
     if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
       skin_sent_ = true;
       spawn_at_ = now;
+      std::vector<uint8_t> locked;
+      for (auto& u : skins_used_)
+        if (!u.left) locked.push_back(u.skin);
+      if (cfg_.other_skin && std::find(locked.begin(), locked.end(), cfg_.skin) != locked.end()) {
+        uint8_t other = cfg_.other_skin(locked);
+        LOGI("[bot %s] character %02x %s is taken by another player, picking %02x %s", cfg_.name.c_str(), cfg_.skin,
+             character_name(cfg_.skin), other ? other : cfg_.skin, character_name(other ? other : cfg_.skin));
+        if (other) cfg_.skin = other;
+      }
       auto a = skin_pick_args(player_, cfg_.skin);
       send_msgs({rmc_call(0x587, game_info_, 102, a)});
       LOGI("[bot %s] picked character %02x", cfg_.name.c_str(), cfg_.skin);
@@ -1330,6 +1378,18 @@ void Peer::timers(uint64_t now) {
       send_msgs({update(player_, 2, gamer_card(cfg_.skin)), update(nsm_, 2, {0xa0, 0x00}),
                  update(player_, 2, unhex("940a"))});
     }
+  }
+}
+
+// The host's game decides who gets which character: if ours was locked meanwhile it gives us another.
+void Peer::on_skins_used(std::vector<std::vector<uint8_t>>& out) {
+  if (!skin_sent_) return;
+  for (auto& u : skins_used_) {
+    if (std::find(u.players.begin(), u.players.end(), player_) == u.players.end() || u.skin == cfg_.skin) continue;
+    LOGW("[bot %s] the host gave us character %02x %s instead of %02x %s", cfg_.name.c_str(), u.skin,
+         character_name(u.skin), cfg_.skin, character_name(cfg_.skin));
+    cfg_.skin = u.skin;
+    if (card_sent_) out.push_back(update(player_, 2, gamer_card(cfg_.skin)));
   }
 }
 
