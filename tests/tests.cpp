@@ -404,6 +404,21 @@ static void test_bot_move() {
       CHECK(a == want);
       CHECK(is_stun(hit_args(1, 1, {}, {1, 0, 0}, 1, 0, true)) && !is_stun(a));
       CHECK(hit_args(1, 1, {}, {1, 0, 0}, 1, 0, false)[20] == 0x05);  // from behind
+      // A recorded kill of a victim in a hiding spot (its facing aside, bytes 41 and 42).
+      a = hit_args(0x05c00001, f(0x4390cc29u), {22.38f, 23.10f, 0.05f}, {23.59f, 21.51f, 0.07f}, 0, -1, false, true);
+      CHECK(a[18] == 0x11 && a[19] == 0x40 && a[20] == 0x01 && a[21] == 0x04 && a[22] == 0x14 && a[23] == 0x90);
+      // Recorded hiding: in, inside, pushed out, out; a respawn's transition is none of them.
+      using acr::bots::HideMove;
+      using acr::bots::read_hide_move;
+      std::vector<uint8_t> jump;
+      CHECK(read_hide_move(acr::bots::unhex("e425634312000100f8936f4304610707000124009b1ef99a"), &jump) == HideMove::Enter);
+      CHECK(jump == acr::bots::unhex("04610707000124009b1ef99a"));
+      CHECK(read_hide_move(acr::bots::unhex("e425634308000001529870431804")) == HideMove::Inside);
+      CHECK(read_hide_move(acr::bots::unhex("e42563431d000102dd647e43180f0712000114000080bf010000b50000000000000000")) == HideMove::Leave);
+      CHECK(read_hide_move(acr::bots::unhex("e42563430800000338e97e431811")) == HideMove::Out);
+      CHECK(read_hide_move(acr::bots::unhex("156e764313000100e79b7f43060a0e08000000000000000000")) == HideMove::None);
+      CHECK(read_hide_move({}) == HideMove::None);
+      CHECK(acr::bots::hide_leave(-1, 0) == acr::bots::unhex("180f0712000114000080bf000000000000000000000000"));
       bool blended = false;
       CHECK(read_blend(acr::bots::unhex("923ec6a54e"), &blended) && blended);
       CHECK(read_blend(acr::bots::unhex("9000000000"), &blended) && !blended);

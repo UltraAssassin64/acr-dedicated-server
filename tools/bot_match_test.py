@@ -25,6 +25,8 @@ RUNS = {
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
@@ -130,6 +132,15 @@ def main():
                 answered = {mm.u16(m, 1) for _, who, m in log if who == "R" and m[0] == 8}
                 if not set(range(0x3f, 0x3f + int(env["CROWD"]))) <= answered:
                     problems["didn't answer for every character it was handed"] = 1
+            if "HIDE" in env:
+                # The kind of kill says where the victim was: 0x11 = in a hiding spot.
+                kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
+                moves = [(m[17 + 6], m[17 + 12:17 + 14].hex()) for _, who, m in log
+                         if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+                if env["HIDE"] == "saw" and (kinds[:1] != [0x11] or moves):
+                    problems["should have killed its target in the hiding spot: %s %s" % (kinds, moves)] = 1
+                if env["HIDE"] == "lost" and (kinds[:1] != [0] or moves[:4] != [(1, "0461"), (0, "1804"), (1, "180f"), (0, "1811")]):
+                    problems["should have pushed its target out, then killed it: %s %s" % (kinds, moves)] = 1
             if "TAKEN" in env:
                 # The host's player has the bot's first choice, and the host swaps the second: the bot
                 # has to pick another one, then show the one it was given.

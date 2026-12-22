@@ -94,6 +94,18 @@ def fight_step(dt):
         go=min((5.0 if FIGHT=="stun" else 1.7)*dt,max(0,d-1.5))
         if go>0: fight_pos[0]+=dx/d*go; fight_pos[1]+=dy/d*go
     return fight_pos[0],fight_pos[1],0.0
+# HIDE=saw: the target jumps into a hiding spot when the bot is 8 m away. HIDE=lost: before the bot has a body.
+HIDE=os.environ.get("HIDE"); hide_at=[0.0]; hide_step=[0]; tnum=[0]
+def host_transition(typ,state):
+    a=struct.pack("<fHBBf",0,6+len(state),typ,tnum[0],100+time.time()-t_join)+state; tnum[0]+=1
+    rsend(bytes.fromhex("0a7800070800000100c0000100c0051500")+a)
+def hide_tick():
+    if not hide_step[0]:
+        near=bot_pos and (bot_pos[-1][0]**2+bot_pos[-1][1]**2)**.5<8
+        if HIDE=="lost" or near:
+            hide_step[0]=1; hide_at[0]=time.time(); print("HOST HIDES")
+            host_transition(1,bytes.fromhex("04610707000124009b1ef99a"))
+    elif hide_step[0]==1 and time.time()-hide_at[0]>1: hide_step[0]=2; host_transition(0,b"\x18\x04")
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 def handle(m):
     global t_join
@@ -138,6 +150,9 @@ def handle(m):
         elif meth==21 and m[24]!=expect[0]:
             print("OUT OF SYNC: transition", m[24], "expected", expect[0]); resync()
         elif meth in (21,71):
+            if HIDE and meth==21 and m[23]==1 and m[29:31]==b"\x04\x61" and hide_step[0]==2:
+                print("PUSHED OUT by the bot"); hide_step[0]=3; fight_pos[0]-=2
+                host_transition(1,bytes.fromhex("180f0712000114000080bf010000b50000000000000000")); host_transition(0,b"\x18\x11")
             if meth==21: expect[0]=(expect[0]+1)&255
             print("RMC", meth, m[17:].hex(), "%.2f s after the stun"%(time.time()-stunned[0]) if stunned[0] else "")
         elif meth in (28,41): print("RMC", meth, m[17:].hex())
@@ -154,6 +169,7 @@ while time.time()<t_end:
         last_host[0]=time.time(); host_walk[0]+=0.2
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
+        if HIDE: hide_tick()
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 else 0))
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
         if FIGHT and el>5 and not hunted[0]:

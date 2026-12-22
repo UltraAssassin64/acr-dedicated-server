@@ -118,7 +118,7 @@ Give the bots a map with a navmesh dump of that level: in a match, type `nav dum
 
 A bot with a contract walks to its target (it runs while it is far away) and stops next to it. The others stay within 40 m of you: `bot near <metres>` changes that, `bot near off` gives them the whole map. `bot come [name]` calls one bot or all of them to you, `bot bring [name]` puts them 8 to 15 m from you at once.
 
-`bot attack on` (or `bot_attack = on` in the ini; off by default) lets bots fight: a bot kills its target once it is within 2 m, and stuns a pursuer it has noticed. How sure a bot is about a pursuer rises while that player runs, climbs, keeps turning about or follows it closely in view, faster in front of the bot than behind it, and falls while the player is blended, walks calmly or is out of sight. Hiding spots aren't recognised yet, and bots can only attack your player and each other, not other real players in the match.
+`bot attack on` (or `bot_attack = on` in the ini; off by default) lets bots fight: a bot kills its target once it is within 2 m, and stuns a pursuer it has noticed. How sure a bot is about a pursuer rises while that player runs, climbs, keeps turning about or follows it closely in view, faster in front of the bot than behind it, and falls while the player is blended, walks calmly or is out of sight. Bots learn a hiding spot when they see a player use it. One that sees its target jump in kills it there; one that loses its target close by looks around and sometimes jumps into a known spot, which pushes out whoever is inside. Bots can only attack your player and each other, not other real players in the match.
 
 ## Connecting the PC version
 

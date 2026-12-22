@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "bots/fight.h"
+#include "bots/hiding.h"
 #include "bots/move.h"
 #include "net/socket.h"
 #include "prudp/packet.h"
@@ -61,7 +62,7 @@ bool is_stun(const std::vector<uint8_t>& wants_kill_args);
 bool hit_counts(const std::vector<uint8_t>& verdict_args);
 std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
-std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0, float last_hit = -1);
+std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0, float last_transition = -1);
 std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim);
 
 struct PeerConfig {
@@ -217,6 +218,7 @@ class Peer {
   uint64_t ran_at_ = 0;
   void bit_field(uint64_t now);
   std::set<uint16_t> unhandled_;
+  std::set<std::string> strangers_;  // addresses other than the host's that sent us something
   uint32_t stunner_ = 0;
   float hit_time_ = 0;
   uint32_t killer_ = 0;
@@ -224,6 +226,7 @@ class Peer {
   std::vector<uint8_t> event_;  // S2C_Transition to repeat in the next movement frame
   float session_time(uint64_t now) const { return float(double(now) / 1000.0 + clock_off_); }
   std::vector<uint8_t> transition(uint8_t type, float now_s, const std::vector<uint8_t>& tail);
+  float transition_at_ = 0;    // session time of our last S2C_Transition
   uint8_t transitions_ = 0;    // number of the next S2C_Transition (restarts at 0 on a death)
   uint64_t resynced_at_ = 0;
   int stun_step_ = 0;
@@ -244,7 +247,28 @@ class Peer {
   // attacking
   static bool attack_;
   void fight(uint64_t now);
-  bool can_hit(uint32_t player, uint64_t now, float reach, float* at) const;
+  bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;
+  bool in_view(const float* p) const;
+  // hiding spots
+  struct Hidden {
+    bool saw = false;      // this bot saw it jump in
+    bool inside = false;
+    bool pursuer = false;  // it was hunting us, and we had noticed
+    bool considered = false;
+    std::vector<uint8_t> jump;
+  };
+  std::map<uint32_t, Hidden> hidden_;     // other players in a hiding spot
+  void on_hide_move(uint32_t player, const std::vector<uint8_t>& args);
+  void consider_spots(uint64_t now);
+  void jump_in(uint64_t now);
+  void hide_step(uint64_t now);
+  bool checking_ = false;                 // on the way to check_
+  HidingSpot check_;
+  uint64_t check_until_ = 0, considered_at_ = 0;
+  int looks_ = 0;                         // times it looked about for a hidden target without checking a spot
+  int hide_step_ = 0;                     // 1 getting in, 2 inside, 3 getting out
+  uint64_t hide_at_ = 0, hide_stay_ = 0;
+  float hide_from_[3] = {0, 0, 0};
   void hit(uint64_t now, uint32_t victim, const float* at, bool stun);
   bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < 2000; }
   uint64_t hit_at_ = 0;                   // our last own attack

@@ -12,7 +12,7 @@ struct Spot {
 // M2All_WantsKill (RMC 40) on the attacker's player: a kill, or a stun of a pursuer. `fx, fy` is the way
 // the victim faces; its game picks the animation from it and from the flags.
 std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
-                              float fy, bool stun);
+                              float fy, bool stun, bool in_spot = false);
 
 // m_BlendData alone in a NetPlayer ds2 update: 100100, then u32 (0 = not blended). False = another update.
 bool read_blend(const std::vector<uint8_t>& ds2, bool* blended);

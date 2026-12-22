@@ -11,7 +11,7 @@ static void put(std::vector<uint8_t>& b, uint32_t v, int bytes) {
 }
 
 std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
-                              float fy, bool stun) {
+                              float fy, bool stun, bool in_spot) {
   float len = std::hypot(fx, fy);
   if (len < 0.01f) fx = 1, fy = 0, len = 1;
   fx /= len, fy /= len;
@@ -19,6 +19,7 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   // one for a victim hit from behind.
   bool behind = fx * (victim_at.x - attacker.x) + fy * (victim_at.y - attacker.y) > 0;
   uint32_t flags = stun ? 0x98100008u : behind ? 0x90140105u : 0x90140507u;
+  if (in_spot) flags = 0x90140401u;  // the victim sits in a hiding spot, the attacker stands beside it
   std::vector<uint8_t> a;
   put(a, victim, 4);
   put(a, 43, 2);
@@ -27,8 +28,8 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   put(a, t, 4);
   put(a, 0, 4);
   put(a, 0, 4);
-  put(a, stun ? 1 : 0, 1);  // kind
-  put(a, 0, 1);
+  put(a, stun ? 1 : in_spot ? 0x11 : 0, 1);  // kind
+  put(a, in_spot ? 0x40 : 0, 1);
   put(a, flags, 4);
   put(a, 0, 4);
   for (const Spot* s : {&attacker, &victim_at})
