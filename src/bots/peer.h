@@ -10,6 +10,7 @@
 #include "bots/breakers.h"
 #include "bots/fight.h"
 #include "bots/hiding.h"
+#include "bots/link.h"
 #include "bots/move.h"
 #include "net/socket.h"
 #include "prudp/packet.h"
@@ -131,7 +132,7 @@ class Peer {
   void on_packet(const prudp::Packet& p);
   void on_reliable_payload(const std::vector<uint8_t>& payload, uint8_t frag);
   void ack(const prudp::Packet& p, const std::vector<uint8_t>& payload = {});
-  void log_line(char dir, const uint8_t* d, size_t n);
+  void log_line(char dir, const uint8_t* d, size_t n, const net::Endpoint* who = nullptr);  // null = the host
   void keep_log();
 
   // Net-Z
@@ -231,7 +232,23 @@ class Peer {
   uint64_t ran_at_ = 0;
   void bit_field(uint64_t now);
   std::set<uint16_t> unhandled_;
-  std::set<std::string> strangers_;  // addresses other than the host's that sent us something
+  // the other real players: their games talk to ours directly
+  struct Other {
+    NetPosRead pos;
+    uint64_t at = 0;
+    float fx = 1, fy = 0;
+    bool blended = false;
+    uint8_t bits = 0;
+  };
+  std::map<uint32_t, Other> others_;                          // by player handle
+  std::map<std::string, std::unique_ptr<PlayerLink>> links_;  // by address
+  std::vector<std::vector<uint8_t>> announced_;
+  std::set<uint8_t> other_kinds_;
+  void remember(const std::vector<uint8_t>& m);
+  void on_player_datagram(const net::Endpoint& from, const uint8_t* d, size_t n);
+  void on_player_data(PlayerLink& link, const std::vector<uint8_t>& data);
+  void on_player_update(uint32_t player, uint8_t ds, const std::vector<uint8_t>& d);
+  void link_timers(uint64_t now);
   uint32_t stunner_ = 0;
   float hit_time_ = 0;
   uint32_t killer_ = 0;

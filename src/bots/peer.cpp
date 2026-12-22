@@ -315,7 +315,7 @@ std::vector<uint8_t> join_request(uint32_t pid, uint32_t session_id, uint32_t ve
   return m;
 }
 
-static bool inflate_payload(const std::vector<uint8_t>& p, std::vector<uint8_t>& out) {
+bool inflate_payload(const std::vector<uint8_t>& p, std::vector<uint8_t>& out) {
   out.clear();
   if (p.empty()) return true;
   if (p[0] == 0) {
@@ -342,7 +342,7 @@ static bool inflate_payload(const std::vector<uint8_t>& p, std::vector<uint8_t>&
   return true;
 }
 
-static std::vector<uint8_t> raw_payload(const std::vector<uint8_t>& data) {
+std::vector<uint8_t> raw_payload(const std::vector<uint8_t>& data) {
   std::vector<uint8_t> p{0};
   p.insert(p.end(), data.begin(), data.end());
   return p;
@@ -392,9 +392,9 @@ bool Peer::start() {
   return true;
 }
 
-void Peer::log_line(char dir, const uint8_t* d, size_t n) {
+void Peer::log_line(char dir, const uint8_t* d, size_t n, const net::Endpoint* who) {
   if (!log_) return;
-  std::fprintf(log_, "%llu 0 %c %s len %lu %s\n", (unsigned long long)now_, dir, cfg_.host.str().c_str(), (unsigned long)n,
+  std::fprintf(log_, "%llu 0 %c %s len %lu %s\n", (unsigned long long)now_, dir, (who ? *who : cfg_.host).str().c_str(), (unsigned long)n,
                hex(d, n).c_str());
   std::fflush(log_);
 }
@@ -427,7 +427,7 @@ void Peer::send_packet(prudp::Packet& p) {
 void Peer::send_reliable_data(const std::vector<uint8_t>& data) {
   // The game silently ignores packets over about 1000 bytes (see prudp/server.cpp): never acknowledged,
   // and everything after them waits.
-  const size_t kChunk = 960;
+  const size_t kChunk = kMaxChunk;
   size_t n = (data.size() + kChunk - 1) / kChunk;
   if (n == 0) n = 1;
   for (size_t i = 0; i < n; i++) {
@@ -461,25 +461,127 @@ void Peer::send_msg(const std::vector<uint8_t>& msg, bool reliable) {
   reliable ? send_reliable_data(f) : send_unreliable_data(f);
 }
 
-static constexpr size_t kMaxBundle = 900;  // leaves room for the headers within one packet
+// Calls that go to one object's owner have one of these set; all others go to every game.
+static bool for_everyone(const std::vector<uint8_t>& m, uint32_t my_station) {
+  if (m.empty()) return false;
+  switch (m[0]) {
+    case kRmcCall: return (rd32(m, 3) & 7) == 7 && !(rd32(m, 3) & 0x180);
+    case kCreateDuplica: return rd32(m, 5) == my_station;
+    case kUpdate:
+    case kDelete: return true;  // we only send these about our own objects
+    default: return false;
+  }
+}
 
 void Peer::send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliable) {
-  // One packet per bundle: when a body appears in a crowd, the host hands over a dozen characters at once.
-  std::vector<std::vector<uint8_t>> part;
-  size_t size = 0;
-  auto flush = [&] {
-    if (part.empty()) return;
-    tx_msgs_ += part.size() - 1;
-    send_msg(do_bundle(part), reliable);
-    part.clear();
-    size = 0;
-  };
+  for (auto& b : pack_messages(msgs)) send_msg(b, reliable);
+  tx_msgs_ += msgs.size() > 1 ? msgs.size() - 1 : 0;
+  std::vector<std::vector<uint8_t>> all;
   for (auto& m : msgs) {
-    if (size + m.size() + 4 > kMaxBundle) flush();
-    part.push_back(m);
-    size += m.size() + 4;
+    if (!for_everyone(m, my_station_)) continue;
+    all.push_back(m);
+    remember(m);
   }
-  flush();
+  if (all.empty()) return;
+  for (auto& l : links_)
+    if (l.second->introduced) l.second->send(all, reliable);
+}
+
+// ---- the other players' games ----
+
+// What a game that connects later has to be told: our objects and the last value of each of their fields.
+void Peer::remember(const std::vector<uint8_t>& m) {
+  uint32_t obj = rd32(m, 1);
+  if (m[0] == kDelete) {
+    announced_.erase(std::remove_if(announced_.begin(), announced_.end(),
+                                    [&](const std::vector<uint8_t>& o) { return rd32(o, 1) == obj; }),
+                     announced_.end());
+    return;
+  }
+  if (m[0] == kRmcCall || (m[0] == kUpdate && (m.size() < 7 || (obj == player_ && m[5] == 1)))) return;  // movement
+  // A bit-packed update starts with the number of its first field: up to 3 more bits after 1 0.. 1.
+  auto field = [](const std::vector<uint8_t>& u) {
+    int b = u[6] & 0x7f, zeros = 0;
+    while (zeros < 6 && !(b & (0x40 >> zeros))) zeros++;
+    int bits = 7 - 2 * zeros - 1;  // what is left in this byte after the code
+    return zeros << 8 | (bits > 0 ? b >> bits : b);
+  };
+  for (auto& o : announced_) {
+    if (o[0] != m[0] || rd32(o, 1) != obj) continue;
+    if (m[0] == kUpdate && (o[5] != m[5] || (m[5] == 2 && field(o) != field(m)))) continue;
+    o = m;
+    return;
+  }
+  announced_.push_back(m);
+}
+
+void Peer::on_player_datagram(const net::Endpoint& from, const uint8_t* d, size_t n) {
+  log_line('R', d, n, &from);
+  auto packets = split_datagram(d, n);
+  auto it = links_.find(from.str());
+  if (it == links_.end()) {
+    // Only a game that starts the usual way, and no more than a match holds.
+    if (packets.empty() || links_.size() >= 7 || state_ >= State::Leaving || !my_station_) return;
+    bool probe = packets[0].type == prudp::USER && packets[0].src == kNatVport;
+    bool syn = packets[0].type == prudp::SYN && !(packets[0].flags & prudp::F_ACK) && packets[0].src == kVport;
+    if (!probe && !syn) return;
+    LOGI("[bot %s] another player's game (%s) connects to this bot", cfg_.name.c_str(), from.str().c_str());
+    auto send = [this, from](const std::vector<uint8_t>& wire) {
+      log_line('S', wire.data(), wire.size(), &from);
+      sock_.send(from, wire.data(), wire.size());
+    };
+    auto link = std::make_unique<PlayerLink>(PlayerLink::Self{cfg_.pid, my_station_, my_sig_, my_session_}, send, nullptr);
+    PlayerLink* l = link.get();
+    l->on_data([this, l](const std::vector<uint8_t>& data) { on_player_data(*l, data); });
+    it = links_.emplace(from.str(), std::move(link)).first;
+  }
+  it->second->receive(packets, now_);
+}
+
+void Peer::on_player_data(PlayerLink& link, const std::vector<uint8_t>& data) {
+  std::vector<std::vector<uint8_t>> out, all, back;
+  std::function<void(const std::vector<uint8_t>&)> take = [&](const std::vector<uint8_t>& m) {
+    if (m.empty()) return;
+    if (m[0] == kBundle) {
+      for (size_t o = 1; o + 4 <= m.size();) {
+        uint32_t n = rd32(m, o);
+        if (n == 0 || o + 4 + n > m.size()) break;
+        take({m.begin() + o + 4, m.begin() + o + 4 + n});
+        o += 4 + n;
+      }
+      return;
+    }
+    // Joining, the match's own objects and who owns what stay between us and the host.
+    if (m[0] == kUpdate || m[0] == kDelete || m[0] == kRmcCall || m[0] == kCreateDuplica) on_message(m, out);
+    else if (other_kinds_.insert(m[0]).second)
+      LOGI("[bot %s] message %u from another player, not used: %s", cfg_.name.c_str(), m[0], hex(m).substr(0, 160).c_str());
+  };
+  for (auto& m : do_unframe(data)) take(m);
+  for (auto& m : out) (for_everyone(m, my_station_) ? all : back).push_back(m);
+  if (!all.empty()) send_msgs(all);
+  if (!back.empty()) link.send(back);
+}
+
+void Peer::link_timers(uint64_t now) {
+  for (auto it = links_.begin(); it != links_.end();) {
+    PlayerLink& l = *it->second;
+    l.tick(now);
+    if (l.gone()) {
+      LOGI("[bot %s] the link to the player at %s ended", cfg_.name.c_str(), it->first.c_str());
+      it = links_.erase(it);
+      continue;
+    }
+    if (l.up() && !l.introduced && state_ == State::Live) {
+      l.introduced = true;
+      auto all = announced_;
+      if (placed_ && !dead_)
+        all.push_back(rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f)));
+      l.send(all);
+      LOGI("[bot %s] linked to the player at %s (pid %u, station %08x), %zu messages about this bot sent",
+           cfg_.name.c_str(), it->first.c_str(), l.pid(), l.station(), all.size());
+    }
+    ++it;
+  }
 }
 
 void Peer::ack(const prudp::Packet& in, const std::vector<uint8_t>& payload) {
@@ -507,13 +609,7 @@ void Peer::poll(uint64_t now) {
     if (n == 0) break;
     if (n < 0) continue;  // e.g. ICMP port unreachable on Windows
     if (!(from == cfg_.host)) {
-      // Another player's game: we only link to the host so far. Its attempts go to the peer log.
-      if (strangers_.insert(from.str()).second)
-        LOGI("[bot %s] another player's game (%s) tries to connect to this bot", cfg_.name.c_str(), from.str().c_str());
-      if (log_) {
-        std::fprintf(log_, "%llu 0 R %s len %d %s\n", (unsigned long long)now_, from.str().c_str(), n, hex(buf, (size_t)n).c_str());
-        std::fflush(log_);
-      }
+      on_player_datagram(from, buf, (size_t)n);
       continue;
     }
     last_rx_ = now;
@@ -896,6 +992,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           out.push_back(rmc_call(0x807, player_, 24, {}));
           out.push_back(rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f)));
         }
+      } else if (method == 18 && target == player_ && player_ && rd32(m, 7) != host_station_) {
+        // The same from another player.
+        std::vector<uint8_t> state{1};
+        put32(state, my_station_ & 0x3fffff);
+        out.push_back(rmc_call(0x587, kClsPlayer << 22 | ((rd32(m, 7) & 0xffff) - 1) << 8 | 1, 18, state));
       } else if (method == 18 && target == player_ && player_ && host_player_) {
         // C2S_SetSpawnState {u8 1, u32 sender's station index} from the host: answer with ours.
         std::vector<uint8_t> state{1};
@@ -924,6 +1025,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         read_blend(d, &host_blended_);
         read_bit_field(d, &host_bits_);
       }
+      if (rd32(m, 1) >> 22 == kClsPlayer && rd32(m, 1) != host_player_ && rd32(m, 1) != player_ && m.size() > 6)
+        on_player_update(rd32(m, 1), m[5], {m.begin() + 6, m.end()});
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
         if (read_skins_used({m.begin() + 6, m.end()}, skins_used_)) on_skins_used(out);
@@ -979,6 +1082,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
     case kDelete: {
       if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1));
       uint32_t obj = rd32(m, 1);
+      others_.erase(obj);
       if (obj && obj == my_station_) {
         LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
         state_ = State::Gone;
@@ -1240,6 +1344,7 @@ void Peer::give_back(uint64_t now) {
 void Peer::timers(uint64_t now) {
   if (state_ == State::Gone) return;
   give_back(now);
+  link_timers(now);
   if (now - t0_ < cfg_.delay_ms) {
     last_rx_ = now;
     return;
@@ -1500,6 +1605,7 @@ void Peer::leave() {
     out.push_back(d);
   }
   send_msgs(out);
+  for (auto& l : links_) l.second->close();
   prudp::Packet p;
   p.type = prudp::DISCONNECT;
   p.flags = prudp::F_RELIABLE | prudp::F_NEED_ACK | prudp::F_HAS_SIZE;
@@ -1823,6 +1929,23 @@ bool Peer::attack_ = false;
 bool Peer::climb_ = false;
 
 // Where a player is, by handle: the host's, or another bot of this server.
+void Peer::on_player_update(uint32_t player, uint8_t ds, const std::vector<uint8_t>& d) {
+  for (const Peer* o : all_peers())
+    if (o->player_ == player) return;  // another bot: known better from here
+  Other& o = others_[player];
+  if (ds == 2) {
+    read_blend(d, &o.blended);
+    read_bit_field(d, &o.bits);
+  }
+  auto p = ds == 1 ? read_player_ds1(d) : NetPosRead{};
+  if (!p.has_pos || (p.x == 0 && p.y == 0 && p.t == 0)) return;
+  float dx = p.x - o.pos.x, dy = p.y - o.pos.y, l = std::hypot(dx, dy);
+  if (!o.pos.has_pos) LOGI("[bot %s] sees player %08x at %.1f, %.1f", cfg_.name.c_str(), player, p.x, p.y);
+  if (l > 0.05f && l < 3) o.fx = dx / l, o.fy = dy / l;
+  o.pos = p;
+  o.at = now_;
+}
+
 bool Peer::player_pos(uint32_t player, float* p) const {
   if (!player || player == player_) return false;
   if (player == host_player_) {
@@ -1833,6 +1956,11 @@ bool Peer::player_pos(uint32_t player, float* p) const {
   for (const Peer* o : all_peers()) {
     if (o == this || o->player_ != player || !o->placed_ || o->dead_) continue;
     p[0] = o->body_.x, p[1] = o->body_.y, p[2] = o->body_.z;
+    return true;
+  }
+  auto it = others_.find(player);
+  if (it != others_.end() && it->second.pos.has_pos && now_ - it->second.at < 5000) {
+    p[0] = it->second.pos.x, p[1] = it->second.pos.y, p[2] = it->second.pos.z;
     return true;
   }
   return false;
@@ -2163,7 +2291,7 @@ void Peer::on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>&
 void Peer::send_trigger(uint32_t obj, uint32_t step) {
   Breaker* b = find_breaker(breakers_[obj]);
   if (!b) return;
-  send_msg(rmc_call(0x3007, obj, kOnTrigger, trigger_args({my_station_ & 0x3fffff, step, b->world, b->id, player_})));
+  send_msgs({rmc_call(0x3007, obj, kOnTrigger, trigger_args({my_station_ & 0x3fffff, step, b->world, b->id, player_}))});
   if (step != 3) return;
   b->closed_at = now_;
   b->closed_by = player_;
@@ -2413,6 +2541,8 @@ bool Peer::can_hit(uint32_t player, uint64_t now, float reach, float* at, bool s
   if (it != down_until_.end() && now < it->second) return false;
   if (!player_pos(player, at)) return false;
   if (player == host_player_ && (host_pos_.acting || now - host_pos_at_ > 1000)) return false;
+  auto other = others_.find(player);
+  if (other != others_.end() && (other->second.pos.acting || now - other->second.at > 1000)) return false;
   for (const Peer* o : all_peers())
     if (o->player_ == player && (o->stun_step_ || o->hide_step_ || !o->spawned_)) return false;
   return std::hypot(at[0] - body_.x, at[1] - body_.y) <= reach && std::fabs(at[2] - body_.z) < 1;
@@ -2422,6 +2552,7 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun) {
   float fx = host_fx_, fy = host_fy_;
   for (const Peer* o : all_peers())
     if (o->player_ == victim) fx = o->body_.fx, fy = o->body_.fy;
+  if (others_.count(victim)) fx = others_[victim].fx, fy = others_[victim].fy;
   float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
   if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   hit_at_ = now;
@@ -2473,6 +2604,11 @@ void Peer::fight(uint64_t now) {
     if (c.first == host_player_) {
       s.running = (host_bits_ & 0x04) != 0;
       s.blended = host_blended_;
+      s.off_ground = on_nav_ && !nav_map().height(at[0], at[1], at[2], 1.2f, &h);
+    } else if (others_.count(c.first)) {
+      const Other& o = others_[c.first];
+      s.running = (o.bits & 0x04) != 0;
+      s.blended = o.blended;
       s.off_ground = on_nav_ && !nav_map().height(at[0], at[1], at[2], 1.2f, &h);
     } else {
       for (const Peer* o : all_peers())

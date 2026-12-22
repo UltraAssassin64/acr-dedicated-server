@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -193,7 +193,64 @@ def handle(m):
                 if h[3]==2: returned.add(obj); print("NPC back", hex(obj), len(returned), "of", len(handed))
         else: print("MIGRATION", m.hex())
     elif t==0x0d: print("FETCH", m.hex())
+# SECOND=1: another player's game. It has its own socket and talks to the bot only.
+class Second:
+    ME=0x00c00003; PLAYER=0x05c00201; SIG=0x11aa0152; SESSION=0x77
+    def __init__(self):
+        self.s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); self.s.bind(("127.0.0.1",0)); self.s.setblocking(False)
+        self.sig=None; self.up=False; self.asked=self.moved=0.0; self.out=1; self.loose=0; self.heard=set(); self.pos=[]; self.seen={}
+    def send(self,b): self.s.sendto(b,peer)
+    def data(self,m,reliable=True):
+        if reliable: self.send(pkt(2,14,self.SESSION,self.sig,self.out,b"\0"+frame(m))); self.out+=1
+        else: self.send(pkt(2,8,self.SESSION,self.sig,self.loose,b"\0"+frame(m))); self.loose+=1
+    def message(self,m):
+        if m[0]==0x0f:
+            o=1
+            while o+4<=len(m):
+                n=u32(m,o)
+                if n==0: break
+                self.message(m[o+4:o+4+n]); o+=4+n
+            return
+        if m[0]==2 and u32(m,1)==0x05c00101 and m[5]==1:
+            p=read_pos(m[6:]); self.pos+=[p] if p else []; return
+        kind={4:"delete",18:"create"}.get(m[0],"message %d"%m[0])
+        if m[0]==2: kind="update %d"%m[5]
+        if m[0]==10: kind="call %d"%struct.unpack_from("<H",m,15)[0]
+        what="%s %08x"%(kind,u32(m,11) if m[0]==10 else u32(m,1))
+        self.seen[what]=self.seen.get(what,0)+1
+        if m[0]==10 and struct.unpack_from("<H",m,15)[0]==40: print("SECOND PLAYER sees a hit on", hex(u32(m,17)))
+    def tick(self,el):
+        t=time.time()
+        if not self.sig and t-self.asked>0.5:
+            self.asked=t
+            self.send(pkt(5,0,0,0,0,b"\0"+struct.pack("<II",9507,0x31)+b"\0"*4,vp=0x51))
+        if self.up and t-self.moved>0.1:
+            self.moved=t; self.data(b"\x02"+struct.pack("<I",self.PLAYER)+b"\x01"+ds1_pos(15,15,100+el),False)
+        while True:
+            try: d,_=self.s.recvfrom(4096)
+            except OSError: return
+            for p in parse(d):
+                t_,f=p["t"],p["f"]
+                if p["vp"]==0x51:
+                    if p["pl"][0]==1: self.send(pkt(0,12,0,0,0))
+                elif t_==0 and f&1:
+                    self.sig=p["csig"]; self.send(pkt(1,14,self.SESSION,self.sig,self.out,b"\0"+struct.pack("<III",8,self.ME,0),csig=self.SIG)); self.out+=1
+                elif t_==0: self.send(pkt(0,9,0,0,0,csig=self.SIG))
+                elif t_==1 and f&1: self.up=True
+                elif t_==1: print("SECOND PLAYER linked", p["pl"].hex()); self.send(pkt(1,9,self.SESSION,self.sig,p["seq"],b"\0"))
+                elif t_==2 and f&1: pass
+                elif t_==2:
+                    if f&2:
+                        self.send(pkt(2,9,self.SESSION,self.sig,p["seq"],frag=p["frag"]))
+                        if p["seq"] in self.heard: continue
+                        self.heard.add(p["seq"])
+                    for m in unframe(p["pl"][1:]): self.message(m)
+                elif t_==4 and f&4: self.send(pkt(4,9,self.SESSION,self.sig,p["seq"]))
+                elif t_==3 and not f&1: print("SECOND PLAYER told goodbye"); self.send(pkt(3,9,self.SESSION,self.sig,p["seq"]))
+    def report(self): print("SECOND PLAYER saw", len(self.pos), "positions, last", self.pos[-1:], "and", sorted(self.seen.items()))
+second=Second() if os.environ.get("SECOND") else None
 while time.time()<t_end:
+    if second and t_join and time.time()-t_join>12: second.tick(time.time()-t_join)
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
         last_host[0]=time.time(); host_walk[0]+=0.2
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
@@ -207,7 +264,7 @@ while time.time()<t_end:
             hunted[0]=True; print("CONTRACT", FIGHT)
             if FIGHT=="stun": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
             if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended
-            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101]))
+            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,2)],[0x05c00001,0x05c00101,0x05c00201]) if second else contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101])))
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
@@ -271,6 +328,7 @@ while time.time()<t_end:
         elif t==3: print("DISCONNECT"); send(pkt(3,9,SESS,jsig,p["seq"]))
 if stunned[0]:
     neg=[a-stunned[0] for a,n in signs if n]; print("ACTING frames %d, from %.2f to %.2f s after the stun"%(len(neg), neg[0] if neg else 0, neg[-1] if neg else 0))
+if second: second.report()
 types={}
 for m in got: types[m[0]]=types.get(m[0],0)+1
 if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))

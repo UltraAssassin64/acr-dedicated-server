@@ -25,6 +25,7 @@ RUNS = {
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -134,7 +135,7 @@ def main():
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
             elif wanted_stun is not None and (not hits or any(
-                    h[0] != wanted_stun or h[1] != 0x05c00001 or h[2] > 2.4 for h in hits)):
+                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > 2.4 for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             if "CROWD" in env:
                 answered = {mm.u16(m, 1) for _, who, m in log if who == "R" and m[0] == 8}
@@ -148,6 +149,13 @@ def main():
                         back.setdefault(mm.u32(m, 7), []).append(m[15])
                 if back != {0x06000018 + i: [4 + i % 3] * 2 for i in range(int(env["CROWD"]))}:
                     problems["didn't give every character back: %s" % back] = 1
+            if "SECOND" in env:
+                with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
+                    told = f.read()
+                for sign in ("SECOND PLAYER linked", "sees a hit on 0x5c00201", "create 05c00101", "create 04c00101", "create 07000101",
+                             "create 08c00101", "call 25 05c00101", "delete 05c00101", "SECOND PLAYER told goodbye"):
+                    if sign not in told:
+                        problems["the other player's game never got: " + sign] = 1
             if "BREAKERS" in env:
                 # [(ms, object, step, its id)], from either side
                 def triggers(side):
