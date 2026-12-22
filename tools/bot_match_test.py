@@ -25,6 +25,7 @@ RUNS = {
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -35,7 +36,7 @@ RUNS = {
 
 
 def flat_map(path, size=30, step=4.0):
-    """A navmesh dump of an empty square around 0, 0, for the scenes where bots walk to a player."""
+    """A navmesh dump of an empty square around 0, 0 with a roof at 24, 4 that only a climb leads to."""
     n = size + 1
     with open(path, "w") as f:
         f.write("# acr navmesh dump v1 (made up)\nmgr 0 id 1 meshes 1\nmesh 0 verts %d tris %d\n" % (n * n, 2 * size * size))
@@ -46,6 +47,9 @@ def flat_map(path, size=30, step=4.0):
             for x in range(size):
                 a = y * n + x
                 f.write("i %d %d %d %d %d %d\n" % (a, a + 1, a + n + 1, a, a + n + 1, a + n))
+        f.write("mesh 1 verts 4 tris 2\nv 20 0 4 0\nv 28 0 4 0\nv 28 8 4 0\nv 20 8 4 0\nt 0\nt 0\ni 0 1 2 0 2 3\n")
+        ground = 2 * (int(size / 2 - 4 / step) * size + int(size / 2 + 24 / step))
+        f.write("link 0 0 e8 " + struct.pack("<6H", ground, 0, 1, 0, 1, 1).hex() + "\n")
 
 
 def attacks(log):
@@ -68,6 +72,8 @@ def run(server, tmp, n, env, out):
         if "FIGHT" in env or "BREAKERS" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             flat_map(os.path.join(folder, "flat.txt"))
+        if "CLIMB" in env:
+            f.write("bot_climb = on\n")
     dump = os.path.join(folder, "dump.txt")
     with open(os.path.join(folder, "host.txt"), "w") as host_out, open(os.path.join(folder, "server.txt"), "w") as srv_out:
         host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), "42"],

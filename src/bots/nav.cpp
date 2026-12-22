@@ -257,6 +257,15 @@ bool NavMap::walk_route(const float* a, const float* b, std::vector<float>& out)
   return out.size() >= 3;
 }
 
+bool NavMap::climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump) {
+  if (!g_) return false;
+  int ta = locate(a[0], a[1], a[2], 4), tb = locate(b[0], b[1], b[2], 4);
+  if (ta < 0 || tb < 0 || g_->comp[ta] != g_->comp[tb]) return false;
+  float e[3] = {b[0], b[1], b[2]};
+  if (!height(b[0], b[1], b[2], 1.5f, &e[2])) std::copy(&g_->c[tb * 3], &g_->c[tb * 3] + 3, e);
+  return nav_route(g_.get(), w_, a, e, out, nullptr, &jump) && out.size() >= 3;
+}
+
 bool NavMap::height(float x, float y, float z, float maxdz, float* out) const {
   if (!g_) return false;
   int t = nav_locate(g_.get(), x, y, z, maxdz, false);
@@ -292,12 +301,12 @@ bool NavMap::nearest_main(float x, float y, float z, float* out) const {
   return true;
 }
 
-bool NavMap::random_point(uint32_t& seed, float* out) const {
+bool NavMap::random_point(uint32_t& seed, float* out, bool roofs) const {
   if (!g_ || main_walk_ < 0) return false;
   for (int tries = 0; tries < 2000; tries++) {
     seed = seed * 1664525u + 1013904223u;
     int t = int((seed >> 8) % uint32_t(g_->tris));
-    if (wcomp_[t] != main_walk_) continue;
+    if (roofs ? g_->comp[t] != g_->main_comp : wcomp_[t] != main_walk_) continue;
     out[0] = g_->c[t * 3], out[1] = g_->c[t * 3 + 1], out[2] = g_->c[t * 3 + 2];
     return true;
   }

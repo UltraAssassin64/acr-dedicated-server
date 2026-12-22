@@ -1746,6 +1746,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (!placed_ && (dead_ || !place_body(now))) return {};  // a dead bot is placed at respawn
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
+  if (dead_) leaping_ = false;
   if (dead_ || stun_step_) {
     body_.speed = 0;
     body_.gait = 0x08;
@@ -1819,6 +1820,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 
 float Peer::near_ = 40;
 bool Peer::attack_ = false;
+bool Peer::climb_ = false;
 
 // Where a player is, by handle: the host's, or another bot of this server.
 bool Peer::player_pos(uint32_t player, float* p) const {
@@ -1855,6 +1857,7 @@ bool Peer::nav_place(uint64_t now, float lo, float hi) {
   if (!nav_spot(lo, hi, p)) return false;
   placed_ = true;
   last_move_ = now;
+  leaping_ = false;
   body_.x = p[0], body_.y = p[1], body_.z = p[2];
   body_.fx = 1, body_.fy = 0;
   route_.clear();
@@ -1888,6 +1891,16 @@ void Peer::come(bool now_here) {
 bool Peer::nav_go(const float* p) {
   float me[3] = {body_.x, body_.y, body_.z}, g[3];
   std::vector<float> r;
+  std::vector<uint8_t> jump;
+  if (climb_ && nav_map().climb_route(me, p, r, jump)) {
+    fails_ = 0;
+    routes_ok_++;
+    route_.swap(r);
+    route_jump_.swap(jump);
+    route_i_ = 0;
+    return true;
+  }
+  route_jump_.clear();
   if (!nav_map().nearest_main(p[0], p[1], p[2], g) || !nav_map().walk_route(me, g, r)) {
     routes_failed_++;
     if (++fails_ >= 6) {  // standing where no route starts: begin again on the main part
@@ -1922,7 +1935,7 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
   float p[3], best[3] = {0, 0, 0}, top = -1e9f;
   float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
   for (int i = 0; i < 200; i++) {
-    if (!nav_map().random_point(seed_, p)) break;
+    if (!nav_map().random_point(seed_, p, climb_ && i % 2)) break;
     float dx = p[0] - body_.x, dy = p[1] - body_.y, d = std::hypot(dx, dy);
     if (d < 25 || d > 70) continue;
     float away = (dx * ax + dy * ay) / (d * al);  // 1 straight away from it, -1 back past it
@@ -1943,6 +1956,10 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   if (hide_step_) {
     hide_step(now);
+    return;
+  }
+  if (leaping_) {
+    leap_step(dt);
     return;
   }
   bool flee = chaser_ && player_pos(chaser_, q);
@@ -2049,6 +2066,15 @@ void Peer::nav_step(uint64_t now, float dt) {
   while (left > 1e-4f && route_i_ * 3 < route_.size()) {
     const float* w = &route_[route_i_ * 3];
     float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
+    if (route_i_ < route_jump_.size() && route_jump_[route_i_]) {
+      leaping_ = true;
+      leap_s_ = 0;
+      leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
+      std::copy(w, w + 3, leap_to_);
+      route_i_++;
+      leap_step(left / (run ? kRunPace : kWalkPace));
+      return;
+    }
     if (d < 0.02f) {
       route_i_++;
       continue;
@@ -2068,6 +2094,43 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   body_.speed = run ? kRunSpeed : kWalkSpeed;
   body_.gait = run ? 0x00 : 0x08;
+}
+
+// ---- climbing and freerunning ----
+
+// The navmesh says where a climb, jump or drop starts and ends, not what lies between. No recording has a
+// climb either, so the paces are guesses and the bot is sent as running: a climb goes to the wall, up
+// it, and over the edge; a drop over the edge, then down; a jump in an arc.
+void Peer::leap_step(float dt) {
+  const float kUpPace = 2.5f, kDownPace = 7.0f;
+  float dx = leap_to_[0] - leap_from_[0], dy = leap_to_[1] - leap_from_[1], dz = leap_to_[2] - leap_from_[2];
+  float across = std::hypot(dx, dy), high = std::fabs(dz);
+  bool level = high < 0.6f;
+  float edge = dz > 0 ? 0.6f : 0.4f;  // how far across the wall is
+  float t1 = level ? 0 : across * edge / kRunPace, t2 = level ? 0 : high / (dz > 0 ? kUpPace : kDownPace);
+  float t3 = (level ? across : across * (1 - edge)) / kRunPace;
+  leap_s_ += dt;
+  float s = std::min(leap_s_, t1 + t2 + t3), f, h;
+  if (level) {
+    f = t3 > 0 ? s / t3 : 1;
+    h = f * dz + 0.6f * across * f * (1 - f);
+  } else if (s < t1) {
+    f = edge * s / t1, h = 0;
+  } else if (s < t1 + t2) {
+    f = edge, h = dz * (s - t1) / t2;
+  } else {
+    f = t3 > 0 ? edge + (1 - edge) * (s - t1 - t2) / t3 : 1, h = dz;
+  }
+  body_.x = leap_from_[0] + dx * f;
+  body_.y = leap_from_[1] + dy * f;
+  body_.z = leap_from_[2] + h;
+  if (across > 0.05f) body_.fx = dx / across, body_.fy = dy / across;
+  body_.speed = kRunSpeed;
+  body_.gait = 0x00;
+  if (leap_s_ >= t1 + t2 + t3) {
+    leaping_ = false;
+    body_.x = leap_to_[0], body_.y = leap_to_[1], body_.z = leap_to_[2];
+  }
 }
 
 // ---- chase breakers ----
@@ -2179,6 +2242,7 @@ bool Peer::nav_breaker(const float* from) {
     in.insert(in.end(), {at[0], at[1], at[2]});
     in.insert(in.end(), out.begin(), out.end());
     route_.swap(in);
+    route_jump_.clear();
     route_i_ = 0;
     LOGI("[bot %s] running for the chase breaker at %.1f, %.1f", cfg_.name.c_str(), best->x, best->y);
     return true;
@@ -2386,7 +2450,7 @@ void Peer::fight(uint64_t now) {
   float dt = std::min(0.5f, float(now - fight_at_) / 1000.0f);
   if (now - fight_at_ < 100) return;
   fight_at_ = now;
-  if (!attack_ || !spawned_ || dead_ || stun_step_ || hide_step_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
+  if (!attack_ || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
     strike_at_ = 0;
     suspects_.clear();
     noticed_.clear();

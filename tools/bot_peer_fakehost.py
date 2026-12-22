@@ -201,7 +201,7 @@ while time.time()<t_end:
         if HIDE: hide_tick()
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run": pos=(0.0,0.0,0.0)
-        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 else 0))
+        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") else 0))
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
         if FIGHT and el>5 and not hunted[0]:
             hunted[0]=True; print("CONTRACT", FIGHT)

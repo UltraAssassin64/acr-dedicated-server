@@ -70,3 +70,6 @@ bots_fill_to = 0
 # bots_file = data/bots.txt
 # Bots kill their target and stun a pursuer they notice (server window: bot attack on|off).
 bot_attack = off
+; on: bots climb, jump and drop where the map allows. First version: they move the right way but no
+; climbing animation is sent yet (server window: bot climb on|off)
+bot_climb = off

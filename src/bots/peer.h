@@ -104,6 +104,9 @@ class Peer {
   // Bots kill their target and stun a pursuer they have noticed (off: they only walk up to it).
   static void set_attack(bool on) { attack_ = on; }
   static bool attack() { return attack_; }
+  // Bots climb, jump and drop along the map's freerun links (off: they stay where they can walk).
+  static void set_climb(bool on) { climb_ = on; }
+  static bool climb() { return climb_; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
   bool refused_busy() const { return refused_code_ == 0x80650002; }
@@ -259,6 +262,12 @@ class Peer {
   void fight(uint64_t now);
   bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;
   bool in_view(const float* p) const;
+  // climbing and freerunning
+  static bool climb_;
+  std::vector<uint8_t> route_jump_;  // per waypoint of route_; empty = all on foot
+  bool leaping_ = false;             // between leap_from_ and leap_to_
+  float leap_from_[3] = {0, 0, 0}, leap_to_[3] = {0, 0, 0}, leap_s_ = 0;
+  void leap_step(float dt);
   // chase breakers
   std::map<uint32_t, uint32_t> breakers_;  // object -> breaker id, in this match
   void on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args);

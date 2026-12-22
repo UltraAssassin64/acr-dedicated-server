@@ -138,6 +138,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   }
   {
     bots::Peer::set_attack(c.bot_attack == "on");
+    bots::Peer::set_climb(c.bot_climb == "on");
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
     std::error_code ec;
     std::string nav = c.bot_navmesh.empty() ? (std::filesystem::path(c.data_dir) / "nav").string() : c.bot_navmesh;
@@ -485,7 +486,7 @@ void App::Impl::run_command(const std::string& line) {
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  "
-         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off");
+         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot climb on|off");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
@@ -556,6 +557,9 @@ void App::Impl::run_command(const std::string& line) {
       if (match) p->come(sub == "bring"), any = true;
     }
     if (!any) LOGW("[bot] no such bot in the match (type: bots)");
+  } else if (sub == "climb") {
+    if (!args.empty()) bots::Peer::set_climb(args[0] == "on");
+    LOGI("[bot] climbing %s", bots::Peer::climb() ? "on: bots climb, jump and drop where the map allows" : "off: bots stay on foot");
   } else if (sub == "attack") {
     if (!args.empty()) bots::Peer::set_attack(args[0] == "on");
     LOGI("[bot] attacks %s", bots::Peer::attack() ? "on: bots kill their target and stun a pursuer they notice"
