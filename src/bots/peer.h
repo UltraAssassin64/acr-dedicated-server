@@ -127,6 +127,7 @@ class Peer {
   void on_reliable_payload(const std::vector<uint8_t>& payload, uint8_t frag);
   void ack(const prudp::Packet& p, const std::vector<uint8_t>& payload = {});
   void log_line(char dir, const uint8_t* d, size_t n);
+  void keep_log();
 
   // Net-Z
   void on_data(const std::vector<uint8_t>& data);

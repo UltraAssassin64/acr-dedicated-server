@@ -21,6 +21,7 @@ RUNS = {
     "killed": ({"HUNT": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "killed, by the host's verdict": ({"VERDICT": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "killed, then called off": ({"REFUSE": "1"}, {"join", "spawn", "killed", "refused", "leave"}),
+    "a crowd handed over at once": ({"CROWD": "30"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -125,6 +126,10 @@ def main():
             elif wanted_stun is not None and (not hits or any(
                     h[0] != wanted_stun or h[1] != 0x05c00001 or h[2] > 2.4 for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
+            if "CROWD" in env:
+                answered = {mm.u16(m, 1) for _, who, m in log if who == "R" and m[0] == 8}
+                if not set(range(0x3f, 0x3f + int(env["CROWD"]))) <= answered:
+                    problems["didn't answer for every character it was handed"] = 1
             if "TAKEN" in env:
                 # The host's player has the bot's first choice, and the host swaps the second: the bot
                 # has to pick another one, then show the one it was given.

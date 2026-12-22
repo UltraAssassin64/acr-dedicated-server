@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <random>
 #include "core/log.h"
 #include "bots/nav.h"
@@ -396,6 +398,18 @@ void Peer::log_line(char dir, const uint8_t* d, size_t n) {
   std::fflush(log_);
 }
 
+// The next join overwrites the peer log, so a failed session's log gets a name of its own.
+void Peer::keep_log() {
+  if (!log_) return;
+  std::fclose(log_);
+  log_ = nullptr;
+  std::string kept = cfg_.log_path;
+  size_t dot = kept.find(".peerlog.txt");
+  if (dot != std::string::npos) kept.erase(dot);
+  kept += ".dropped-" + std::to_string((unsigned long long)std::time(nullptr)) + ".peerlog.txt";
+  if (std::rename(cfg_.log_path.c_str(), kept.c_str()) == 0) LOGI("[bot %s] its peer log is kept in %s", cfg_.name.c_str(), kept.c_str());
+}
+
 void Peer::send_raw(const std::vector<uint8_t>& wire) {
   log_line('S', wire.data(), wire.size());
   sock_.send(cfg_.host, wire.data(), wire.size());
@@ -410,8 +424,9 @@ void Peer::send_packet(prudp::Packet& p) {
 }
 
 void Peer::send_reliable_data(const std::vector<uint8_t>& data) {
-  // Keep fragments well under a typical MTU.
-  const size_t kChunk = 1000;
+  // The game silently ignores packets over about 1000 bytes (see prudp/server.cpp): never acknowledged,
+  // and everything after them waits.
+  const size_t kChunk = 960;
   size_t n = (data.size() + kChunk - 1) / kChunk;
   if (n == 0) n = 1;
   for (size_t i = 0; i < n; i++) {
@@ -445,10 +460,25 @@ void Peer::send_msg(const std::vector<uint8_t>& msg, bool reliable) {
   reliable ? send_reliable_data(f) : send_unreliable_data(f);
 }
 
+static constexpr size_t kMaxBundle = 900;  // leaves room for the headers within one packet
+
 void Peer::send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliable) {
-  if (msgs.empty()) return;
-  tx_msgs_ += msgs.size() - 1;
-  send_msg(do_bundle(msgs), reliable);
+  // One packet per bundle: when a body appears in a crowd, the host hands over a dozen characters at once.
+  std::vector<std::vector<uint8_t>> part;
+  size_t size = 0;
+  auto flush = [&] {
+    if (part.empty()) return;
+    tx_msgs_ += part.size() - 1;
+    send_msg(do_bundle(part), reliable);
+    part.clear();
+    size = 0;
+  };
+  for (auto& m : msgs) {
+    if (size + m.size() + 4 > kMaxBundle) flush();
+    part.push_back(m);
+    size += m.size() + 4;
+  }
+  flush();
 }
 
 void Peer::ack(const prudp::Packet& in, const std::vector<uint8_t>& payload) {
@@ -1212,7 +1242,9 @@ void Peer::timers(uint64_t now) {
     auto& pd = kv.second;
     if (now - pd.last < 300) continue;
     if (++pd.tries > 40) {
-      LOGW("[bot %s] the host stopped acknowledging; dropping the link", cfg_.name.c_str());
+      LOGW("[bot %s] the host stopped acknowledging (packet %u, %lu bytes); dropping the link", cfg_.name.c_str(),
+           kv.first, (unsigned long)pd.wire.size());
+      keep_log();
       state_ = State::Gone;
       return;
     }

@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -29,7 +29,7 @@ def parse(d):
         seq=struct.unpack_from("<H",p,8)[0]; sig=struct.unpack_from("<I",p,4)[0]
         csig=struct.unpack_from("<I",p,10)[0] if t in(0,1) else None
         frag=p[q-1] if t==2 else 0
-        out.append(dict(t=t,f=f,sess=p[3],sig=sig,seq=seq,csig=csig,pl=pl,frag=frag,vp=p[0])); o+=tot
+        out.append(dict(t=t,f=f,sess=p[3],sig=sig,seq=seq,csig=csig,pl=pl,frag=frag,vp=p[0],size=tot)); o+=tot
     return out
 def frame(m): b=struct.pack("<I",len(m))+m; return b+bytes([csum(b)])
 def unframe(d):
@@ -188,13 +188,15 @@ while time.time()<t_end:
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:
             migrated=True
-            rsend(bundle([bytes.fromhex("113f00")+struct.pack("<III",HOST,0x06000018,JOINER)+bytes.fromhex("03010000000200c000")]))
+            rsend(bundle([b"\x11"+struct.pack("<HIII",0x3f+i,HOST,0x06000018+i,JOINER)+bytes.fromhex("03010000000200c000")
+                          for i in range(int(os.environ.get("CROWD","1")))]))
         continue
     peer=a
     for p in parse(d):
         if p["vp"]==0x51:
             print("PROBE", p["pl"].hex()); send(pkt(5,0,0,0,0,b"\x01"+struct.pack("<I",9508)+p["pl"][5:9]+b"\0"*4,vp=0x51)); continue
         t,f=p["t"],p["f"]
+        if p["size"]>1000: print("TOO BIG for the game, ignored:", p["size"]); continue
         if t==0 and not f&1:
             send(pkt(0,9,0,0,0,csig=HOSTSIG))
         elif t==0 and f&1:
