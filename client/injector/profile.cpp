@@ -233,8 +233,9 @@ DWORD WINAPI poller(void*) {
 
 void profile_install() {
   InitializeCriticalSection(&g_lock);
-  if (memcmp(reinterpret_cast<const void*>(game_addr(kFetchProfile.addr)), kFetchProfile.orig, kFetchProfile.steal) != 0 ||
-       !hook_add(kShopUpdate, &on_shop_update, nullptr)) {
+  const void* fetch = reinterpret_cast<const void*>(game_addr(kFetchProfile.addr));
+  if (readable_bytes(fetch) < kFetchProfile.steal || memcmp(fetch, kFetchProfile.orig, kFetchProfile.steal) != 0 ||
+      !hook_add(kShopUpdate, &on_shop_update, nullptr)) {
     CLOG_W("profile: unknown game version, live profile changes are off");
     return;
   }
