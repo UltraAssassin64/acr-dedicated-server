@@ -191,6 +191,9 @@ def handle(m):
             else:
                 h[3]+=1; rsend(b"\x08"+m[1:3]+bytes.fromhex("01000600")); rsend(m)
                 if h[3]==2: returned.add(obj); print("NPC back", hex(obj), len(returned), "of", len(handed))
+        elif obj==0x0a000101 and frm==0x00c00003:
+            # A handover from another player to us: like the game, answer every echo with one more.
+            print("BYSTANDER echo"); rsend(m)
         else: print("MIGRATION", m.hex())
     elif t==0x0d: print("FETCH", m.hex())
 # SECOND=1: another player's game. It has its own socket and talks to the bot only.
@@ -291,7 +294,7 @@ while time.time()<t_end:
     try: d,a=s.recvfrom(4096)
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:
-            migrated=True
+            migrated=True; rsend(b"\x11"+struct.pack("<HIII",0x3a,0x00c00003,0x0a000101,HOST)+bytes.fromhex("04010000000100c000"))
             for i in range(int(os.environ.get("CROWD","1"))): handed[0x06000018+i]=[0x3f+i,3+i%3,0,0]
             rsend(bundle([b"\x11"+struct.pack("<HIII",0x3f+i,HOST,0x06000018+i,JOINER)+bytes([3+i%3])+bytes.fromhex("010000000200c000")
                           for i in range(int(os.environ.get("CROWD","1")))]))

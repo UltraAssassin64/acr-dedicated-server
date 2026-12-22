@@ -505,6 +505,7 @@ void App::Impl::run_command(const std::string& line) {
     return;
   }
   std::string sub = w[1];
+  for (auto& c : sub) c = (char)std::tolower((unsigned char)c);
   std::vector<std::string> args(w.begin() + 2, w.end());
   if (sub == "join" || sub == "add") {
     bot_join(args);

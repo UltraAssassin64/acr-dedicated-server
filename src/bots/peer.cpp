@@ -890,6 +890,14 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       migrations_in_++;
       outcome_ok(out, call);
+      if (to != my_station_) {
+        // Between two others. The host answers every echo with another one, so say it once: a match with the
+        // Deck went round 687,000 times in 8 minutes.
+        uint64_t key = uint64_t(from) << 32 | call;
+        auto seen = others_moves_.find(obj);
+        if (seen != others_moves_.end() && seen->second == key) break;
+        others_moves_[obj] = key;
+      }
       out.push_back(m);
       bool ours = obj == my_station_ || obj == nsm_ || obj == chatter_ || obj == player_ || obj == sound_;
       // Civilians we don't move ourselves: back to the host, once this handover is complete.
@@ -2300,8 +2308,9 @@ void Peer::leap_step(float dt) {
 
 // ---- chase breakers ----
 
-// How long one stays shut for whoever comes after. A guess: a recorded one was passed again after 6.6 s.
-static const uint64_t kShutMs = 5000;
+// How long one stays shut for whoever comes after. Not known; the shortest recorded time until somebody passed one
+// again is 6.6 s.
+static const uint64_t kShutMs = 6500;
 
 void Peer::on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args) {
   Trigger t;

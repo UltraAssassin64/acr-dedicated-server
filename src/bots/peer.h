@@ -185,6 +185,7 @@ class Peer {
   };
   std::map<uint16_t, std::vector<uint8_t>> my_migrations_;  // the ones we started, until their first echo
   std::map<uint32_t, Handover> handed_;                     // objects the host gave us
+  std::map<uint32_t, uint64_t> others_moves_;               // object -> last handover between others (from, call)
   uint32_t nsm_ = 0, chatter_ = 0, player_ = 0, sound_ = 0;
   int phase_ = 0;              // object creation steps done
   uint64_t phase_at_ = 0;

@@ -137,6 +137,9 @@ def main():
             elif wanted_stun is not None and (not hits or any(
                     h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > 2.4 for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
+            others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
+            if others != 1:
+                problems["said %d times that it heard of a handover between two others, should be once" % others] = 1
             if "CROWD" in env:
                 answered = {mm.u16(m, 1) for _, who, m in log if who == "R" and m[0] == 8}
                 if not set(range(0x3f, 0x3f + int(env["CROWD"]))) <= answered:
