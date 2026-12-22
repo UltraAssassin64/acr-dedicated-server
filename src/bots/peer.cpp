@@ -2020,7 +2020,8 @@ bool Peer::nav_go(const float* p) {
   float me[3] = {body_.x, body_.y, body_.z}, g[3];
   std::vector<float> r;
   std::vector<uint8_t> jump;
-  if (climb_ && nav_map().climb_route(me, p, r, jump)) {
+  std::vector<NavShut> shut = shut_places();
+  if (climb_ && nav_map().climb_route(me, p, r, jump, &shut)) {
     fails_ = 0;
     routes_ok_++;
     route_.swap(r);
@@ -2028,8 +2029,11 @@ bool Peer::nav_go(const float* p) {
     route_i_ = 0;
     return true;
   }
+  if (!route_jump_.empty()) route_.clear(), route_i_ = 0;  // its climbs mean nothing without the flags
   route_jump_.clear();
-  if (!nav_map().nearest_main(p[0], p[1], p[2], g) || !nav_map().walk_route(me, g, r)) {
+  // No way around a closed breaker: go up to it and wait.
+  if (!nav_map().nearest_main(p[0], p[1], p[2], g) ||
+      (!nav_map().walk_route(me, g, r, &shut) && (shut.empty() || !nav_map().walk_route(me, g, r)))) {
     routes_failed_++;
     if (++fails_ >= 6) {  // standing where no route starts: begin again on the main part
       fails_ = 0;
@@ -2039,21 +2043,47 @@ bool Peer::nav_go(const float* p) {
   }
   fails_ = 0;
   routes_ok_++;
+  if (keep_route(me, g, r, shut)) return true;
   route_.swap(r);
   route_i_ = 0;  // nav_route leaves the start out: waypoint 0 is the first corner
   return true;
 }
 
-// Somewhere to stroll to: 12-60 m away, within the `bot near` distance of the host.
+// With two ways about equally long, a target that moves a little would make the bot turn round at every new
+// plan. So it only turns back for a way that is clearly shorter; else it goes on and adds the new end.
+bool Peer::keep_route(const float* me, const float* to, const std::vector<float>& way, const std::vector<NavShut>& shut) {
+  size_t i = size_t(route_i_) * 3, n = route_.size();
+  if (i >= n || way.size() < 3) return false;
+  float ox = route_[i] - me[0], oy = route_[i + 1] - me[1], nx = way[0] - me[0], ny = way[1] - me[1];
+  if (ox * nx + oy * ny > 0.3f * std::hypot(ox, oy) * std::hypot(nx, ny)) return false;  // not a turn
+  auto length = [&](const float* p, size_t count) {
+    float l = std::hypot(p[0] - me[0], p[1] - me[1]);
+    for (size_t k = 3; k < count; k += 3) l += std::hypot(p[k] - p[k - 3], p[k + 1] - p[k - 2]);
+    return l;
+  };
+  const float* end = &route_[n - 3];
+  float now_len = length(&route_[i], n - i) + std::hypot(to[0] - end[0], to[1] - end[1]);
+  if (length(way.data(), way.size()) < 0.8f * now_len || !nav_walkable(nav_map().graph(), end, to, 0.2f)) return false;
+  for (size_t k = i; k < n; k += 3)
+    if (nav_shut(&shut, k == i ? me : &route_[k - 3], &route_[k])) return false;
+  route_.insert(route_.end(), to, to + 3);
+  return true;
+}
+
+// Somewhere to stroll to: 12-60 m away, within the `bot near` distance of the host, and rather ahead than behind.
 bool Peer::nav_new_goal(uint64_t now) {
   goal_at_ = now;
+  route_.clear();
+  route_i_ = 0;
   float p[3];
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 10; i++) {
     if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
     float d = std::hypot(p[0] - body_.x, p[1] - body_.y);
-    if (d >= 12 && (d <= 60 || i >= 4) && nav_go(p)) return true;
+    if (d < 12 || (d > 60 && i < 4) || !nav_go(p)) continue;
+    float dx = route_[0] - body_.x, dy = route_[1] - body_.y;
+    if (i >= 8 || dx * body_.fx + dy * body_.fy > -0.2f * std::hypot(dx, dy)) return true;
   }
-  return false;
+  return !route_.empty();
 }
 
 // Runs from `from`: the spot 25-70 m away that gains the most distance without passing close by it.
@@ -2186,6 +2216,13 @@ void Peer::nav_step(uint64_t now, float dt) {
     }
   }
   if (shut_ahead(now)) {
+    // Closed just now, in front of us: look for another way, else wait.
+    if (route_.size() >= 3 && now - shut_try_ >= 1500) {
+      shut_try_ = now;
+      float end[3];
+      std::copy(route_.end() - 3, route_.end(), end);
+      nav_go(end);
+    }
     body_.speed = 0;
     body_.gait = 0x08;
     return;
@@ -2328,10 +2365,19 @@ void Peer::pass_breakers(uint64_t now, bool run) {
   }
 }
 
+std::vector<NavShut> Peer::shut_places() const {
+  std::vector<NavShut> shut;
+  for (auto& e : breakers_) {
+    const Breaker* b = find_breaker(e.second);
+    if (b && b->closed_at && now_ - b->closed_at <= kShutMs && e.first != passing_) shut.push_back({b->x, b->y, b->z, 1.0f});
+  }
+  return shut;
+}
+
 bool Peer::shut_ahead(uint64_t now) const {
   for (auto& e : breakers_) {
     const Breaker* b = find_breaker(e.second);
-    if (!b || !b->closed_at || now - b->closed_at > kShutMs || b->closed_by == player_ || e.first == passing_) continue;
+    if (!b || !b->closed_at || now - b->closed_at > kShutMs || e.first == passing_) continue;
     float dx = b->x - body_.x, dy = b->y - body_.y, d = std::hypot(dx, dy);
     if (d < 1.5f && d > 0.3f && std::fabs(b->z - body_.z) < 2.5f && (dx * body_.fx + dy * body_.fy) / d > 0.6f) return true;
   }

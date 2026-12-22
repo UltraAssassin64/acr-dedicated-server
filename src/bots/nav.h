@@ -20,10 +20,12 @@ class NavMap {
   uint32_t map_id = 0;
   // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
   // b is not on a's walkable part.
-  bool walk_route(const float* a, const float* b, std::vector<float>& out);
+  // shut: places to keep out of (closed gates).
+  bool walk_route(const float* a, const float* b, std::vector<float>& out, const std::vector<NavShut>* shut = nullptr);
   // The same with climbs, drops and jumps (the game's freerun links). jump: one flag per waypoint, 1 = get
   // there by freerunning from the one before it. False when b can't be reached that way either.
-  bool climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump);
+  bool climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump,
+                   const std::vector<NavShut>* shut = nullptr);
   // Snap a point to the mesh: the triangle centre nearest (x, y, z) within `radius`, any part
   // that allows walking. -1 if none.
   int locate(float x, float y, float z, float radius) const;
@@ -33,7 +35,7 @@ class NavMap {
   // triangle; height counts little, so
   // a player on a roof maps to the street below. False if the map is empty.
   bool nearest_main(float x, float y, float z, float* out) const;
-  // A random walkable triangle centre (of the main part); false if the map is empty.
+  // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
   bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
 

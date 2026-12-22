@@ -12,6 +12,7 @@
 #include "bots/hiding.h"
 #include "bots/link.h"
 #include "bots/move.h"
+#include "bots/navgraph.h"
 #include "net/socket.h"
 #include "prudp/packet.h"
 
@@ -270,6 +271,7 @@ class Peer {
   bool nav_place(uint64_t now, float lo, float hi);
   bool nav_spot(float lo, float hi, float* out);
   bool nav_go(const float* p);
+  bool keep_route(const float* me, const float* to, const std::vector<float>& way, const std::vector<NavShut>& shut);
   bool player_pos(uint32_t player, float* p) const;
   uint64_t coming_until_ = 0, blocked_at_ = 0;
   float goal_[2] = {0, 0};
@@ -289,7 +291,9 @@ class Peer {
   std::map<uint32_t, uint32_t> breakers_;  // object -> breaker id, in this match
   void on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args);
   void pass_breakers(uint64_t now, bool run);        // sends what a player passing one does
-  bool shut_ahead(uint64_t now) const;               // one that somebody else just closed
+  bool shut_ahead(uint64_t now) const;               // one that was just closed
+  std::vector<NavShut> shut_places() const;          // all of those, for the route planner
+  uint64_t shut_try_ = 0;
   bool nav_breaker(const float* from);               // away from `from` through one of them
   void send_trigger(uint32_t obj, uint32_t step);
   uint32_t passing_ = 0, passed_ = 0;                // object we are in, and the last one we were in

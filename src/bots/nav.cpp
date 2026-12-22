@@ -242,7 +242,7 @@ int NavMap::locate(float x, float y, float z, float radius) const {
   return t;
 }
 
-bool NavMap::walk_route(const float* a, const float* b, std::vector<float>& out) {
+bool NavMap::walk_route(const float* a, const float* b, std::vector<float>& out, const std::vector<NavShut>* shut) {
   if (!g_) return false;
   int ta = locate(a[0], a[1], a[2], 4), tb = locate(b[0], b[1], b[2], 4);
   if (ta < 0 || tb < 0 || wcomp_[ta] != wcomp_[tb]) return false;
@@ -251,19 +251,20 @@ bool NavMap::walk_route(const float* a, const float* b, std::vector<float>& out)
   // Go to b itself when it is on the ground, else to the middle of the nearest triangle.
   float e[3] = {b[0], b[1], b[2]};
   if (!height(b[0], b[1], b[2], 2.5f, &e[2])) std::copy(&g_->c[tb * 3], &g_->c[tb * 3] + 3, e);
-  if (!nav_route(g_.get(), w_, a, e, out, &expanded, &jump, true)) return false;
+  if (!nav_route(g_.get(), w_, a, e, out, &expanded, &jump, true, shut)) return false;
   for (auto j : jump)
     if (j) return false;
   return out.size() >= 3;
 }
 
-bool NavMap::climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump) {
+bool NavMap::climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump,
+                         const std::vector<NavShut>* shut) {
   if (!g_) return false;
   int ta = locate(a[0], a[1], a[2], 4), tb = locate(b[0], b[1], b[2], 4);
   if (ta < 0 || tb < 0 || g_->comp[ta] != g_->comp[tb]) return false;
   float e[3] = {b[0], b[1], b[2]};
   if (!height(b[0], b[1], b[2], 1.5f, &e[2])) std::copy(&g_->c[tb * 3], &g_->c[tb * 3] + 3, e);
-  return nav_route(g_.get(), w_, a, e, out, nullptr, &jump) && out.size() >= 3;
+  return nav_route(g_.get(), w_, a, e, out, nullptr, &jump, false, shut) && out.size() >= 3;
 }
 
 bool NavMap::height(float x, float y, float z, float maxdz, float* out) const {
@@ -308,6 +309,7 @@ bool NavMap::random_point(uint32_t& seed, float* out, bool roofs) const {
     int t = int((seed >> 8) % uint32_t(g_->tris));
     if (roofs ? g_->comp[t] != g_->main_comp : wcomp_[t] != main_walk_) continue;
     out[0] = g_->c[t * 3], out[1] = g_->c[t * 3 + 1], out[2] = g_->c[t * 3 + 2];
+    if (tries < 1000 && nav_clearance(g_.get(), out[0], out[1], out[2], kNavRoom) < kNavRoom - 0.01f) continue;
     return true;
   }
   return false;
