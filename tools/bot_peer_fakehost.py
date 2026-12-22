@@ -69,7 +69,7 @@ def read_pos(d):
     if bits[:2]!="11": return None
     by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
     x,y=struct.unpack("<hh",by(2,32)); z=struct.unpack("<H",by(34,16))[0]; t=struct.unpack("<f",by(50,32))[0]
-    signs.append((time.time(),t<0)); return x/100,y/100,round(abs(t),2),(z-1)/100
+    signs.append((time.time(),t<0)); return x/100,y/100,round(abs(t),2),((z&0x7fff)-1)/100
 def contracts(pairs,players):
     d=bytes([len(pairs)])+b"".join(bytes([a,b,0]) for a,b in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<H",len(d))+d)+"0"; bits+="0"*(-len(bits)%8)
