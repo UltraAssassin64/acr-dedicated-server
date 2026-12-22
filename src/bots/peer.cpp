@@ -214,13 +214,18 @@ uint32_t character_weapon(uint8_t skin) {
 const char* character_name(uint8_t skin) {
   switch (skin) {
     case 0x33: return "Sentinel";
+    case 0x34: return "Vanguard";
     case 0x35: return "Guardian";
     case 0x36: return "Vizier";
+    case 0x37: return "Trickster";
     case 0x39: return "Champion";
     case 0x3a: return "Corsair";
     case 0x3b: return "Thespian";
     case 0x3c: return "Deacon";
+    case 0x3d: return "Brigand";
     case 0x3f: return "Count";
+    case 0x40: return "Privateer";
+    case 0x41: return "Gladiator";
     case 0x42: return "Renegade";
     case 0x43: return "Crusader";
     case 0x46: return "Ottoman Jester";
