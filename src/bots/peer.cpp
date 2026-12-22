@@ -618,6 +618,20 @@ uint32_t Peer::id_for(uint32_t cls) {
   return cls << 22 | (idx & 0x3fffff);
 }
 
+// Paces measured on real players (two-PC capture): speed byte 19 = 1.9 m/s, 65 = 5.1 m/s. The
+// speed we send has to match how fast we move, or the host's copy drifts and snaps back.
+static const float kWalkPace = 1.9f, kWalkSpeed = 0.2f, kRunPace = 5.1f, kRunSpeed = 0.8f;
+// How long a chaser must be out of sight before the prey has escaped. A guess: not measured.
+static const uint64_t kEscapeMs = 8000;
+
+// Game messages the host sent to the Deck (capture 2) that need nothing from a bot: other players'
+// and NPCs' own state, scores, anti-cheat data.
+static bool expected_call(uint16_t method) {
+  static const std::set<uint16_t> ok = {2,  4,  14, 15, 17, 18, 21, 24, 25, 26, 27, 28,  40,  41,  52,  58,
+                                        59, 60, 61, 71, 73, 84, 90, 91, 97, 100, 119, 124, 142, 143, 144, 146, 148};
+  return ok.count(method) != 0;
+}
+
 static void outcome_ok(std::vector<std::vector<uint8_t>>& out, uint16_t call) {
   std::vector<uint8_t> m{kCallOutcome};
   put16(m, call);
@@ -744,35 +758,33 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         tell_respawned(args);
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
         tell_spawned(args);  // AnswerSpawnPointToDuplica
-      } else if (method == 40 && args.size() >= 4 && rd32(args, 0) == player_ && player_ && spawned_ && !dead_) {
-        // M2All_WantsKill naming our player. A pursuer stunned by its target gets the same
-        // message with bit 08 set in args[23] (capture 2: stun 98, kills 90); no death then.
-        // Decide from the contract list when we have it: a stun when we hunt the attacker and
-        // it doesn't hunt us; otherwise the flag bit.
-        bool we_hunt = false, it_hunts = false;
-        for (auto& e : contracts_) {
-          if (e.first == player_ && e.second == target) we_hunt = true;
-          if (e.first == target && e.second == player_) it_hunts = true;
+      } else if (method == 40 && args.size() >= 4 && player_ && rd32(args, 0) == player_) {
+        on_hit(target, args);  // M2All_WantsKill naming our player
+      } else if (method == 90 && args.size() >= 12 && player_) {
+        // M2A_DispatchConflictResolution, the host's verdict: {u32 attacker, u32 victim, f32 time, then
+        // WantsKill's args after the victim}. Tells us about a hit whose WantsKill never reached us
+        // (another player's), and that our chaser is out of the chase.
+        uint32_t attacker = rd32(args, 0), victim = rd32(args, 4);
+        if (victim == player_) {
+          std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
+          hit.insert(hit.end(), args.begin() + 12, args.end());
+          on_hit(attacker, hit);
+        } else if (victim == chaser_) {
+          end_chase("the chaser was hit");
         }
-        bool stun = (we_hunt || it_hunts) ? (we_hunt && !it_hunts) : (args.size() > 23 && (args[23] & 0x08));
-        LOGI("[bot %s] WantsKill from %08x: flag %02x, we hunt it %d, it hunts us %d", cfg_.name.c_str(), target,
-             args.size() > 23 ? args[23] : 0, we_hunt, it_hunts);
-        if (args.size() >= 10) std::memcpy(&hit_time_, &args[6], 4);
-        if (stun) {
-          stunned_at_ = now_;
-          stun_step_ = 1;
-          stun_bits_sent_ = false;
-          escape_sent_ = false;
-          stunner_ = target;
-          LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), target);
-        } else {
-          dead_ = true;
-          stun_step_ = 0;
-          transitions_ = 0;
-          died_at_ = now_;
-          death_step_ = 0;
-          LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), target);
+      } else if (method == 73 && args.size() >= 8 && player_ && rd32(args, 4) == player_) {
+        // U2A_NotifyChase {u32 chaser, u32 prey}. The prey decides when a chase is over: until it says
+        // so (U2A_NotifyEscape) the chaser's game stays in the chase.
+        if (spawned_ && !dead_ && !stun_step_) {
+          chaser_ = rd32(args, 0);
+          seen_at_ = now_;
+          route_.clear();
+          route_i_ = 0;
+          goal_at_ = 0;
+          LOGI("[bot %s] chased by %08x: running away", cfg_.name.c_str(), chaser_);
         }
+      } else if (method == 71 && args.size() >= 8 && chaser_ && rd32(args, 0) == chaser_ && rd32(args, 4) == player_) {
+        end_chase("the chaser gave up");
       } else if (method == 26 && target == player_ && player_ && placed_ && !dead_ && now_ - resynced_at_ > 2000) {
         // C2S_NeedsResynchro: the host lost track of our state (a transition out of order). Announce
         // our body afresh: S2C_GettingIrrelevant, then S2C_GettingRelevant (walking, at our spot).
@@ -790,6 +802,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           spawned_at_ = now_;
         }
         spawned_ = true;
+      } else if (!expected_call(method) && unhandled_.insert(method).second) {
+        // Seen for the first time and nothing here acts on it: say so once, so gaps show up in the log.
+        LOGW("[bot %s] no answer built for game message %u (%s) on %08x: %s", cfg_.name.c_str(), method,
+             game_message_name(method), target, hex(args).substr(0, 128).c_str());
       }
       break;
     }
@@ -852,12 +868,94 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else if (obj && obj == host_station_) {
         LOGI("[bot %s] the host left the match", cfg_.name.c_str());
         state_ = State::Gone;
+      } else if (obj && obj == chaser_) {
+        end_chase("the chaser left");
       }
       break;
     }
     default:
       break;
   }
+}
+
+// A hit on our player: {u32 victim, u16 length, f32 hit time, ...}. A pursuer stunned by its target
+// gets the same message with bit 08 set in args[23] (capture 2: stun 98, kills 90); no death then.
+void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
+  if (!spawned_ || dead_) return;
+  float at = 0;
+  if (args.size() >= 10) {
+    std::memcpy(&at, &args[6], 4);
+    if (hit_seen_ && at == hit_time_) return;  // WantsKill and the host's verdict name the same hit
+  }
+  // Decide from the contract list when we have it: a stun when we hunt the attacker and it doesn't
+  // hunt us; otherwise the flag bit.
+  bool we_hunt = false, it_hunts = false;
+  for (auto& e : contracts_) {
+    if (e.first == player_ && e.second == attacker) we_hunt = true;
+    if (e.first == attacker && e.second == player_) it_hunts = true;
+  }
+  uint8_t flag = args.size() > 23 ? args[23] : 0;
+  bool stun = (we_hunt || it_hunts) ? (we_hunt && !it_hunts) : (flag & 0x08) != 0;
+  LOGI("[bot %s] hit by %08x: flag %02x, we hunt it %d, it hunts us %d", cfg_.name.c_str(), attacker, flag, we_hunt,
+       it_hunts);
+  hit_time_ = at;
+  hit_seen_ = true;
+  end_chase(stun ? "stunned" : "killed");
+  if (stun) {
+    stunned_at_ = now_;
+    stun_step_ = 1;
+    escape_sent_ = false;
+    stunner_ = attacker;
+    LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), attacker);
+  } else {
+    dead_ = true;
+    stun_step_ = 0;
+    post_respawn_step_ = 0;
+    transitions_ = 0;
+    died_at_ = now_;
+    death_step_ = 0;
+    LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), attacker);
+  }
+}
+
+void Peer::end_chase(const char* why) {
+  if (!chaser_) return;
+  LOGI("[bot %s] chase over: %s", cfg_.name.c_str(), why);
+  chaser_ = 0;
+  route_.clear();
+  route_i_ = 0;
+  goal_at_ = 0;
+}
+
+// Prey side of a chase. The game ends it once the chaser has had no sight of the prey for a while.
+// We have no walls, only the navmesh: "seen" is within 8 m, or within 25 m with clear ground between.
+void Peer::chase_timer(uint64_t now) {
+  if (!chaser_ || dead_) return;
+  float q[3];
+  if (player_pos(chaser_, q)) {
+    float me[3] = {body_.x, body_.y, body_.z};
+    float d = std::hypot(q[0] - me[0], q[1] - me[1]);
+    if (d < 8 || (d < 25 && (!on_nav_ || nav_walkable(nav_map().graph(), me, q)))) seen_at_ = now;
+  }
+  if (now - seen_at_ < kEscapeMs || !game_info_) return;
+  send_msgs({rmc_call(0x3007, game_info_, 71, escape_args(chaser_, player_, 6, 2, session_time(now), 1))});
+  end_chase("escaped");
+}
+
+// m_BitField (ds2 member 2), measured against the speed in capture 2: 04 running, 80 ran in the last
+// 3 s, 40 stunned, 02 being chased (01, chasing, is the attacker's side).
+void Peer::bit_field(uint64_t now) {
+  if (dead_ || !spawned_ || ready_sent_ < 2) return;  // those states send their own
+  bool run = placed_ && !stun_step_ && body_.speed >= kRunSpeed;
+  if (run) ran_at_ = now;
+  uint8_t b = 0;
+  if (run) b |= 0x04;
+  if (ran_at_ && now - ran_at_ < 3000) b |= 0x80;
+  if (stun_step_ && now - stunned_at_ >= 500) b = 0x40;
+  if (chaser_) b |= 0x02;
+  if (b == bits_) return;
+  bits_ = b;
+  send_msgs({update(player_, 2, bit_field_update(b))});
 }
 
 void Peer::create_objects_a() {
@@ -949,6 +1047,8 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
              transition(1, float(ms) / 1000.0f, unhex("060a0e08000000000000000000")),
              rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
+  bits_ = 0x80;  // cleared 3 s later unless we run (bit_field)
+  ran_at_ = now_;
   respawns_++;
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
@@ -1107,6 +1207,8 @@ void Peer::timers(uint64_t now) {
       if (death_step_ == 1 && a >= 1000) {
         death_step_ = 2;
         send_msgs({rmc_call(0x607, player_, 28, unhex("80806002c040b00140"))});
+        if (bits_) send_msgs({update(player_, 2, bit_field_update(0))});  // no longer running or chased
+        bits_ = 0;
       }
       if (death_step_ == 2 && a >= 8200) {
         death_step_ = 3;
@@ -1128,27 +1230,10 @@ void Peer::timers(uint64_t now) {
       }
     }
     // Stunned (the host in capture 2): WantsNotifyGameplayInfo 010080 after ~2.2 s, 010000 after ~6.5 s.
-    // The stunned host also set m_BitField to 0x40 about 0.5 s in and cleared it at the end.
-    if (stun_step_ == 1 && now - stunned_at_ >= 500 && !stun_bits_sent_) {
-      stun_bits_sent_ = true;
-      send_msgs({update(player_, 2, unhex("b400"))});
-    }
     // ... and told everyone it escaped (U2A_NotifyEscape, RMC 71 on NetGameInfo) ~0.9 s in:
-    // {u32 stunned player, u32 stunner, u32 4, u16 0, f32 session time, u8 0, u8 0x40}.
     if (stun_step_ == 1 && now - stunned_at_ >= 900 && !escape_sent_ && game_info_) {
       escape_sent_ = true;
-      std::vector<uint8_t> e;
-      put32(e, player_);
-      put32(e, stunner_);
-      put32(e, 4);
-      put16(e, 0);
-      float now_s = session_time(now);
-      uint32_t fb;
-      std::memcpy(&fb, &now_s, 4);
-      put32(e, fb);
-      e.push_back(0);
-      e.push_back(0x40);
-      send_msgs({rmc_call(0x807, game_info_, 71, e)});
+      send_msgs({rmc_call(0x807, game_info_, 71, escape_args(player_, stunner_, 4, 0, session_time(now), 1))});
     }
     if (stun_step_ == 1 && now - stunned_at_ >= 2200) {
       stun_step_ = 2;
@@ -1156,6 +1241,7 @@ void Peer::timers(uint64_t now) {
     }
     if (stun_step_ == 2 && now - stunned_at_ >= 6500) {
       stun_step_ = 0;
+      bits_ = 0;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
                  transition(2, session_time(now), unhex("04bb01"))});
       LOGI("[bot %s] up again after the stun", cfg_.name.c_str());
@@ -1164,12 +1250,8 @@ void Peer::timers(uint64_t now) {
       post_respawn_step_ = 2;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
-    // m_BitField 0x80 stays set from the respawn until ~5.2 s later (the Deck: b800 with
-    // TellServerSpawnIsDone, b000 after). Left set, the body seems to stay out of play.
-    if (post_respawn_step_ == 2 && now - respawned_at_ >= 5200) {
-      post_respawn_step_ = 3;
-      send_msgs({update(player_, 2, unhex("b000"))});
-    }
+    chase_timer(now);
+    bit_field(now);
     // m_uploadQualities (ds2 member 16) every 10 s, as the Deck did all match long.
     if (spawned_ && now - qualities_at_ >= 10000) {
       qualities_at_ = now;
@@ -1284,6 +1366,60 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
   r.ok = !r.list.empty();
   r.guessed = true;
   return r;
+}
+
+// U2A_NotifyEscape (RMC 71 on NetGameInfo): {u32 chaser, u32 prey, u8 kind, u8 chase state, u32 0,
+// f32 session time, 1 bit close call, 1 bit 0, u8 chasers}. Kind 4 = the chaser was stunned, 6 = lost
+// sight of the prey, 10 = the chaser stopped; state 2 = out of sight.
+std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, uint8_t state, float now_s, uint8_t chasers) {
+  std::vector<uint8_t> a;
+  put32(a, chaser);
+  put32(a, prey);
+  a.push_back(kind);
+  a.push_back(state);
+  put32(a, 0);
+  uint32_t v;
+  std::memcpy(&v, &now_s, 4);
+  put32(a, v);
+  a.push_back(uint8_t(chasers >> 2));
+  a.push_back(uint8_t(chasers << 6));
+  return a;
+}
+
+// ds2 update holding m_BitField alone: bits 1 011 (member 2), then the byte.
+std::vector<uint8_t> bit_field_update(uint8_t v) { return {uint8_t(0xb0 | v >> 4), uint8_t(v << 4)}; }
+
+// The game's in-match messages; the id is the RMC method number.
+const char* game_message_name(uint16_t id) {
+  static const char* const names[] = {
+      "SetMoveReplicationMode", "SetSpawnState", "OnSendToEntity", "OnSendDecoyToEntity", "Transition",
+      "TransitionToLedgeClimb", "TransitFromLedgeOrClimbToDieRagdoll", "GettingIrrelevant", "GettingRelevant",
+      "NeedsResynchro", "PostRespawn", "NotifyDamageKill", "NotifyHumiliation", "SendApplyThrowingKnifeEffects",
+      "ApplyThrowingKnifeEffects", "SendKickVictim", "ChaseExpertActivated", "ResilienceActivation",
+      "ResistanceActivation", "SlowedByFirecrackers", "AutobashActivation", "AnimusHackActivation",
+      "EasyChaseBreakerActivation", "WantsKill", "WantsNotifyGameplayInfo", "WantsInteract",
+      "WantsBreakInteraction", "HeyWhatAboutThisConflict", "Suicide", "DefensiveLock", "Taunt",
+      "StartedNewEvent", "IsSilenced", "SwapSkinEventWithId", "BlendInMasterCoordinator",
+      "UpdateFixedTermContractTimeLimit", "SetCastingTeleportState", "TeleportSpawnPointList",
+      "UseTeleportRespawn", "SetInfected", "SetInfectedAtRoundStart", "PerformBehindLook", "M2D_CollidedEvent",
+      "D2M_CollidedEvent", "RequestPosition", "SetGroupTarget", "RequestSwapSkin", "SendDamageKillEvent",
+      "EndExclusiveReaction", "ChangeSingleTarget", "RemoveSingleTarget", "RemoveSingleTargetFromAll",
+      "C2S_NotifyDamageKill", "S2C_NotifyDamageKill", "NotifyEscape", "NotifyTagModeEvent", "NotifyChase",
+      "DisplayTeamMateScore", "NotifySpecialScore", "NotifySpecialScoreModify", "NotifyTrainingBonus",
+      "SetMaxOverTimeStreak", "RequestChase", "NotifyTag", "UpdateTagData", "SetDUALAssassin", "SetDUALTarget",
+      "UpdateScore", "NextRound", "SetRoundStart", "UpdateTeamInfo", "UpdateTeamValidity", "DispatchConflict",
+      "DispatchConflictResolution", "UnreliableDispatchConflictResolution", "WantsToContestConflict",
+      "D2M_NPCWantsKill", "M2D_NPCWantsKill", "DispatchInteraction", "DispatchInteractionStateUpdate",
+      "DispatchGameplayInfoToNewPlayer", "SendAllInteractionInformationToMaster", "NotifyGameModeEvent",
+      "NotifySetTimeOfDay", "NotifyCoteChanged", "Skin_WantToSelectSkin", "Team_WantToSelectTeam",
+      "FindVIParoundFor", "FindVIParoundMinMax", "FindVipGroupAround", "FindOrSpawnVipInLimits",
+      "NotifyVIPLocated", "UnsetVIP", "RequestVIP", "MakeVIPsTargetsForPlayer", "UpdateVIPSkinList",
+      "NotifyReservedSkinForRequestedVIP", "Skin_UnselectSkin", "Team_UnselectTeam", "NotifyDynamicEventStart",
+      "NotifyShouldGenerateEvent", "SendAllInfected", "SendPunkBusterData", "SendPunkBusterKick",
+      "SendMarkAsPbCheater", "AskSpawnPointToServer", "TellServerSpawnIsDone", "AnswerSpawnPointToDuplica",
+  };
+  if (id < 17 || id - 17 >= int(sizeof names / sizeof *names)) return "?";
+  return names[id - 17];
 }
 
 // S2C_PostRespawn (RMC 27 on our player, flags 207), as the Deck sent it after TellServerSpawnIsDone:
@@ -1451,10 +1587,6 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 
 // ---- navmesh brain ----
 
-// Paces measured on real players (two-PC capture): speed byte 19 = 1.9 m/s, 65 = 5.1 m/s. The
-// speed we send has to match how fast we move, or the host's copy drifts and snaps back.
-static const float kWalkPace = 1.9f, kWalkSpeed = 0.2f, kRunPace = 5.1f, kRunSpeed = 0.8f;
-
 float Peer::near_ = 40;
 
 // Where a player is, by handle: the host's, or another bot of this server.
@@ -1552,14 +1684,35 @@ bool Peer::nav_new_goal(uint64_t now) {
   return false;
 }
 
+// Runs from `from`: the spot 25-70 m away that gains the most distance without passing close by it.
+bool Peer::nav_flee(uint64_t now, const float* from) {
+  goal_at_ = now;
+  float p[3], best[3] = {0, 0, 0}, top = -1e9f;
+  float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
+  for (int i = 0; i < 200; i++) {
+    if (!nav_map().random_point(seed_, p)) break;
+    float dx = p[0] - body_.x, dy = p[1] - body_.y, d = std::hypot(dx, dy);
+    if (d < 25 || d > 70) continue;
+    float away = (dx * ax + dy * ay) / (d * al);  // 1 straight away from it, -1 back past it
+    float sc = float(std::hypot(p[0] - from[0], p[1] - from[1])) + 30.0f * away;
+    if (sc > top) top = sc, best[0] = p[0], best[1] = p[1], best[2] = p[2];
+  }
+  return top > -1e9f && nav_go(best);
+}
+
 // One movement step. A bot called with `bot come` runs to the host; a bot with a contract goes
 // to its target (running while far); the others stroll near the host.
 void Peer::nav_step(uint64_t now, float dt) {
   float q[3];
-  bool come = now < coming_until_ && player_pos(host_player_, q);
-  bool hunt = !come && player_pos(contract_target_, q);
+  bool flee = chaser_ && player_pos(chaser_, q);
+  bool come = !flee && now < coming_until_ && player_pos(host_player_, q);
+  bool hunt = !flee && !come && player_pos(contract_target_, q);
   bool run = false;
-  if (come || hunt) {
+  if (flee) {
+    chasing_ = false;
+    run = true;
+    if (route_i_ * 3 >= route_.size() && now - goal_at_ >= 500) nav_flee(now, q);
+  } else if (come || hunt) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     // Bots after the same player stop in a row, not inside each other.
     float stop = 2.5f;

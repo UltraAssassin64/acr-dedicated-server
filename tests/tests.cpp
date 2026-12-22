@@ -323,6 +323,13 @@ static void test_bot_move() {
   {
     using namespace acr::bots;
     auto f = [](uint32_t bits) { float v; std::memcpy(&v, &bits, 4); return v; };
+    // U2A_NotifyEscape as both games sent it in the two-PC capture (stunned host; the Deck, its prey)
+    CHECK(escape_args(0x05c00001, 0x05c00201, 4, 0, f(0x435ca4ddu), 1) == ::unhex("0100c0050102c005040000000000dda45c430040"));
+    CHECK(escape_args(0x05c00001, 0x05c00201, 10, 0, f(0x435cb74cu), 0) == ::unhex("0100c0050102c0050a00000000004cb75c430000"));
+    // m_BitField: running and chased (the Deck), stunned (the host)
+    CHECK(bit_field_update(0x86) == ::unhex("b860"));
+    CHECK(bit_field_update(0x40) == ::unhex("b400"));
+    CHECK(std::string(game_message_name(40)) == "WantsKill" && std::string(game_message_name(124)) == "AnswerSpawnPointToDuplica");
     CHECK(getting_relevant_args(f(0xc19d4a35u), f(0x4225c35eu), f(0x36c60000u)) ==
           acr::bots::unhex("00000080bf0e000400354a9dc15ec325420000c636"));
     // Contract lists the host sent (capture 2) and an empty one.

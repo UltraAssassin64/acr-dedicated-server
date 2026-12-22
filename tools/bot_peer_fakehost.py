@@ -3,7 +3,8 @@
 `bot host 127.0.0.1:<port>` and `bot join`, and run this with the same port. It answers the way the
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
-HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
+VERDICT=1 (the kill arrives only as the host's conflict resolution), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -75,7 +76,7 @@ def contracts(pairs,players):
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
-stunned=[0.0]; resynced=[False]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
+stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]
 def handle(m):
     global t_join
     got.append(m)
@@ -119,6 +120,8 @@ def handle(m):
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
         p=read_pos(m[6:])
         if p and (p[0] or p[1]): bot_pos.append(p)
+    elif t==2 and u32(m,1)==0x05c00101 and m[5]==2 and len(m)==8 and m[6]&0xf0==0xb0:
+        print("BIT FIELD %02x"%((m[6]&15)<<4|m[7]>>4), "%.1f s"%(time.time()-t_join), "at", bot_pos[-1:])
     elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
     elif t==0x11: print("MIGRATION", m.hex())
     elif t==0x0d: print("FETCH", m.hex())
@@ -133,13 +136,18 @@ while time.time()<t_end:
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
     if t_join and os.environ.get("RESYNC") and not resynced[0] and time.time()-t_join>26 and jsig is not None:
         resynced[0]=True; print("ASK for a resync"); resync()
+    if t_join and os.environ.get("CHASE") and not chased[0] and time.time()-t_join>14 and jsig is not None:
+        chased[0]=time.time(); print("CHASE the bot from", bot_pos[-1:])
+        rsend(bytes.fromhex("0a7400073000000100c0000100400649000100c005")+struct.pack("<I",0x05c00101))
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
         rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
     if t_join and not os.environ.get("NOKILL") and not killed[0] and time.time()-t_join>9 and jsig is not None:
         killed[0]=True; print("KILL the bot")
         expect[0]=0
-        rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00e1ca804300000000000000000d0401"))
+        hit=bytes.fromhex("2b00e1ca804300000000000000000d040104149000000000370967080000700868080000ff8100000000000100")
+        if os.environ.get("VERDICT"): rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit)
+        else: rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+hit)
     try: d,a=s.recvfrom(4096)
     except socket.timeout:
         if t_join and not migrated and time.time()-t_join>4:

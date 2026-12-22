@@ -43,6 +43,9 @@ struct ContractList {
 };
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
+std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, uint8_t state, float now_s, uint8_t chasers);
+std::vector<uint8_t> bit_field_update(uint8_t v);
+const char* game_message_name(uint16_t id);
 std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0);
@@ -175,7 +178,19 @@ class Peer {
   bool dead_ = false, respawn_asked_ = false;
   uint64_t died_at_ = 0, respawn_at_ = 0, respawned_at_ = 0;
   uint64_t stunned_at_ = 0, qualities_at_ = 0;
-  bool stun_bits_sent_ = false, escape_sent_ = false;
+  bool escape_sent_ = false;
+  void on_hit(uint32_t attacker, const std::vector<uint8_t>& args);
+  bool hit_seen_ = false;      // hit_time_ is a real hit
+  // being chased: we are the prey, and it is ours to end the chase
+  uint32_t chaser_ = 0;
+  uint64_t seen_at_ = 0;  // last time the chaser could see us
+  void end_chase(const char* why);
+  void chase_timer(uint64_t now);
+  bool nav_flee(uint64_t now, const float* from);
+  uint8_t bits_ = 0;           // m_BitField as last sent
+  uint64_t ran_at_ = 0;
+  void bit_field(uint64_t now);
+  std::set<uint16_t> unhandled_;
   uint32_t stunner_ = 0;
   float hit_time_ = 0;
   float event_hit_ = 0;
