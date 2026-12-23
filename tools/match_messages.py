@@ -211,6 +211,14 @@ def u16(b, o):
     return struct.unpack_from("<H", b, o)[0]
 
 
+def position(d):
+    """(x, y) in metres of a player's movement update (NetPos comes first), or None."""
+    if d[0] >> 6 != 3:
+        return None
+    bits = int.from_bytes(d[:5], "big") >> 6 & 0xFFFFFFFF
+    return tuple(v / 100 for v in struct.unpack("<hh", bits.to_bytes(4, "big")))
+
+
 def unbundle(m):
     if m[:1] != b"\x0f":
         return [m]

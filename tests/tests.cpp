@@ -759,6 +759,9 @@ static void test_abilities() {
   CHECK(!read_teams(H("888900023f0f0000000000000000"), teams));
   CHECK(read_game_phase(H("900c")) == 3 && read_game_phase(H("9014")) == 5 && read_game_phase(H("c08000002c08")) == 2);
   CHECK(read_game_phase(H("c34000400040008040300140407001" "6c14")) == 5 && !read_game_phase(H("c080000000")) && !read_game_phase(H("b01b00d4a50140000000002c04")));
+  CHECK(read_round_start(H("9c0000000000000002c0b800000000")) == 0 && read_round_start(H("9eb520400000000002c080")) == 1067181);
+  CHECK(read_round_start(H("9f0000000000000002c080")) == 0xc0 && read_round_start(H("9014")) == -1);
+  CHECK(read_contracts(H("c34000400040008040b0014280300140")).list[0].first == 0x05c00201);  // a game's second match
   // Sets: only what the level has unlocked, crafting from 30 on, and never far above the real players.
   for (int level = 1; level <= 50; level++)
     for (uint32_t seed = 0; seed < 12; seed++)

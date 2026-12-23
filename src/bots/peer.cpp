@@ -279,25 +279,40 @@ int read_game_phase(const std::vector<uint8_t>& d) {
   return v >= 0 && v % 4 == 0 && v / 4 >= 2 && v / 4 <= 6 ? v / 4 : 0;
 }
 
+int64_t read_round_start(const std::vector<uint8_t>& d) {
+  // 6 bits say which member it is, so the time's first two bits are in the same byte: 9c, 9d, 9e or 9f.
+  if (d.size() < 5 || (d[0] & 0xfc) != 0x9c) return -1;
+  uint32_t v = 0;
+  for (int i = 0; i < 4; i++) v |= uint32_t(uint8_t(d[i] << 6 | d[i + 1] >> 2)) << (8 * i);
+  return v;
+}
+
 static std::string pid_hex(uint32_t pid) {
   char s[16];
   std::snprintf(s, sizeof s, "%X", pid);
   return s;
 }
 
-// Weapon object id of each character, from the persona lists and picks in the two-PC captures.
-// 0 = not seen yet (the pick then keeps the Count's).
+// Weapon object id of each character: the one it comes with, from the game settings (warehouse.xml, where a
+// character's own weapons are numbered <character><kind><variant>), the same as in every recorded pick.
 uint32_t character_weapon(uint8_t skin) {
   switch (skin) {
+    case 0x33: return 0x0f1cc1;  // Sentinel
     case 0x34: return 0x0f1bf9;  // Vanguard
+    case 0x35: return 0x0f1ded;  // Guardian
+    case 0x36: return 0x0f1c5d;  // Vizier
+    case 0x37: return 0x0f1b95;  // Trickster
+    case 0x39: return 0x0f1bf9;  // Champion
     case 0x3a: return 0x0f1c5d;  // Corsair
     case 0x3b: return 0x0f1b95;  // Thespian
     case 0x3c: return 0x0f1d25;  // Deacon
+    case 0x3d: return 0x0f1ded;  // Brigand
     case 0x3e: return 0x0f1d89;  // Bombardier
     case 0x3f: return 0x0f1d89;  // Count
     case 0x40: return 0x0f1d25;  // Privateer
     case 0x41: return 0x0f1d25;  // Gladiator
     case 0x42: return 0x0f1ded;  // Renegade
+    case 0x43: return 0x0f1d25;  // Crusader
     case 0x46: return 0x0aaec5;  // Ottoman Jester
     case 0x47: return 0x0ad5d5;  // Ottoman Doctor
     case 0x48: return 0x0afce5;  // Courtesan
@@ -1111,9 +1126,12 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         std::vector<uint8_t> d(m.begin() + 6, m.end());
         if (int phase = read_game_phase(d); phase && phase != game_phase_) game_phase_ = phase, game_phase_at_ = now_;
         if (d[0] == 0x89 && read_teams(d, teams_)) on_teams();
-        // Teams swap sides after a round: 9c ends one, 9e starts the next, b0 1b the first.
-        if (d[0] == 0x9c && team_mode_) break_ = true;
-        if ((d[0] == 0x9e || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b)) && team_mode_) break_ = false, round_at_ = now_ + 90;
+        // Teams swap sides after a round. b0 1b starts the first one.
+        if (int64_t start = read_round_start(d); team_mode_ && (start >= 0 || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
+          break_ = start == 0;
+          round_at_ = break_ ? 0 : now_ + 90;
+          LOGI("[bot %s] %s", cfg_.name.c_str(), break_ ? "the round is over" : "a round starts");
+        }
       }
       if (rd32(m, 1) >> 22 == kClsAbilities && m.size() > 6 && m[5] == 2) on_active_abilities({m.begin() + 6, m.end()});
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
@@ -1393,6 +1411,39 @@ bool Peer::same_team(uint32_t a, uint32_t b) const {
   return false;
 }
 
+bool Peer::team_skin() {
+  std::vector<uint8_t> others;  // characters of the other team
+  uint8_t ours = 0;
+  auto worn = [&](uint32_t player, uint8_t skin) {
+    if (!same_team(player, player_)) others.push_back(skin);
+    else if (player != player_) ours = skin;
+  };
+  auto picked = [&](uint32_t player) {
+    return std::any_of(skins_used_.begin(), skins_used_.end(), [&](const SkinUse& u) {
+      return std::find(u.players.begin(), u.players.end(), player) != u.players.end();
+    });
+  };
+  auto is_bot = [&](uint32_t player) {
+    return std::any_of(all_peers().begin(), all_peers().end(), [&](const Peer* o) { return o->player_ == player; });
+  };
+  // The first pick of a team decides for all of it, so real players go first.
+  if (lobby())
+    for (auto& t : teams_)
+      for (uint32_t p : t.players)
+        if (!is_bot(p) && !picked(p)) return false;
+  for (const Peer* o : all_peers())
+    if (o != this && o->skin_sent_) worn(o->player_, o->cfg_.skin);
+  for (auto& u : skins_used_)
+    for (uint32_t p : u.players) worn(p, u.skin);
+  if (ours) {
+    if (ours != cfg_.skin) LOGI("[bot %s] wears its team's character %02x %s", cfg_.name.c_str(), ours, character_name(ours));
+    cfg_.skin = ours;
+  } else if (cfg_.other_skin && std::find(others.begin(), others.end(), cfg_.skin) != others.end()) {
+    if (uint8_t other = cfg_.other_skin(others)) cfg_.skin = other;
+  }
+  return true;
+}
+
 // The way from the lobby into the match, in the steps real players took: team, character, ready, spawn.
 void Peer::lobby_step(uint64_t now) {
   if (team_mode_ && !ready1_sent_ && !skin_sent_ && lobby() && now - state_at_ >= 1000) {
@@ -1424,7 +1475,7 @@ void Peer::lobby_step(uint64_t now) {
   // In a running match right away; in the lobby when the host's own player spawns.
   if (ready4_sent_ && !spawn_asked_ && spawn_mgr_ && (!lobby() || host_spawned_)) ask_spawn(1);
   // Team modes hand out new spawn points when a round starts.
-  if (round_at_ && now >= round_at_ && spawned_ && spawn_mgr_ && !respawn_asked_) {
+  if (round_at_ && now >= round_at_ && spawned_ && spawn_mgr_ && (!respawn_asked_ || dead_)) {
     round_at_ = 0;
     round_step_ = 1;
     respawn_asked_ = true;
@@ -1690,13 +1741,13 @@ void Peer::timers(uint64_t now) {
         death_step_ = 4;
         send_msgs({update(player_, 2, unhex("b800"))});
       }
-      if (death_step_ == 4 && a >= 9100 && spawn_mgr_) {
+      if (death_step_ == 4 && a >= 9100 && spawn_mgr_ && !break_) {
         death_step_ = 5;
         respawn_asked_ = true;
         respawn_at_ = now;
         ask_spawn(5);
       }
-      if (death_step_ == 5 && now - respawn_at_ >= 5000) {  // no answer: ask again
+      if (death_step_ == 5 && now - respawn_at_ >= 5000 && !break_ && !round_step_) {  // no answer: ask again
         respawn_at_ = now;
         ask_spawn(5);
       }
@@ -1753,13 +1804,13 @@ void Peer::timers(uint64_t now) {
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
     if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000 && (!team_mode_ || (team_in_ && now - team_in_ >= 1000)) &&
-        game_phase_ != 2 && game_phase_ != 3 && now - game_phase_at_ >= 1500) {
+        game_phase_ != 2 && game_phase_ != 3 && now - game_phase_at_ >= 1500 && (!team_mode_ || team_skin())) {
       skin_sent_ = true;
       spawn_at_ = now;
       std::vector<uint8_t> locked;
       for (auto& u : skins_used_)
         if (!u.left) locked.push_back(u.skin);
-      if (cfg_.other_skin && std::find(locked.begin(), locked.end(), cfg_.skin) != locked.end()) {
+      if (!team_mode_ && cfg_.other_skin && std::find(locked.begin(), locked.end(), cfg_.skin) != locked.end()) {
         uint8_t other = cfg_.other_skin(locked);
         LOGI("[bot %s] character %02x %s is taken by another player, picking %02x %s", cfg_.name.c_str(), cfg_.skin,
              character_name(cfg_.skin), other ? other : cfg_.skin, character_name(other ? other : cfg_.skin));
@@ -1847,7 +1898,7 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
   }
   // Layout (live lists with 2, 3 and 4 players): {u8 n, n x {u8 hunter, u8 target, u8 kind},
   // u8 players, players x u32 handle}; hunter/target index the handle table.
-  auto is_player = [](uint32_t h) { return (h >> 22) == 0x17 && (h & 0xff) == 1; };
+  auto is_player = [](uint32_t h) { return (h >> 22) == 0x17; };  // the low byte is 1 only in a game's first match
   size_t n = in[0], tab = 1 + 3 * n;
   if (tab < in.size()) {
     size_t np = in[tab];
@@ -2071,8 +2122,9 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     // stand if neither does.
     // About 2 m/s, the Deck's walking pace; each bot a bit different so they don't bunch up.
     float pace = 1.6f + 0.15f * float(cfg_.slot % 6);
+    pace = std::min(pace, top_pace(now));
     float step = pace * std::min(dt, 0.5f);
-    bool walk = true;
+    bool walk = pace > 0;
     float d0 = dist_to_host();
     if (d0 < 20) {
       auto probe = [&](int dir) {
@@ -2084,7 +2136,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
       };
       float ahead = probe(trail_dir_), back = probe(-trail_dir_);
       if (back > ahead) trail_dir_ = -trail_dir_;
-      walk = std::max(ahead, back) > d0 + 0.5f;
+      walk &= std::max(ahead, back) > d0 + 0.5f;
     } else if (nearest_bot(body_.x, body_.y) < 6 && now - turned_at_ > 4000) {
       // Another bot close by: turn round if the way ahead keeps us near it.
       double p = trail_pos_;
@@ -2325,6 +2377,16 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
   return top > -1e9f && nav_go(best);
 }
 
+// A recorded victim of knives stood for 3.5 s, then moved at 0.5 and 1.0 m/s and walked normally 4.8 s after the hit,
+// when its game told everyone that the knives were over. Whether it tried to move before that isn't known, so the
+// crawl in between is a guess.
+float Peer::top_pace(uint64_t now) const {
+  if (!knifed_step_) return 100;
+  uint64_t t = now - knifed_at_;
+  if (t < 2000) return 0;  // the stumble's four animations
+  return t < knifed_ms_ + 700 ? 0.4f : t < knifed_ms_ + 2000 ? 1.0f : 100;
+}
+
 // One movement step. A bot called with `bot come` runs to the host; a bot with a contract goes
 // to its target (running while far); the others stroll near the host.
 void Peer::nav_step(uint64_t now, float dt) {
@@ -2491,12 +2553,19 @@ void Peer::nav_step(uint64_t now, float dt) {
     body_.gait = 0x08;
     return;
   }
-  if (now < dazzled_until_) run = false;
-  float left = (run ? kRunPace * pace(now) : kWalkPace) * dt;
+  float top = top_pace(now);
+  if (now < dazzled_until_ || top < kRunPace) run = false;
+  if (top <= 0) {
+    body_.speed = 0;
+    body_.gait = 0x08;
+    return;
+  }
+  float left = std::min(top, run ? kRunPace * pace(now) : kWalkPace) * dt;
   while (left > 1e-4f && route_i_ * 3 < route_.size()) {
     const float* w = &route_[route_i_ * 3];
     float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
     if (route_i_ < route_jump_.size() && route_jump_[route_i_]) {
+      if (top < kWalkPace) break;
       leaping_ = true;
       leap_s_ = 0;
       leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
@@ -2522,7 +2591,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     left -= s;
     pass_breakers(now, run);
   }
-  body_.speed = run ? kRunSpeed * pace(now) : kWalkSpeed;
+  body_.speed = run ? kRunSpeed * pace(now) : kWalkSpeed * std::min(1.0f, top / kWalkPace);
   body_.gait = run ? 0x00 : 0x08;
 }
 
@@ -3052,7 +3121,7 @@ void Peer::fight(uint64_t now) {
     send_msgs({rmc_call(0x3007, game_info_, 71, escape_args(hit_victim_, player_, 10, 0, session_time(now), 0))});
   }
   float dt = std::min(0.5f, float(now - fight_at_) / 1000.0f);
-  if (now - fight_at_ < 100) return;
+  if (now - fight_at_ < 100 || top_pace(now) <= 0) return;
   fight_at_ = now;
   if (!attack_ || !spawned_ || dead_ || stun_step_ || out_of_action(now) || now < dazzled_until_ || throwing(now) || hide_step_ || leaping_ || climbing_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
     strike_at_ = 0;
@@ -3143,7 +3212,7 @@ constexpr uint64_t kTrapMs = 60000;    // a guess: how long a tripwire bomb wait
 
 // Looks for a use for one of them, five times a second.
 void Peer::use_abilities(uint64_t now) {
-  if (now - ability_at_ < 200) return;
+  if (now - ability_at_ < 200 || top_pace(now) <= 0) return;
   ability_at_ = now;
   if (!cfg_.loadout) return;
   for (int i = 0; i < 2; i++) abilities_[i].info = ability_info(cfg_.loadout->abilities[i], cfg_.craft);

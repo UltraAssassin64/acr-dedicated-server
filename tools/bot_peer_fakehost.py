@@ -78,9 +78,9 @@ def contracts(pairs,players):
     d=bytes([len(pairs)])+b"".join(bytes([a,b,0]) for a,b in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<H",len(d))+d)+"0"; bits+="0"*(-len(bits)%8)
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
-def skins_used(*picks):  # NetGameInfo's list of characters in use: (character, player handle)
+def skins_used(*picks,left=0):  # NetGameInfo's list of characters in use: (character, player handle)
     look=bytes.fromhex("0f"+"00"*28+"ed1d0f0065230f"+"00"*9+"aaf0a15f000000ff729371ca000000ff")
-    d=bytes([len(picks)])+b"".join(bytes([c])+look+b"\x01"+struct.pack("<I",p)+b"\0" for c,p in picks)
+    d=bytes([len(picks)])+b"".join(bytes([c])+look+b"\x01"+struct.pack("<I",p)+bytes([left]) for c,p in picks)
     return b"\x02"+struct.pack("<I",0x06400001)+b"\x02\x88"+struct.pack("<H",len(d))+d+b"\0"
 TAKEN=int(os.environ.get("TAKEN","0"),16)  # the host's own character
 SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pick
@@ -112,19 +112,28 @@ def hide_tick():
             hide_step[0]=1; hide_at[0]=time.time(); print("HOST HIDES")
             host_transition(1,bytes.fromhex("04610707000124009b1ef99a"))
     elif hide_step[0]==1 and time.time()-hide_at[0]>1: hide_step[0]=2; host_transition(0,b"\x18\x04")
+# TEAM=mate: two players against one, so the bot joins the host's team.
 # TEAM=1: a private Manhunt lobby. Team select with the host in team 0, character select, the match, a second round at 30 s.
 TEAM=os.environ.get("TEAM"); team_step=[0,0.0,False]
 def gi(h): rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+bytes.fromhex(h))
-def team_list(*players): return "89"+struct.pack("<HB",1+11*len(players),len(players)).hex()+"".join(struct.pack("<BIBBI",t,p,3,1,p).hex() for t,p in players)+"00"
+def team_list(*players):  # (team, player handle)
+    d=b""
+    for team in sorted({t for t,_ in players}):
+        ps=[p for t,p in players if t==team]
+        d+=struct.pack("<BIBB",team,ps[0],4-len(ps),len(ps))+b"".join(struct.pack("<I",p) for p in ps)
+    return "89"+struct.pack("<HB",1+len(d),len({t for t,_ in players})).hex()+d.hex()+"00"
+TEAMS=[(0,0x05c00001)]+([(1,0x05c00201),(1,0x05c00301)] if TEAM=="mate" else [])
 def team_tick(el):
     step,at,picked=team_step; now=time.time()
     def to(n): team_step[0]=n; team_step[1]=now; print("LOBBY step", n)
-    if step==0: gi("c08000002c08"); gi(team_list((0,0x05c00001))); to(1)
+    if step==0: gi("c08000002c08"); gi(team_list(*TEAMS)); to(1)
     if step==2: gi("900c"); gi("9010"); to(3)
+    if step==3 and now-at>4 and not team_step[2]:
+        team_step[2]=True; print("HOST picks 42"); rsend(skins_used((0x42,0x05c00001),*[(0x3a,p) for t,p in TEAMS[1:]],left=3))
     if step==4 and now-at>5: gi("8a01e020000000"); rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("893fff000000")); to(5)
     if step==5 and now-at>1.5: gi("b01b00d4a50140000000002c04"); gi("9014"); to(6)
     if step==6 and el>28: gi("9c0000000000000002c0b800000000"); to(7)
-    if step==7 and el>31: gi("9eb520400000000002c080"); to(8)
+    if step==7 and el>31: gi("9db520400000000002c080"); to(8)
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]
 BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
 ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
@@ -176,9 +185,10 @@ def handle(m):
                           b"\x0b"+struct.pack("<H",call)+bytes.fromhex("01000600")+struct.pack("<II",0x101,0x201)]))
         elif meth==103:
             print("TEAM PICK", m[17:].hex(), "in step", team_step[0])
-            if team_step[0]==1: gi(team_list((0,0x05c00001),(m[21],0x05c00101))); team_step[0]=2
+            if team_step[0]==1: gi(team_list(*TEAMS,(m[21],0x05c00101))); team_step[0]=2
         elif meth==102:
             print("SKIN PICK", m.hex())
+            if TEAM and not team_step[2]: print("TOO EARLY")
             if team_step[0]==3: team_step[0]=4; team_step[1]=time.time()
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
         elif meth==40:

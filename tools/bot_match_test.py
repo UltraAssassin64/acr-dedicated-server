@@ -42,6 +42,7 @@ RUNS = {
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
 
@@ -149,6 +150,21 @@ def check_climb(log):
     return out
 
 
+def check_slowed(log):
+    """Hit by knives (RMC 30) it stands for 2 s, then crawls for a while."""
+    out = {}
+    hits = [ms for ms, who, m in log if who == "S" and m[0] == 10 and len(m) > 17 and mm.u16(m, 15) == 30]
+    spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
+    spots = [(ms, p) for ms, p in spots if p]
+    for hit in hits:
+        for a, b, most in ((300, 1900, 0.05), (2200, 3300, 0.7)):
+            part = [p for ms, p in spots if hit + a <= ms <= hit + b]
+            far = sum(((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) ** 0.5 for p, q in zip(part, part[1:]))
+            if len(part) < 5 or far > most:
+                out["moved %.2f m between %d and %d ms after the knives (%d positions)" % (far, a, b, len(part))] = 1
+    return out if hits else {"nobody threw knives": 1}
+
+
 def check_abilities(log, env):
     """What the bot threw, or what it did when somebody threw something at it."""
     calls = lambda n: [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == n]
@@ -221,8 +237,8 @@ def main():
     with open(mm.PROFILE) as f:
         profile = mm.json.load(f)
     logs, failed = {}, False
-    if len(sys.argv) > 2:  # only the scenes with this in their name
-        only = {name: v for name, v in RUNS.items() if sys.argv[2] in name}
+    if len(sys.argv) > 2:  # only the scenes with one of these in their name
+        only = {name: v for name, v in RUNS.items() if any(a in name for a in sys.argv[2:])}
         RUNS.clear()
         RUNS.update(only)
     with tempfile.TemporaryDirectory() as tmp:
@@ -303,8 +319,16 @@ def main():
                 # The team opposite the host's, a character, then a spawn point, one at the start of each round.
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))
                          for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (103, 122)]
-                if asked != [(103, "0100")] + [(122, (2, 7))] * 3:
-                    problems["should have picked team 2 and spawned three times: %s" % asked] = 1
+                mate = env["TEAM"] == "mate"
+                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * 3:
+                    problems["should have picked team %d and spawned three times: %s" % (1 if mate else 2, asked)] = 1
+                # One character for the whole team, picked after the real players.
+                host_at = [ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x06400001 and m[6] == 0x88]
+                skins = [(ms, m[21]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 102]
+                if len(skins) != 1 or not host_at or skins[0][0] < host_at[0] or (skins[0][1] == 0x42) != mate:
+                    problems["picked the wrong character or too early: %s, host at %s" % (skins, host_at)] = 1
+            if "USED" in env:
+                problems.update(check_slowed(log))
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]

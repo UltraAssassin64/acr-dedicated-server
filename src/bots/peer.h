@@ -66,6 +66,8 @@ uint8_t smaller_team(const std::vector<Team>& teams, uint32_t host_player);
 // What the lobby or match is doing: 2 and 3 team select, 4 character select, 5 the match. 0 = this update of
 // NetGameInfo doesn't say.
 int read_game_phase(const std::vector<uint8_t>& ds2);
+// When this round started, on the session clock in ms; 0 = the round is over, -1 = not in this update.
+int64_t read_round_start(const std::vector<uint8_t>& ds2);
 struct ContractList {
   bool ok = false;
   std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
@@ -238,6 +240,9 @@ class Peer {
   void on_teams();
   void lobby_step(uint64_t now);
   bool same_team(uint32_t a, uint32_t b) const;
+  // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.
+  bool team_skin();
+  float top_pace(uint64_t now) const;  // m/s at most: knives slow us down
   bool card_sent_ = false;
   std::vector<SkinUse> skins_used_;  // characters in use, as the host last said
   void on_skins_used(std::vector<std::vector<uint8_t>>& out);
