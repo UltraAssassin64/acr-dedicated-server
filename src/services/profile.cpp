@@ -5,6 +5,7 @@
 #include <cstring>
 #include <random>
 #include "bots/breakers.h"
+#include "bots/nav.h"
 #include "core/log.h"
 #include "core/lzo.h"
 #include "net/socket.h"
@@ -222,6 +223,7 @@ std::string ProfileEditor::breakers(const std::string& query, uint32_t client_ip
   int n = world ? bots::learn_breakers(world, q["list"]) : -1;
   code = n < 0 ? 400 : 200;
   if (n < 0) return "error not a list of chase breakers\n";
+  if (n > 0) bots::nav_set_world(world);
   LOGI("[bot] %s's game listed %d chase breakers for this match", a->name.c_str(), n);
   return "ok " + std::to_string(n) + "\n";
 }

@@ -1000,8 +1000,15 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (uint32_t id = created_breaker(m)) breakers_[obj] = id;
       } else if (cls == kClsSpawn) {
         spawn_mgr_ = obj;
+      } else if (cls == kClsNsm && rd32(m, 5) == host_station_) {
+        host_nsm_ = obj;
       } else if (cls == kClsPlayer && rd32(m, 5) == host_station_ && !host_player_) {
         host_player_ = obj;
+        if (rematch_) {  // its new player: ours next, as when we joined
+          rematch_ = 0;
+          phase_ = 3;
+          phase_at_ = now_ + 100;
+        }
       }
       break;
     }
@@ -1090,7 +1097,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         // The same from another player.
         std::vector<uint8_t> state{1};
         put32(state, my_station_ & 0x3fffff);
-        out.push_back(rmc_call(0x587, kClsPlayer << 22 | ((rd32(m, 7) & 0xffff) - 1) << 8 | 1, 18, state));
+        // Its player has another number in every match.
+        uint32_t theirs = kClsPlayer << 22 | ((rd32(m, 7) & 0xffff) - 1) << 8 | 1;
+        for (auto& [obj, o] : others_)
+          if (obj >> 8 == theirs >> 8) theirs = obj;
+        out.push_back(rmc_call(0x587, theirs, 18, state));
       } else if (method == 18 && target == player_ && player_ && host_player_) {
         // C2S_SetSpawnState {u8 1, u32 sender's station index} from the host: answer with ours.
         std::vector<uint8_t> state{1};
@@ -1121,10 +1132,19 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       if (rd32(m, 1) >> 22 == kClsPlayer && rd32(m, 1) != host_player_ && rd32(m, 1) != player_ && m.size() > 6)
         on_player_update(rd32(m, 1), m[5], {m.begin() + 6, m.end()});
+      if (rd32(m, 1) >> 22 == kClsNsm && rd32(m, 1) != nsm_ && m.size() == 8 && m[5] == 2 && !m[7] &&
+          (!host_nsm_ || rd32(m, 1) == host_nsm_))
+        on_host_member(m[6]);
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 2 && m[6] == 0x89) host_spawned_ = true;
+      // The map vote after a match (3 bytes; the same member is longer when a cloud hits somebody): we vote as the host does.
+      if (rd32(m, 1) == host_player_ && host_player_ && player_ && m.size() == 9 && m[5] == 2 && m[6] == 0x86) {
+        later_.push_back({now_ + 300 + 200 * (cfg_.slot % 8), update(player_, 2, {m[6], m[7], m[8]})});
+        if (m[7] || m[8]) LOGI("[bot %s] votes for the same map as the host", cfg_.name.c_str());
+      }
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2) {
         std::vector<uint8_t> d(m.begin() + 6, m.end());
         if (int phase = read_game_phase(d); phase && phase != game_phase_) game_phase_ = phase, game_phase_at_ = now_;
+        if (game_phase_ == 6) break_ = true;  // the match is over: stand still
         if (d[0] == 0x89 && read_teams(d, teams_)) on_teams();
         // Teams swap sides after a round. b0 1b starts the first one.
         if (int64_t start = read_round_start(d); team_mode_ && (start >= 0 || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
@@ -1170,12 +1190,14 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           if (d > 0.05f && d < 3) host_fx_ = dx / d, host_fy_ = dy / d;
           host_pos_ = p;
           host_pos_at_ = now_;
-          // Which map are we on? Asked until a navmesh fits, then kept for the whole match: the
-          // host climbing off the mesh must not send bots back to the trail.
-          if (!on_nav_ && now_ - nav_checked_at_ > 1000) {
+          // Which map are we on? A bot that began on the wrong one gets a new place on the right one.
+          if (now_ - nav_checked_at_ > 1000) {
             nav_checked_at_ = now_;
-            on_nav_ = nav_select(p.x, p.y, p.z);
-            if (on_nav_) LOGI("[bot %s] this map has a navmesh: walking my own routes", cfg_.name.c_str());
+            bool fits = nav_select(p.x, p.y, p.z, now_), moved = on_nav_ && nav_change_ != nav_changes();
+            if (moved) leave_map();
+            bool first = fits && !on_nav_;
+            if (fits || moved) on_nav_ = fits, nav_change_ = nav_changes();
+            if (first) LOGI("[bot %s] this map has a navmesh: walking my own routes", cfg_.name.c_str());
           }
           // Session clock: the host's stamps arrive with jitter, so follow them smoothly.
           double off = double(p.t) - double(now_) / 1000.0;
@@ -1346,6 +1368,88 @@ bool fill_member(std::vector<uint8_t>& blob, const PeerConfig& c, bool profile, 
   return true;
 }
 
+// What the host's game says in its session member while it goes on to the next match: a1 = its objects are gone,
+// a0 and a4 = further steps. Real players answered each about 0.1 s later (recorded twice).
+void Peer::on_host_member(uint8_t state) {
+  if (state == 0xa1 && !rematch_ && player_ && state_ == State::Live) {
+    LOGI("[bot %s] on to the next match with the host", cfg_.name.c_str());
+    rematch_ = 1;
+    rematch_at_ = now_;
+    std::vector<std::vector<uint8_t>> out;
+    if (spawned_) out.push_back(update(player_, 2, unhex("b0084dbff0")));
+    for (auto& a : abilities_)
+      if (a.cloud) {
+        std::vector<uint8_t> d{kDelete};
+        put32(d, a.cloud);
+        out.push_back(d);
+      }
+    for (auto& [obj, h] : handed_)
+      if (h.due) {  // a civilian the host had just handed to us
+        std::vector<uint8_t> d{kDelete};
+        put32(d, obj);
+        out.push_back(d);
+      }
+    for (uint32_t obj : {sound_, player_}) {
+      std::vector<uint8_t> d{kDelete};
+      put32(d, obj);
+      out.push_back(d);
+    }
+    out.push_back(update(nsm_, 2, {0xa1, 0x00}));
+    send_msgs(out);
+    later_.clear();
+    later_.push_back({now_ + 60, update(nsm_, 2, {0xa3, 0x00})});
+    forget_match();
+  } else if (rematch_ == 1 && state == 0xa0) {
+    later_.push_back({now_ + 100, update(nsm_, 2, {0xa0, 0x00})});
+  } else if (rematch_ == 1 && state == 0xa4) {
+    rematch_ = 2;
+    later_.push_back({now_ + 100, update(nsm_, 2, {0xa4, 0x00})});
+  }
+}
+
+// Everything that belongs to the match that ended; the connection, the clock and what the bot learned stay.
+// The navmesh we walked on was not this match's: nothing planned on it may go on.
+void Peer::leave_map() {
+  placed_ = false;
+  route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = 0;
+  watches_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
+  hiding_ = tucked_ = pushed_ = checking_ = false, hide_step_ = 0;
+  passing_ = passed_ = 0;
+}
+
+void Peer::forget_match() {
+  nav_new_match();
+  // Object ids aren't used twice: real games went from ..01 to ..0a, then ..0b.
+  auto next = [](uint32_t obj) { return obj + ((obj & 0xff) == 1 ? 9 : 1); };
+  player_ = next(player_), sound_ = next(sound_);
+  phase_ = 0;
+  game_info_ = spawn_mgr_ = host_player_ = 0;
+  game_phase_ = 0, game_phase_at_ = 0;
+  team_mode_ = false, teams_.clear(), team_at_ = team_in_ = 0;
+  ready1_sent_ = ready4_sent_ = host_spawned_ = break_ = false;
+  round_at_ = 0, round_step_ = 0;
+  skin_sent_ = card_sent_ = false, skins_used_.clear();
+  spawn_asked_ = spawn_told_ = spawned_ = false, spawn_at_ = spawned_at_ = 0, ready_sent_ = 0;
+  host_ds1_.clear(), host_pos_ = {}, host_pos_at_ = 0, trail_ = {};
+  placed_ = relevant_ = move_mode_sent_ = false;
+  dead_ = respawn_asked_ = false, death_step_ = post_respawn_step_ = respawns_ = stun_step_ = 0;
+  hit_seen_ = escape_sent_ = false, chaser_ = stunner_ = killer_ = 0, bits_ = 0;
+  others_.clear(), handed_.clear(), event_.clear();
+  transitions_ = 0, transition_at_ = 0;
+  host_target_ = my_target_ = contract_target_ = 0, contracts_ok_ = false, contracts_.clear(), target_check_at_ = 0;
+  coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
+  for (auto& a : abilities_) a = {};
+  clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear();
+  throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = 0;
+  costume_at_ = 0, costume_on_ = false;
+  watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
+  breakers_.clear(), passing_ = passed_ = 0;
+  hidden_.clear(), hiding_ = tucked_ = pushed_ = checking_ = false, looks_ = hide_step_ = 0;
+  hit_at_ = strike_at_ = 0, stun_told_ = true, down_until_.clear(), suspects_.clear(), noticed_.clear();
+  host_blended_ = false, host_bits_ = 0;
+  route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = nav_checked_at_ = 0, on_nav_ = false;
+}
+
 void Peer::create_objects_a() {
   nsm_ = id_for(kClsNsm);
   chatter_ = id_for(kClsChatter);
@@ -1382,7 +1486,7 @@ void Peer::create_objects_c() {
   if (!splice_bit_string(player, kTplName, cfg_.name) || !splice_bit_string(player, kTplPidHex, pid_hex(cfg_.pid)))
     LOGW("[bot %s] could not put the name into the player", cfg_.name.c_str());
   auto chatter = unhex(kChatterDs2);
-  set_bits(chatter, 74, 8, (my_station_ & 0xff) - 1);
+  for (int i = 0; i < 4; i++) set_bits(chatter, 66 + 8 * i, 8, player_ >> (8 * i) & 0xff);
   std::vector<std::vector<uint8_t>> out;
   out.push_back(create(player_, player));
   out.push_back(create(sound_, unhex(kSoundCreate)));
@@ -1681,6 +1785,21 @@ void Peer::timers(uint64_t now) {
       send_unreliable_data(do_frame(rmc_call(0x43c, session_clock_, 14, a)));
     }
   }
+  for (size_t i = 0; i < later_.size();) {
+    if (now < later_[i].first) {
+      i++;
+      continue;
+    }
+    auto m = later_[i].second;
+    later_.erase(later_.begin() + long(i));
+    send_msgs({m});
+  }
+  if (rematch_ && now - rematch_at_ > 60000) {
+    LOGW("[bot %s] the next match never came", cfg_.name.c_str());
+    leave();
+    return;
+  }
+  if (rematch_) return;
   if (phase_ >= 1 && phase_ <= 5 && now >= phase_at_) {
     switch (phase_) {
       case 1: create_objects_a(); phase_at_ = now + 60; break;
@@ -1696,7 +1815,7 @@ void Peer::timers(uint64_t now) {
     }
     phase_++;
   }
-  if (state_ == State::Live) {
+  if (state_ == State::Live && phase_ > 3) {
     if (now - last_ds1_ >= 100) {
       last_ds1_ = now;
       std::vector<uint8_t> d;
@@ -2643,12 +2762,13 @@ void Peer::watch_climb(uint32_t player, float x, float y, float z) {
 // fleeing: one it reaches first and that ends far from whoever is after it.
 bool Peer::go_climb(uint64_t now, const float* away_from) {
   if (!learn_climbs_) return false;
-  (void)now;
   seed_ = seed_ * 1103515245u + 12345u;
   bool any = (seed_ >> 16) % 4 == 0;
   std::shared_ptr<const LearnedClimb> best;
   float near_by = away_from ? 20.0f : 60.0f;
+  static std::map<const LearnedClimb*, uint64_t> taken;  // when a bot last set out for it: one at a time
   for (auto& c : learned_climbs(climb_dir_)) {
+    if (auto t = taken.find(c.get()); t != taken.end() && now - t->second < 40000) continue;
     if (!away_from && !any && tried_.count(c.get())) continue;
     float d = std::hypot(c->from[0] - body_.x, c->from[1] - body_.y);
     if (d > near_by) continue;
@@ -2660,6 +2780,7 @@ bool Peer::go_climb(uint64_t now, const float* away_from) {
   }
   if (!best || !nav_go(best->from)) return false;
   climb_next_ = best;
+  taken[best.get()] = now;
   return true;
 }
 

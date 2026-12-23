@@ -303,6 +303,8 @@ class Side:
                 if len(d) == 2 and d[0] & 0xf0 == 0xb0:  # state flags: which ones, in any combination
                     bits = (d[0] & 15) << 4 | d[1] >> 4
                     return "own flags %02x" % bits, {"flags on": bits}
+                if len(d) == 3 and d[0] == 0x86:
+                    return "own map vote", {}  # recorded without a vote only (860000)
                 if len(d) <= 3:
                     return "own state " + d.hex(), {}
                 block = {0x7f: "qualities", 0xc0: "abilities"}.get(d[1], "card") if d[0] == 0x84 else "%02x.." % d[0]

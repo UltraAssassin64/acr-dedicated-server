@@ -248,6 +248,16 @@ class Peer {
   void on_skins_used(std::vector<std::vector<uint8_t>>& out);
   uint32_t frames_ = 0;
   uint32_t refused_code_ = 0;
+  // From one match to the next without leaving: each game takes its objects down, both say how far they are in
+  // their session member, then everybody makes a new player.
+  uint32_t host_nsm_ = 0;
+  int rematch_ = 0;             // 0 no, 1 our objects are gone, 2 waiting for the host's new player
+  uint64_t rematch_at_ = 0;
+  std::vector<std::pair<uint64_t, std::vector<uint8_t>>> later_;  // updates to send at that time
+  void on_host_member(uint8_t state);
+  void forget_match();
+  void leave_map();
+  uint32_t nav_change_ = 0;
   // spawn
   uint32_t spawn_mgr_ = 0, host_player_ = 0;
   bool spawn_asked_ = false, spawn_told_ = false, spawned_ = false;

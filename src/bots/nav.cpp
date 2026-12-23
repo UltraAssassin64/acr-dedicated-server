@@ -21,6 +21,11 @@ static std::vector<std::unique_ptr<NavMap>>& maps() {
 }
 static size_t g_current = 0;
 static uint32_t g_match_map = 0;
+static uint32_t g_world = 0;      // the map's id as the host's game gave it
+static bool g_chosen = false;     // g_current is this match's map
+static std::vector<int> g_fits;    // per map: how often the host's player had its ground underfoot
+static uint64_t g_counted_at = 0;
+static uint32_t g_changes = 0;
 static std::string g_folder;  // where maps.txt lives (the folder loaded last)
 
 static std::string file_name(const std::string& p) { return std::filesystem::path(p).filename().string(); }
@@ -44,16 +49,8 @@ static void nav_read_ids() {
 }
 
 void nav_set_match_map(uint32_t id) {
+  nav_new_match();
   g_match_map = id;
-  if (!id) return;
-  auto& v = maps();
-  for (size_t i = 0; i < v.size(); i++) {
-    if (v[i]->map_id == id) {
-      if (i != g_current) LOGI("[nav] map %u: using %s", id, v[i]->path().c_str());
-      g_current = i;
-      return;
-    }
-  }
 }
 
 NavMap& nav_map() {
@@ -75,7 +72,7 @@ int nav_load(const std::string& p) {
     files.push_back(p);
   }
   // Loading maps during a match must not move the bots in it to another one.
-  std::string playing = g_match_map && g_current < maps().size() ? maps()[g_current]->name : "";
+  std::string playing = g_chosen && g_current < maps().size() ? maps()[g_current]->name : "";
   int n = 0;
   for (auto& f : files) {
     auto& v = maps();
@@ -103,6 +100,7 @@ int nav_load(const std::string& p) {
   }
   if (files.empty()) LOGW("[nav] no navmesh dumps (*.txt) in %s", p.c_str());
   g_folder = fs::is_directory(p, ec) ? p : fs::path(p).parent_path().string();
+  g_fits.clear();
   nav_read_ids();
   if (!playing.empty())
     for (size_t i = 0; i < maps().size(); i++)
@@ -128,41 +126,65 @@ bool NavMap::has_ground(float x, float y, float z) const {
   return g_ && nav_locate(g_.get(), x, y, z, 2.0f, false) >= 0;
 }
 
-// Remember which map id a dump belongs to (maps.txt in its folder).
-static void nav_learn(NavMap& m) {
-  if (!g_match_map || m.map_id) return;
-  for (auto& o : maps())
-    if (o->map_id == g_match_map) return;  // another dump already has this id
-  m.map_id = g_match_map;
-  std::string dir = std::filesystem::path(m.path()).parent_path().string();
-  std::ofstream f((std::filesystem::path(dir.empty() ? "." : dir) / "maps.txt").string(), std::ios::app);
-  if (f) f << g_match_map << " " << file_name(m.path()) << "\n";
-  LOGI("[nav] map %u is %s (saved in maps.txt)", g_match_map, m.path().c_str());
+static void nav_use(size_t i, const char* why) {
+  if (i == g_current) return;
+  g_current = i;
+  g_changes++;
+  LOGI("[nav] this match is on %s (%s)", maps()[i]->path().c_str(), why);
 }
 
-bool nav_match_known() {
-  auto& v = maps();
-  return g_match_map && g_current < v.size() && v[g_current]->map_id == g_match_map;
+uint32_t nav_changes() { return g_changes; }
+
+void nav_set_world(uint32_t world) {
+  g_world = world;
 }
 
-bool nav_select(float x, float y, float z) {
+bool nav_select(float x, float y, float z, uint64_t now) {
   auto& v = maps();
-  if (nav_match_known()) return true;
-  // Ground right under the player first; else (on a wall, a roof edge, in the air) a map with
-  // ground close by. The current map is asked first; a dump of another map id never fits.
-  for (int pass = 0; pass < 2; pass++) {
-    for (size_t k = 0; k < v.size(); k++) {
-      size_t i = (g_current + k) % v.size();
-      if (g_match_map && v[i]->map_id && v[i]->map_id != g_match_map) continue;
-      if (pass == 0 ? !v[i]->has_ground(x, y, z) : v[i]->locate(x, y, z, 12.0f) < 0) continue;
-      if (i != g_current) LOGI("[nav] this match is on %s", v[i]->path().c_str());
-      g_current = i;
-      nav_learn(*v[i]);
-      return true;
+  if (v.empty()) return false;
+  // Ground right under the player, or (on a wall, a roof edge, in the air) ground close by.
+  auto on = [&](size_t i) { return v[i]->has_ground(x, y, z); };
+  auto near_by = [&](size_t i) { return on(i) || v[i]->locate(x, y, z, 12.0f) >= 0; };
+  if (g_world)
+    for (size_t i = 0; i < v.size(); i++)
+      if (v[i]->world() == g_world) {
+        if (i == g_current && g_chosen) return true;  // wherever the player climbs
+        if (!near_by(i)) break;  // still the name of the map before
+        nav_use(i, "the game says so");
+        g_chosen = true;
+        return true;
+      }
+  if (g_chosen && g_current < v.size()) {
+    // Any player stands off the navmesh at times, so the maps compete over the whole match.
+    if (now - g_counted_at < 900) return true;
+    g_counted_at = now;
+    g_fits.resize(v.size());
+    size_t best = g_current;
+    for (size_t i = 0; i < v.size(); i++) {
+      g_fits[i] += on(i);
+      if (g_fits[i] > g_fits[best]) best = i;
     }
+    if (g_fits[best] > 30)
+      for (int& n : g_fits) n /= 2;  // where the player is now counts most
+    if (g_fits[best] >= 2 * g_fits[g_current] + 5) nav_use(best, "the players are there");
+    return true;
+  }
+  for (int pass = 0; pass < 2; pass++) {
+    size_t found = v.size();
+    int best = 0;
+    for (size_t i = 0; i < v.size(); i++) {
+      int rank = g_match_map && v[i]->map_id == g_match_map ? 3 : i == g_current ? 2 : 1;
+      if (rank > best && (pass == 0 ? on(i) : near_by(i))) best = rank, found = i;
+    }
+    if (found == v.size()) continue;
+    nav_use(found, "the players are there");
+    g_chosen = true;
+    return true;
   }
   return false;
 }
+
+void nav_new_match() { g_chosen = false, g_match_map = 0, g_fits.clear(), g_counted_at = 0; }
 
 std::string nav_list() {
   std::string s;

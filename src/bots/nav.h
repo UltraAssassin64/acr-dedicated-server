@@ -22,6 +22,7 @@ class NavMap {
   std::string name;
   // Read from the game's own files (bot nav import): then the map's hiding spots are known too.
   bool imported() const { return world_ != 0; }
+  uint32_t world() const { return world_; }
   // Hay a character jumps into at its very place. Not the stores: their hay lies somewhere inside.
   struct Hay {
     uint32_t id;
@@ -67,14 +68,22 @@ class NavMap {
 NavMap& nav_map();
 // Loads one dump file, or every *.txt dump in a folder. Returns how many maps loaded.
 int nav_load(const std::string& file_or_folder);
-// Makes the map with ground under (x, y, z) current; true if one has (or the current one does).
-bool nav_select(float x, float y, float z);
-// The current map carries the match's map id, so no position check is needed.
-bool nav_match_known();
-// The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). Picks the dump
-// with that id at once: its file name starts with the id, or <folder>/maps.txt has "<id> <file>".
-// A dump picked by position while the id is unknown gets the id written to maps.txt.
+// Makes the map the match is on current, going by a player's place (x, y, z): of the maps with ground
+// there, first the one the host's game named (nav_set_world), then the one of the match's map id, then the
+// current one. False if none fits. The game goes on to another map after a match, so it is asked again and
+// again during a match: the map changes when the game names another one, or when the player has been on another
+// map's ground far more often (now = milliseconds).
+bool nav_select(float x, float y, float z, uint64_t now);
+// Goes up whenever another map becomes the current one.
+uint32_t nav_changes();
+// The world id the host's game gave for its map (with its chase breakers).
+void nav_set_world(uint32_t world);
+// The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). A dump has that id when its
+// file name starts with it, or <folder>/maps.txt has "<id> <file>". The game can leave the id of the match
+// before in there, so it only counts where the players' places fit.
 void nav_set_match_map(uint32_t map_id);
+// The host goes on to its next match, on a map not known yet.
+void nav_new_match();
 // "name (n triangles)" per loaded map, current first.
 std::string nav_list();
 

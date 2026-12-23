@@ -11,6 +11,7 @@
 #include "bots/forge.h"
 #include "bots/hiding.h"
 #include "bots/move.h"
+#include "bots/nav.h"
 #include "bots/peer.h"
 #include "core/log.h"
 #include "crypto/kerberos.h"
@@ -648,6 +649,47 @@ static void test_forge() {
   CHECK(hide_enter(0x9af91e9b) == std::vector<uint8_t>({4, 0x61, 7, 7, 0, 1, 0x24, 0, 0x9b, 0x1e, 0xf9, 0x9a}));
 }
 
+// The game goes on to another map after a match, and may still name the one before.
+static void test_match_map() {
+  using namespace acr::bots;
+  namespace fs = std::filesystem;
+  auto dir = fs::temp_directory_path() / "acr_test_nav";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  auto square = [&](const char* file, int world, int from, int to) {
+    std::ofstream f((dir / file).string());
+    f << "# navmesh dump\nworld " << world << " test\nmgr 0 id 1\nmesh 0\n";
+    for (int i = 0; i < 4; i++) f << "v " << (i & 1 ? to : from) << " " << (i & 2 ? to : from) << " 5\n";
+    f << "t\nt\ni 0 1 3 0 3 2\n";
+  };
+  square("one.txt", 11, 0, 40);
+  square("two.txt", 22, 30, 90);
+  std::ofstream((dir / "maps.txt").string()) << "777 one.txt\n";
+  CHECK(nav_load(dir.string()) == 2);
+  auto on = [] { return nav_map().world(); };
+  nav_set_match_map(777);
+  CHECK(nav_select(10, 12, 5, 1000) && on() == 0x11);
+  CHECK(nav_select(35, 33, 5, 2000) && on() == 0x11);  // both have ground: stays
+  uint32_t changes = nav_changes();
+  // A bot joins the next match: the session still has the id of the one before.
+  nav_set_match_map(777);
+  CHECK(nav_select(80, 70, 5, 3000) && on() == 0x22 && nav_changes() == changes + 1);
+  // Begun where both have ground: the right map follows from where the players go, or from the game.
+  nav_set_match_map(777);
+  CHECK(nav_select(35, 33, 5, 4000) && on() == 0x11);
+  for (int t = 5; t < 9; t++) CHECK(nav_select(80, 70, 5, uint64_t(t) * 1000) && on() == 0x11);
+  CHECK(nav_select(80, 72, 5, 9000) && on() == 0x22);
+  nav_set_match_map(777);
+  CHECK(nav_select(35, 33, 5, 11000) && on() == 0x11);
+  nav_set_world(0x22);
+  CHECK(nav_select(35, 33, 5, 12000) && on() == 0x22);
+  CHECK(nav_select(10, 12, 25, 90000) && on() == 0x22);  // the game's word holds, wherever they climb
+  nav_new_match();
+  CHECK(!nav_select(500, 500, 5, 91000));  // on neither map: no navmesh
+  nav_set_world(0);
+  fs::remove_all(dir);
+}
+
 static void test_spots_and_skill() {
   using namespace acr::bots;
   std::vector<HidingSpot> spots{{10, 20, 0, hide_enter(0x11223344)}};
@@ -762,6 +804,8 @@ static void test_abilities() {
   CHECK(read_round_start(H("9c0000000000000002c0b800000000")) == 0 && read_round_start(H("9eb520400000000002c080")) == 1067181);
   CHECK(read_round_start(H("9f0000000000000002c080")) == 0xc0 && read_round_start(H("9014")) == -1);
   CHECK(read_contracts(H("c34000400040008040b0014280300140")).list[0].first == 0x05c00201);  // a game's second match
+  auto eight = read_contracts(H("d240034000400000800000c00100800100400100c00140400140800140c001418000018001018001c180020280300140413001404170014041f0014041b00140423001404270014042b00140"));
+  CHECK(eight.ok && !eight.guessed && eight.list.size() == 13 && eight.list[12] == std::make_pair(0x05c00a01u, 0x05c00901u));
   // Sets: only what the level has unlocked, crafting from 30 on, and never far above the real players.
   for (int level = 1; level <= 50; level++)
     for (uint32_t seed = 0; seed < 12; seed++)
@@ -777,6 +821,7 @@ static void test_abilities() {
 
 int main() {
   test_abilities();
+  test_match_map();
   test_spots_and_skill();
   test_forge();
   test_climbs();

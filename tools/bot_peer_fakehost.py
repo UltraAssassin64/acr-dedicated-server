@@ -112,6 +112,19 @@ def hide_tick():
             hide_step[0]=1; hide_at[0]=time.time(); print("HOST HIDES")
             host_transition(1,bytes.fromhex("04610707000124009b1ef99a"))
     elif hide_step[0]==1 and time.time()-hide_at[0]>1: hide_step[0]=2; host_transition(0,b"\x18\x04")
+# REMATCH=1: a map vote at 18 s, then on to the next match, with the messages and pauses of the recorded ones.
+REMATCH=os.environ.get("REMATCH"); re_step=[0]
+def upd(obj,h): return b"\x02"+struct.pack("<I",obj)+b"\x02"+bytes.fromhex(h)
+def delete(obj): return b"\x04"+struct.pack("<I",obj)
+def newobj(obj): return b"\x12"+struct.pack("<II",obj,HOST)+b"\x02\x01"
+REMATCH_STEPS=[(18.0,lambda:[upd(0x05c00001,"860000")]),(20.0,lambda:[upd(0x05c00001,"868000")]),(23.0,lambda:[upd(0x06400001,"c08000002c18")]),
+    (24.0,lambda:[upd(0x05c00001,"b0084dbff0")]),(24.05,lambda:[delete(o) for o in (0x05c00001,0x06400001,0x06800001)]+[upd(0x04c00001,"a100")]),
+    (24.27,lambda:[upd(0x04c00001,"a000")]),(24.38,lambda:[upd(0x04c00001,"a400")]),
+    (24.5,lambda:[newobj(0x0680000a),newobj(0x0640000a),newobj(0x05c0000a),upd(0x04c00001,"a400"),upd(0x04c00001,"a000"),upd(0x0640000a,"9010")]),
+    (31.0,lambda:[upd(0x05c0000a,"893fff000000")])]
+def rematch_tick(el):
+    while re_step[0]<len(REMATCH_STEPS) and REMATCH_STEPS[re_step[0]][0]<=el:
+        print("REMATCH step", re_step[0]); rsend(bundle(REMATCH_STEPS[re_step[0]][1]())); re_step[0]+=1
 # TEAM=mate: two players against one, so the bot joins the host's team.
 # TEAM=1: a private Manhunt lobby. Team select with the host in team 0, character select, the match, a second round at 30 s.
 TEAM=os.environ.get("TEAM"); team_step=[0,0.0,False]
@@ -197,10 +210,10 @@ def handle(m):
             verdicts.append((time.time(),a))
         elif meth==122:
             print("ASK SPAWN", m[17:].hex())
-            rsend(bundle([bytes.fromhex("0a0100070800000100c000010080067c00")+bytes.fromhex("0ef49a0f8180000000")]))
+            rsend(bundle([bytes.fromhex("0a0100070800000100c000")+m[11:15]+bytes.fromhex("7c00")+bytes.fromhex("0ef49a0f8180000000")]))
         elif meth==123:
             print("TELL SPAWNED", m[17:].hex())
-            rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
+            rsend(bundle([bytes.fromhex("0a0200870500000100c000")+struct.pack("<I",0x05c0010a if re_step[0]>7 else 0x05c00101)+bytes.fromhex("1200")+bytes.fromhex("0101000000")]))
         elif meth==18: print("SET SPAWN STATE (bot)", hex(tgt), m[17:].hex())
         elif meth==25: expect[0]=m[17]; print("RELEVANT, next transition", m[17], m[17:].hex())
         elif meth in (21,22) and m[24 if meth==21 else 29]!=expect[0]:
@@ -315,8 +328,9 @@ def climb_tick(el):
             f=(t-p[0])/(q[0]-p[0]); return tuple(p[k]+(q[k]-p[k])*f for k in (1,2,3))
 while time.time()<t_end:
     if second and t_join and time.time()-t_join>12: second.tick(time.time()-t_join)
+    if REMATCH and t_join and jsig is not None: rematch_tick(time.time()-t_join)
     if TEAM and t_join and time.time()-t_join>1 and jsig is not None: team_tick(time.time()-t_join)
-    if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
+    if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None and not 5<=re_step[0]<9:
         last_host[0]=time.time(); host_walk[0]+=0.2
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
@@ -391,6 +405,7 @@ while time.time()<t_end:
             rsend(bundle([bytes.fromhex("12")+struct.pack("<II",g,HOST)+b"\x02"+bytes.fromhex("0101000000feff3f00") for g in gens]
                          +[bytes.fromhex("12")+struct.pack("<II",0x04800003,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x06400001,HOST)+b"\x02\x01",
                            bytes.fromhex("12")+struct.pack("<II",0x06800001,HOST)+b"\x02\x01", bytes.fromhex("12")+struct.pack("<II",0x05c00001,HOST)+b"\x02\x01"]))
+            if REMATCH: rsend(newobj(0x04c00001))
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001)))
             if BREAKERS: make_breakers()
         elif t==1 and not f&1:

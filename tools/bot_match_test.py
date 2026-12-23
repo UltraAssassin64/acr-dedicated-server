@@ -42,6 +42,7 @@ RUNS = {
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
@@ -150,6 +151,28 @@ def check_climb(log):
     return out
 
 
+def check_rematch(log):
+    """The recorded way into the next match: objects gone, four steps in the session member, a new player that spawns."""
+    out = {}
+    gone = next((i for i, (_, who, m) in enumerate(log) if who == "S" and m[0] == 2 and m[6:] == b"\xa1\0"), None)
+    if gone is None:
+        return {"the host never went on": 1}
+    said = [(ms, m) for ms, who, m in log[gone:] if who == "R"]
+    steps = [m[6:7].hex() for _, m in said if m[0] == 2 and mm.u32(m, 1) >> 22 == 19 and m[5] == 2 and len(m) == 8]
+    if steps[:6] != ["a1", "a3", "a0", "a4", "a4", "a0"]:
+        out["wrong steps into the next match: %s" % steps] = 1
+    if [mm.u32(m, 1) for _, m in said if m[0] == 4][:2] != [0x07000101, 0x05c00101]:
+        out["didn't take its old player down"] = 1
+    if [mm.u32(m, 1) for _, m in said if m[0] == 18][:2] != [0x05c0010a, 0x0700010a]:
+        out["didn't make a new player"] = 1
+    calls = [(mm.u16(m, 15), mm.u32(m, 11)) for _, m in said if m[0] == 10 and mm.u16(m, 15) in (102, 122, 123)]
+    if calls != [(102, 0x0640000a), (122, 0x0680000a), (123, 0x0680000a)]:
+        out["didn't spawn in the next match: %s" % calls] = 1
+    if [m[6:].hex() for _, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] == 0x86] != ["860000", "868000"]:
+        out["didn't vote as the host did"] = 1
+    return out
+
+
 def check_slowed(log):
     """Hit by knives (RMC 30) it stands for 2 s, then crawls for a while."""
     out = {}
@@ -177,7 +200,9 @@ def check_abilities(log, env):
             uses.append((ms, f["on"], f["ability"]))
         ons = [(ms, ability) for ms, on, ability in uses if on]
         knives = [ms for ms, ability in ons if ability == 2364408432]
-        if any(sum(1 for _, on, ability in uses if not on and ability == a) < sum(1 for _, x in ons if x == a) for _, a in ons):
+        # A disguise lasts 15 s: one put on late is still on when the scene ends.
+        done = [a for ms, a in ons if ms < log[-1][0] - (16000 if a == 2364408405 else 6000)]
+        if any(sum(1 for _, on, ability in uses if not on and ability == a) < done.count(a) for a in done):
             out["didn't say that an ability ended: %s" % uses] = 1
         bombs = [ability for _, ability in ons if ability in (2364408427, 2364408410, 2308572799)]
         lying = bombs.count(2308572799)  # a tripwire bomb nobody walked into is still there at the end
@@ -195,7 +220,7 @@ def check_abilities(log, env):
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
-            if 2308572799 not in [a for _, a in ons] or 2364408405 in [a for _, a in ons] and faces != [0x48, 0x42, 0x48]:
+            if 2308572799 not in [a for _, a in ons] or 2364408405 in done and faces != [0x48, 0x42, 0x48]:
                 out["should have left a tripwire bomb, and shown the other player's character and its own again: %s %s" % (uses, faces)] = 1
     if "USED" in env:
         slowed = calls(31)
@@ -249,7 +274,9 @@ def main():
             t.join()
         for n, (name, (env, wanted)) in enumerate(RUNS.items()):
             log = logs.get(n, [])
-            problems, notes = mm.check(log, 2, profile)
+            # The profile is about one match, so it stops where the next one begins.
+            end = next((i for i, (_, who, m) in enumerate(log) if "REMATCH" in env and who == "S" and m[0] == 2 and m[6:] == b"\xa1\0"), len(log))
+            problems, notes = mm.check(log[:end], 2, profile)
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
@@ -329,6 +356,8 @@ def main():
                     problems["picked the wrong character or too early: %s, host at %s" % (skins, host_at)] = 1
             if "USED" in env:
                 problems.update(check_slowed(log))
+            if "REMATCH" in env:
+                problems.update(check_rematch(log))
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
