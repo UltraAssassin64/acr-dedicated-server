@@ -259,10 +259,27 @@ DWORD WINAPI send_match(void* arg) {
   return 0;
 }
 
+// A server on this PC (the built-in one, or acr-dedicated next to the game) reads the maps for its bots out of
+// the game's own files; it only has to know where they are.
+void tell_maps() {
+  wchar_t wide[MAX_PATH * 2];
+  std::wstring dir = g_game_dir + L"multi";
+  // The server opens files by their name in the ANSI code page: the short name has only plain letters.
+  DWORD n = GetShortPathNameW(dir.c_str(), wide, MAX_PATH * 2);
+  if (n && n < MAX_PATH * 2) dir = wide;
+  char path[MAX_PATH * 2];
+  BOOL lost = FALSE;
+  if (!WideCharToMultiByte(CP_ACP, 0, dir.c_str(), -1, path, sizeof path, nullptr, &lost) || lost) return;
+  std::string text;
+  int code = ask("/acr/maps", "&folder=" + escape(path), text);
+  if (code == 200) CLOG_I("maps: the server on this PC answers: %s", text.c_str());
+}
+
 DWORD WINAPI poller(void*) {
   WSADATA wsa;
   WSAStartup(MAKEWORD(2, 2), &wsa);
   int failures = 0;
+  bool told = false;
   for (;;) {
     Sleep(kPollMs);
     if (!g_signed_in) continue;
@@ -272,6 +289,7 @@ DWORD WINAPI poller(void*) {
       CLOG_I("profile: this server has no live profile changes");
       return 0;
     }
+    if (code == 200 && !told) told = true, tell_maps();
     if (code == 200) failures = 0;
     else if (++failures == 1) CLOG_W("profile: no usable answer from the server (%d) %s", code, text.c_str());
     if (failures) Sleep(10 * kPollMs);

@@ -255,6 +255,17 @@ def main():
             t = profile("name=Alice&bots=%d" % n, what="match")[1]
             assert "match_bots %d\n" % n in t, t
         a.call(42, 23, u32(1, mine))
+        # A game on this PC shows the server where its map files are; only maps not known yet are read
+        game = os.path.join(work, "a game"); os.makedirs(os.path.join(game, "multi"))
+        open(os.path.join(game, "multi", "DataPC_Menu.forge"), "wb").write(b"scimitar, but no map")
+        ask = "name=Alice&folder=" + urllib.parse.quote(os.path.join(game, "multi"))
+        assert profile(ask, what="maps") == (200, "ok reading\n")
+        for _ in range(50):
+            t = profile(ask, what="maps")[1]
+            if "missing" in t: break
+            time.sleep(0.1)
+        assert t == "ok nothing missing\n", t
+        assert profile(ask, console=False, what="maps")[0] == 403 and profile("name=Alice&folder=/nowhere", what="maps")[0] == 400
         # Level and prestige are XP: 9000 XP is the last level here, each further 9000 a prestige
         t = profile("name=Alice&level=3")[1]
         assert "xp 3000\nlevel 3\nprestige -1\n" in t and "level 3, prestige 0" in t, t

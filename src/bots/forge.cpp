@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <new>
 #include <vector>
 
 #include "core/log.h"
@@ -47,27 +48,58 @@ size_t find_u32(const std::string& b, uint32_t v, size_t from) {
   return b.find(k, from, 4);
 }
 
-// The next chunk at or after p, unpacked. False at the end of the file.
-bool next_chunk(const std::string& d, size_t& p, std::string& out) {
-  out.clear();
-  p = d.find(reinterpret_cast<const char*>(kMagic), p, 8);
-  if (p == std::string::npos) return false;
-  Reader r{d, p + 8};
-  r.u16();
-  bool lzo = r.get(1) == 2;
-  r.u32();
-  std::vector<std::pair<uint32_t, uint32_t>> blocks(r.u16());
-  for (auto& [size, packed] : blocks) size = r.u16(), packed = r.u16();
-  for (auto& [size, packed] : blocks) {
-    r.u32();
-    if (!r.has(packed)) break;
-    if (size == packed) out.append(d, r.p, packed);
-    else if (!lzo || !lzo2a(reinterpret_cast<const uint8_t*>(d.data()) + r.p, packed, size, out)) r.ok = false;
-    r.p += packed;
+// The file a few megabytes at a time: a map has 60 MB and more, and the game's own process, where the offline
+// server runs, is short of address space.
+struct File {
+  std::ifstream f;
+  std::string d;
+  size_t p = 0;  // read up to here
+  // Drops what was read and gets the next part. False at the end of the file.
+  bool more() {
+    d.erase(0, p), p = 0;
+    size_t had = d.size(), part = 4u << 20;
+    d.resize(had + part);
+    f.read(&d[had], (std::streamsize)part);
+    d.resize(had + (size_t)f.gcount());
+    return d.size() > had;
   }
-  if (!r.ok) out.clear();
-  p = std::max(r.ok ? r.p : p, p + 8);
-  return true;
+};
+
+// The next chunk, unpacked. False at the end of the file.
+bool next_chunk(File& in, std::string& out) {
+  for (;;) {
+    out.clear();
+    size_t at = in.d.find(reinterpret_cast<const char*>(kMagic), in.p, 8);
+    if (at == std::string::npos) {
+      in.p = std::max(in.p, in.d.size() - std::min<size_t>(in.d.size(), 7));  // a magic may be cut in two
+      if (!in.more()) return false;
+      continue;
+    }
+    in.p = at;
+    Reader r{in.d, at + 8};
+    r.u16();
+    bool lzo = r.get(1) == 2, good = true;
+    r.u32();
+    std::vector<std::pair<uint32_t, uint32_t>> blocks(r.u16());
+    for (auto& [size, packed] : blocks) size = r.u16(), packed = r.u16();
+    size_t total = 4 * blocks.size();
+    for (auto& [size, packed] : blocks) total += packed;
+    if (!r.has(total)) {
+      if (in.more()) continue;
+      in.p += 8;  // cut off
+      return true;
+    }
+    for (auto& [size, packed] : blocks) {
+      r.u32();
+      if (size == packed) out.append(in.d, r.p, packed);
+      else if (!lzo || !lzo2a(reinterpret_cast<const uint8_t*>(in.d.data()) + r.p, packed, size, out)) good = false;
+      if (!good) break;
+      r.p += packed;
+    }
+    if (!good) out.clear();
+    in.p = good ? r.p : at + 8;
+    return true;
+  }
 }
 
 void put(std::string& s, const char* fmt, double x, double y, double z) {
@@ -186,17 +218,13 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
 }  // namespace
 
 bool forge_read(const std::string& path, ForgeMap* out) {
-  std::ifstream f(path, std::ios::binary);
-  std::string d(8, '\0');
-  if (!f.read(&d[0], 8) || d != "scimitar") return false;
-  f.seekg(0, std::ios::end);
-  d.resize((size_t)f.tellg());
-  f.seekg(0);
-  if (!f.read(&d[0], (std::streamsize)d.size())) return false;
+  File f;
+  f.f.open(path, std::ios::binary);
+  if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
   out->dump = "# acr navmesh dump v1 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
-  for (size_t p = 0; next_chunk(d, p, index) && next_chunk(d, p, data);) {
+  while (next_chunk(f, index) && next_chunk(f, data)) {
     Reader e{index}, r{data};
     size_t at = 0;
     for (uint32_t n = e.u16(); n && e.ok; n--) {
@@ -215,8 +243,9 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   return true;
 }
 
-int forge_import(const std::string& path, const std::string& dir, const std::function<bool(const std::string&)>& wrote) {
-  namespace fs = std::filesystem;
+namespace fs = std::filesystem;
+
+static std::vector<fs::path> forge_files(const std::string& path) {
   std::error_code ec;
   std::vector<fs::path> files;
   if (fs::is_directory(path, ec)) {
@@ -228,26 +257,60 @@ int forge_import(const std::string& path, const std::string& dir, const std::fun
   } else {
     files.push_back(path);
   }
+  return files;
+}
+
+static fs::path dump_of(const fs::path& forge, const std::string& dir) {
+  std::string name = forge.stem().string();
+  if (name.rfind("DataPC_", 0) == 0) name = name.substr(7);
+  return fs::path(dir) / (name + ".txt");
+}
+
+// A file that gave no map is remembered by an empty <name>.none next to the dumps.
+static bool have_dump(const fs::path& forge, const std::string& dir) {
+  fs::path dump = dump_of(forge, dir);
+  std::error_code ec;
+  if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
+  std::ifstream f(dump, std::ios::binary);
+  // Older servers could put a single player map there; those have neither breakers nor hay.
+  for (std::string l; std::getline(f, l);)
+    if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;
+  return false;
+}
+
+bool forge_missing(const std::string& folder, const std::string& dir) {
+  for (auto& f : forge_files(folder))
+    if (!have_dump(f, dir)) return true;
+  return false;
+}
+
+int forge_import(const std::string& path, const std::string& dir, const std::function<bool(const std::string&)>& wrote,
+                 bool missing) {
+  std::error_code ec;
+  std::vector<fs::path> files = forge_files(path);
   if (files.empty()) LOGW("[nav] no .forge files in %s", path.c_str());
   int n = 0;
   for (auto& f : files) {
+    if (missing && have_dump(f, dir)) continue;
     ForgeMap m;
     std::string name = f.stem().string();
-    if (!forge_read(f.string(), &m)) {
+    bool read = false;
+    try {
+      read = forge_read(f.string(), &m);
+    } catch (const std::bad_alloc&) {  // inside a game that has used up its memory
+    }
+    if (!read) {
       LOGW("[nav] can't read %s", f.string().c_str());
       continue;
     }
-    if (!m.triangles) {
-      LOGI("[nav] %s has no navmesh", name.c_str());
-      continue;
-    }
-    if (!m.breakers && !m.hay) {
-      LOGI("[nav] %s has no chase breakers and no hay: not a multiplayer map, left out", name.c_str());
-      continue;
-    }
-    if (name.rfind("DataPC_", 0) == 0) name = name.substr(7);
     fs::create_directories(dir, ec);
-    fs::path to = fs::path(dir) / (name + ".txt");
+    fs::path to = dump_of(f, dir);
+    name = to.stem().string();
+    if (!m.triangles || (!m.breakers && !m.hay)) {
+      LOGI("[nav] %s has %s", name.c_str(), m.triangles ? "no chase breakers and no hay: not a multiplayer map, left out" : "no navmesh");
+      if (!fs::exists(to, ec)) std::ofstream(fs::path(to).replace_extension(".none"));
+      continue;
+    }
     std::ofstream o(to, std::ios::binary);
     o << m.dump;
     o.close();

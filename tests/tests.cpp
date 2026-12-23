@@ -648,6 +648,23 @@ static void test_forge() {
     CHECK(part.triangles == 0);
   }
   std::filesystem::remove(path);
+  // A magic across two reads, and what a game's folder gives: once, and not the single player's maps next to it.
+  {
+    namespace fs = std::filesystem;
+    fs::path game = fs::temp_directory_path() / "acr_test_game", nav_dir = game / "nav";
+    fs::remove_all(game);
+    fs::create_directories(game / "multi");
+    std::string far = file;
+    far.insert(8, std::string((4u << 20) - 8 - 5, 'x'));
+    std::ofstream((game / "multi" / "DataPC_One.forge").string(), std::ios::binary) << far;
+    std::ofstream((game / "multi" / "DataPC_Menu.forge").string(), std::ios::binary) << "scimitar and no map";
+    std::ofstream((game / "DataPC_One.forge").string(), std::ios::binary) << file.substr(0, 60);
+    CHECK(forge_missing(game.string(), nav_dir.string()));
+    CHECK(forge_import(game.string(), nav_dir.string(), nullptr, true) == 1);
+    CHECK(fs::exists(nav_dir / "One.txt") && !fs::exists(nav_dir / "Menu.txt"));
+    CHECK(!forge_missing(game.string(), nav_dir.string()) && forge_import(game.string(), nav_dir.string(), nullptr, true) == 0);
+    fs::remove_all(game);
+  }
   // The recorded way into the haystack whose object is 9af91e9b.
   CHECK(hide_enter(0x9af91e9b) == std::vector<uint8_t>({4, 0x61, 7, 7, 0, 1, 0x24, 0, 0x9b, 0x1e, 0xf9, 0x9a}));
 }

@@ -136,15 +136,19 @@ void OnlineConfigServer::respond(Client& c) {
   // What a game with our client asks or tells about itself.
   auto question = path.find('?');
   const std::string what = path.substr(0, question);
-  const auto& answer = what == "/acr/breakers" ? on_breakers : what == "/acr/match" ? on_match : on_profile;
-  const bool from_game = question != std::string::npos && answer && (what == "/acr/profile" || what == "/acr/breakers" || what == "/acr/match");
+  const std::function<std::string(const std::string&, uint32_t, bool, int&)>* answer = nullptr;
+  if (what == "/acr/profile") answer = &on_profile;
+  if (what == "/acr/breakers") answer = &on_breakers;
+  if (what == "/acr/match") answer = &on_match;
+  if (what == "/acr/maps") answer = &on_maps;
+  const bool from_game = question != std::string::npos && answer && *answer;
   if (from_game) {
     // The header keeps web pages from changing a profile: a browser won't send it to another site.
     std::string head = c.buf;
     std::transform(head.begin(), head.end(), head.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
     bool console = head.find("\r\nx-acr-console: 1\r\n") != std::string::npos;
     r.type = "text/plain; charset=utf-8";
-    r.body = answer(path.substr(question + 1), c.from.ip, console, r.code);
+    r.body = (*answer)(path.substr(question + 1), c.from.ip, console, r.code);
   } else {
     r = handle(path, c.from.ip);
   }

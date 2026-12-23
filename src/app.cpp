@@ -70,7 +70,9 @@ struct App::Impl {
   std::thread import_thread;
   std::atomic<bool> import_busy{false}, import_stop{false};
   std::deque<std::string> imported;  // guarded by cmd_mu
-  void import_maps(const std::string& path);
+  void import_maps(const std::string& path, bool missing = false);
+  // GET /acr/maps from a game on this same PC: reads the maps the server doesn't have yet out of its files.
+  std::string maps_here(const std::string& query, uint32_t ip, bool console, int& code);
   void run_command(const std::string& line);
   // What the game's BOTS page shows, and GET /acr/match?name=<player>&bots=<n>&difficulty=<0-2>&... from it.
   int bots_in_match() const;
@@ -154,6 +156,9 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   };
   d_->http->on_match = [this](const std::string& query, uint32_t ip, bool console, int& code) {
     return d_->match_change(query, ip, console, code);
+  };
+  d_->http->on_maps = [this](const std::string& query, uint32_t ip, bool console, int& code) {
+    return d_->maps_here(query, ip, console, code);
   };
   d_->http->on_breakers = [this](const std::string& query, uint32_t ip, bool, int& code) {
     return d_->profiles.breakers(query, ip, code);
@@ -665,7 +670,24 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
   return match_text();
 }
 
-void App::Impl::import_maps(const std::string& path) {
+std::string App::Impl::maps_here(const std::string& query, uint32_t ip, bool console, int& code) {
+  code = 403;
+  if (!profiles.asker(query, ip)) return "error you are not signed in to this server under that name\n";
+  // Another PC's folder means nothing here, and nobody else should make the server read files.
+  if (!console || ((ip >> 24) != 127 && net::local_ip_towards(ip) != ip)) return "error the server is not on this PC\n";
+  std::string folder = parse_query(query)["folder"];
+  std::error_code ec;
+  code = 400;
+  if (!std::filesystem::is_directory(folder, ec)) return "error no such folder\n";
+  code = 200;
+  if (!ctx.cfg.bot_navmesh.empty()) return "ok the server has its own maps\n";
+  if (import_busy) return "ok reading\n";
+  if (!bots::forge_missing(folder, (std::filesystem::path(ctx.cfg.data_dir) / "nav").string())) return "ok nothing missing\n";
+  import_maps(folder, true);
+  return "ok reading\n";
+}
+
+void App::Impl::import_maps(const std::string& path, bool missing) {
   if (import_busy.exchange(true)) {
     LOGW("[bot] still reading maps from the last import");
     return;
@@ -673,12 +695,12 @@ void App::Impl::import_maps(const std::string& path) {
   if (import_thread.joinable()) import_thread.join();
   std::string dir = (std::filesystem::path(ctx.cfg.data_dir) / "nav").string();
   LOGI("[bot] reading maps from %s; the server keeps running meanwhile", path.c_str());
-  import_thread = std::thread([this, path, dir] {
+  import_thread = std::thread([this, path, dir, missing] {
     int n = bots::forge_import(path, dir, [this](const std::string& file) {
       std::lock_guard<std::mutex> lk(cmd_mu);
       imported.push_back(file);
       return !import_stop;
-    });
+    }, missing);
     LOGI("[bot] import finished: %d maps read into %s", n, dir.c_str());
     import_busy = false;
   });

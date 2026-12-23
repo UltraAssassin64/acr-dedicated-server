@@ -21,8 +21,10 @@ bool forge_read(const std::string& path, ForgeMap* out);
 
 // Writes <dir>/<map>.txt for a forge file, or for every map in a folder of them (DataPC_ACFE_Rhodes.forge ->
 // ACFE_Rhodes.txt). Returns how many maps it wrote. Takes about half a second per map: call it off the
-// server's own thread. `wrote` gets each finished file and returns false to stop there.
+// server's own thread. missing: only maps that <dir> doesn't have yet. `wrote` gets each finished file and returns false to stop there.
 int forge_import(const std::string& file_or_folder, const std::string& dir,
-                 const std::function<bool(const std::string& file)>& wrote = nullptr);
+                 const std::function<bool(const std::string& file)>& wrote = nullptr, bool missing = false);
+// Whether forge_import with `missing` would have something to do. Quick.
+bool forge_missing(const std::string& folder, const std::string& dir);
 
 }  // namespace acr::bots
