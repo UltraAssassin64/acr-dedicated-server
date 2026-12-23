@@ -33,6 +33,12 @@ class ProfileEditor {
  public:
   explicit ProfileEditor(ServerContext& ctx) : ctx_(ctx) {}
   void load_levels();
+  // Gives every bot account that has no XP yet a level, some of them a prestige, like a real player's.
+  // Kept in the account; `profile <bot> level <n>` changes it.
+  void fill_bots();
+  uint32_t xp_of(const Account& a) const;
+  // 1..50, 0 without a level table.
+  int level_of(const Account& a) const { return levels_.known() ? levels_.level(xp_of(a)) : 0; }
   // `profile ...` in the server window; args are the words after "profile". Returns lines to print.
   std::string command(const std::vector<std::string>& args);
   // GET /acr/profile?name=<player>[&level=|&prestige=|&xp=|&credits=<n>]. The caller must be that
@@ -50,7 +56,6 @@ class ProfileEditor {
   // Applies one field. False with a message in err when the value is not valid.
   bool set(Account& a, const std::string& field, const std::string& value, std::string& err);
   std::string describe(const Account& a) const;
-  uint32_t xp_of(const Account& a) const;
   ServerContext& ctx_;
   LevelTable levels_;
   std::map<uint32_t, uint32_t> revision_;  // pid -> edits since the server started

@@ -144,6 +144,9 @@ def main():
             Player("127.0.0.1", "EzioAuditore", "x", 18080); raise AssertionError("bot login accepted")
         except RmcError:
             pass
+        r = R(b.call(108, 3, u32(1, 1, 1, 1) + u32(1) + s_str("EzioAuditore")))   # a profile of its own
+        assert r.u32() == 1; r.u32(); r.str(); r.u32(); r.u32(); r.u64(); r.u32(); r.u8()
+        assert r.u32() >= 3000
         def look(name):
             r = R(b.call(108, 3, u32(1, 9, 5, 1, 2, 3, 4, 5) + u32(1) + s_str(name)))
             assert r.u32() == 1

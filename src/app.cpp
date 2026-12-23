@@ -190,6 +190,7 @@ bool App::start() {
     LOGW("game settings file %s missing: matches will not load. See README (Game settings).", c.gamesettings_path.c_str());
   }
   d_->profiles.load_levels();
+  d_->profiles.fill_bots();
   load_overrides(ctx);
   bool ok = d_->auth->start(c.bind_ip, c.auth_port) && d_->secure->start(c.bind_ip, c.secure_port) &&
             d_->nat->start();
@@ -454,6 +455,8 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.pid = a->pid;
     pc.name = a->name;
     pc.host = host;
+    pc.xp = profiles.xp_of(*a);
+    pc.level = (uint8_t)profiles.level_of(*a);
     if (session) {
       pc.session_id = session->id;
       pc.game_version = session->attr(100, pc.game_version);

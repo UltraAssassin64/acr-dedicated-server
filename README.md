@@ -139,6 +139,9 @@ default players on the same PC or network). The game loads the change within a f
 restart; during a match it waits until you are back in the menus. Players without this repository's
 `dinput8.dll` get it at their next login.
 
+Every bot gets a level, and some a prestige, the first time the server starts with it; the same command changes
+it (`profile <bot> level 30`) and the bot carries the new one the next time it joins.
+
 The game derives level and prestige from the total XP, with the level table in the game settings file.
 
 ## Connecting the PC version

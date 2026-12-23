@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include "bots/breakers.h"
 #include "core/log.h"
 #include "core/lzo.h"
@@ -107,6 +108,31 @@ int LevelTable::prestige(uint32_t total) const {
 void ProfileEditor::load_levels() {
   levels_.xp = read_level_table(ctx_.gamesettings);
   if (!levels_.known()) LOGW("[profile] no level table in the game settings file; set XP instead of level or prestige");
+}
+
+void ProfileEditor::fill_bots() {
+  if (!levels_.known()) return;
+  std::mt19937 rng{std::random_device{}()};
+  auto pick = [&](uint32_t lo, uint32_t hi) { return std::uniform_int_distribution<uint32_t>(lo, hi)(rng); };
+  const int last = levels_.max_level();
+  for (uint32_t pid : ctx_.store.bot_pids()) {
+    Account* a = ctx_.store.by_pid(pid);
+    if (!a || xp_of(*a)) continue;
+    uint32_t xp;
+    if (last < 2 || pick(1, 4) == 1) {
+      uint32_t from = levels_.xp_for_prestige((int)pick(1, 5));
+      xp = from + pick(0, levels_.xp.back() - 1);
+    } else {
+      int level = (int)pick((uint32_t)std::min(5, last - 1), (uint32_t)last - 1);
+      uint32_t from = levels_.xp_for_level(level), to = levels_.xp_for_level(level + 1);
+      xp = from + (to > from ? pick(0, to - from - 1) : 0);
+    }
+    auto& board = a->stats[kStatsBoard];
+    board[kXpStat].value = (int32_t)xp;
+    board[kPrestigeStat].value = levels_.prestige(xp);
+    ctx_.store.save(pid);
+    LOGI("[profile] new bot profile: %s", describe(*a).c_str());
+  }
 }
 
 uint32_t ProfileEditor::xp_of(const Account& a) const {

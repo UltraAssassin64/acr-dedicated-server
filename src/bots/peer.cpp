@@ -43,6 +43,7 @@ static const char kPlayerCreate[] =
     "000000000000";
 static const char kSoundCreate[] = "01000100";
 static const char kPlayerDs1[] = "c000000000400000000000";
+// m_GamerCard (ds2 member 7: u32 total XP, 4 x u8 one per kind of match) and the start of m_SkinData.
 static const char kPlayerDs2First[] = "88000000000000000089ff029ffc";
 static const char kPlayerDs2Second[] = "8468404030017fc080";
 static const char kPlayerDs2Third[] = "9408";
@@ -1259,7 +1260,9 @@ void Peer::create_objects_c() {
   out.push_back(create(sound_, unhex(kSoundCreate)));
   out.push_back(update(nsm_, 2, {0xa4, 0x00}));
   out.push_back(update(chatter_, 2, chatter));
-  out.push_back(update(player_, 2, unhex(kPlayerDs2First)));
+  auto card = unhex(kPlayerDs2First);
+  for (int i = 0; i < 4; i++) card[1 + i] = uint8_t(cfg_.xp >> (8 * i)), card[5 + i] = cfg_.level;
+  out.push_back(update(player_, 2, card));
   out.push_back(update(nsm_, 2, {0xa0, 0x00}));
   send_msgs(out);
   LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);

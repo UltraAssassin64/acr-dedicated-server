@@ -73,6 +73,8 @@ std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim);
 struct PeerConfig {
   uint32_t pid = 0;
   std::string name;
+  uint32_t xp = 0;          // total XP, which other games turn into a level
+  uint8_t level = 0;        // 1..50, what their player lists show
   net::Endpoint host;       // the host game's peer socket (port 3074)
   uint32_t session_id = 0x1000;       // the match's game session id: the host refuses any other
   uint32_t game_version = 0x2FD3F198;  // session attribute 100
