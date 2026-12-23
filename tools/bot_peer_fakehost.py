@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 (hands the bot its target when it stands on a roof), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -84,6 +84,12 @@ def skins_used(*picks,left=0):  # NetGameInfo's list of characters in use: (char
     return b"\x02"+struct.pack("<I",0x06400001)+b"\x02\x88"+struct.pack("<H",len(d))+d+b"\0"
 TAKEN=int(os.environ.get("TAKEN","0"),16)  # the host's own character
 SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pick
+CIVILIANS=[(r*math.cos(6.2832*(i+r/20)/n),r*math.sin(6.2832*(i+r/20)/n)) for r,n in ((7,18),(9.5,24)) for i in range(n)] if os.environ.get("CIVILIANS") else []
+def npc_place(x,y,speed=0):  # 6 bits, u8 speed, s16 x, s16 y, 2 bits
+    v=0x27
+    for b in struct.pack("<Bhh",int(speed*40),round(x*100),round(y*100)): v=v<<8|b
+    return (v<<2).to_bytes(6,"big")
+contested=[0.0,b""]; civil=[False]; helped=[0]; hosts_help=[0.0]
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
 # FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
@@ -209,6 +215,8 @@ def handle(m):
             a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
             print("BOT HITS", "stun" if a[23]&8 else "kill", hex(u32(a,0)), "at", [v/100 for v in at], "host", fight_pos)
             verdicts.append((time.time(),a))
+            if os.environ.get("CONTEST") and not contested[0]:  # the host's player stuns the bot in the same moment
+                contested[0]=time.time(); print("CONTEST that kill")
         elif meth==122:
             print("ASK SPAWN", m[17:].hex())
             rsend(bundle([bytes.fromhex("0a0100070800000100c000")+m[11:15]+bytes.fromhex("7c00")+bytes.fromhex("0ef49a0f8180000000")]))
@@ -339,12 +347,21 @@ while time.time()<t_end:
         if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)
-        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") else 0))
+        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") and not os.environ.get("DROP") else 0))
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>2.5: tucked[0]=(tucked[0][0],tucked[0][1],bot_pos[-1])
         if TUCK and len(tucked)==1 and len(tucked[0])==3 and tucked[0][2]: pos=(tucked[0][2][0],tucked[0][2][1],0.0)
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>3: tucked.append(1); print("HOST JUMPS IN TOO"); host_transition(1,tucked[0][1])
+        if os.environ.get("HELP") and el>20 and bot_pos:
+            if not hosts_help[0]:
+                hosts_help[0]=time.time(); hosts_help.append((bot_pos[-1][0]+6,bot_pos[-1][1])); print("STUN the host's player")
+                rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<IIfHfII",0x05c00201,0x05c00001,el+100.4,43,el+100,0,0)+bytes.fromhex("01000800109800000000")
+                      +struct.pack("<6h",int(hosts_help[1][0]*100),int(hosts_help[1][1]*100)+150,0,int(hosts_help[1][0]*100),int(hosts_help[1][1]*100),0)+bytes.fromhex("ff8100000000000100")+b"\x01")
+            pos=(*hosts_help[1],0.0)
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
-        if FIGHT and el>5 and not hunted[0]:
+        if CIVILIANS and not civil[0]:
+            civil[0]=True
+            for i,(x,y) in enumerate(CIVILIANS): rsend(b"\x12"+struct.pack("<II",0x06000100+i,HOST)+b"\x02\x01"+npc_place(x,y)+b"\0"*24)
+        if FIGHT and (bot_pos and bot_pos[-1][3]>2 if os.environ.get("DROP") else el>5) and not hunted[0]:
             hunted[0]=True; print("CONTRACT", FIGHT)
             if FIGHT=="stun" or RUNNER: rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
             if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended
@@ -375,8 +392,20 @@ while time.time()<t_end:
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
         rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("0000000000000000"+("3040" if os.environ["STUN"]=="hack" else "0100")+"080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
+    if stunned[0] and os.environ.get("REVIVE") and not helped[0] and time.time()-stunned[0]>2:
+        helped[0]=1; print("HELP the bot up")
+        rsend(bytes.fromhex("0a7a00073000000100c0000100400660000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("02000001"))
+    if contested[0] and contested[1]==b"" and len(contested)==2 and time.time()-contested[0]>0.2:
+        contested.append(1)
+        contested[1]=struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("0000000000000000010008001098000000002b00a041a40119007f42a401ffada1000000000100")
+        rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+contested[1])
     while verdicts and time.time()-verdicts[0][0]>(6.5 if verdicts[0][1][18]==0x26 else 0.45):  # the real host answers a hit after 0.45 s, a poison when it works
         a=verdicts.pop(0)[1]
+        if contested[1]:  # as recorded: the kill counts as contested (8), the stun is called off (4)
+            v,back=contested[1],contested[0]; contested[1]=b""
+            rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<I",0x05c00101)+a[:4]+a[6:10]+a[4:]+b"\x08")
+            rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+v[:4]+v[6:10]+v[4:]+b"\x04")
+            continue
         rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<I",0x05c00101)+a[:4]+a[6:10]+a[4:]+b"\x01")
     if t_join and os.environ.get("POISON") and not poisoned and time.time()-t_join>14 and jsig is not None:
         poisoned.append(struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<fIf",500,0,506.5)+bytes.fromhex("26000090109000000000370967080000700868080000ff8100000000000100")); poisoned.append(time.time())

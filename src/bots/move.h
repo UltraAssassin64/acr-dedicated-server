@@ -59,9 +59,13 @@ struct HitMotion {
   uint32_t leave_ms = 0, left_ms = 0;  // steps back between these
   float back = 0;                      // metres
   uint32_t end_ms = 2000;              // free to go
+  bool drop = false;                   // from above: through the air until reach_ms
 };
 HitMotion hit_motion(bool stun, bool behind);
 HitMotion finish_motion();  // onto a body and back off it
+// From a roof onto the victim and on past it, as recorded once: 8.4 m down, 4.1 m across.
+HitMotion drop_motion();
+float drop_height(float from, float to, uint64_t ms);
 // Metres from where the attacker stood toward the victim, `d` metres away, `ms` after the hit.
 float hit_offset(const HitMotion& m, float d, uint64_t ms);
 

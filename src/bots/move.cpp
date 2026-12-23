@@ -182,6 +182,14 @@ HitMotion hit_motion(bool stun, bool behind) {
 
 HitMotion finish_motion() { return {700, 1650, 2000, 0.45f, 2000}; }
 
+HitMotion drop_motion() { return {1100, 1100, 1750, -1.5f, 2300, true}; }
+
+float drop_height(float from, float to, uint64_t ms) {
+  float t = float(ms) / 1000, top = from + 0.47f;
+  if (t < 0.3f) return from + 0.47f * std::min(1.0f, t / 0.2f);
+  return top - (top - to) * std::pow(std::min(1.0f, (t - 0.3f) / 0.8f), 1.5f);
+}
+
 float hit_offset(const HitMotion& m, float d, uint64_t ms) {
   if (!m.reach_ms) return 0;
   if (ms < m.reach_ms) return d * float(ms) / float(m.reach_ms);

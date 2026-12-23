@@ -12,6 +12,7 @@
 #include "bots/navgraph.h"
 #include "bots/abilities.h"
 #include "bots/climbs.h"
+#include "bots/crowd.h"
 #include "bots/forge.h"
 #include "bots/hiding.h"
 #include "bots/move.h"
@@ -597,6 +598,45 @@ static void test_climbs() {
   CHECK(read_climbs("climb 0 0 0 0 0 0 0\nsay 0 22 0102\nend\n").empty());
 }
 
+static void test_tidy_climb() {
+  using namespace acr::bots;
+  auto at = [](uint32_t ms, float x, float y) { ClimbStep s; s.ms = ms, s.ground = true, s.x = x, s.y = y, s.z = 5; return s; };
+  LearnedClimb c;
+  ClimbStep up;
+  up.method = 41, up.args = {1, 0, 1};
+  // Up, a round over the roof back to where it began, then a bend.
+  c.steps = {up, at(1000, 0, 0), at(2000, 3, 0), at(4000, 3, 3), up, at(6000, 0.1f, 0), at(7000, 1, 1.5f), at(8000, 3, 0)};
+  c.steps[4].ms = 5000;
+  tidy_climb(&c, [](const float*, const float*) { return true; });
+  CHECK(c.steps.size() == 3 && c.steps[1].x == 0 && c.steps[2].x == 3 && c.ms() < 3200);
+  LearnedClimb wall;
+  wall.steps = {at(0, 0, 0), at(1000, 1, 1), at(2000, 2, 0)};
+  tidy_climb(&wall, [](const float*, const float*) { return false; });
+  CHECK(wall.steps.size() == 3 && wall.ms() == 2000);
+}
+
+static void test_crowd() {
+  using namespace acr::bots;
+  auto b = [](const char* h) { return acr::bots::unhex(h); };
+  float x, y, v;
+  CHECK(read_npc_place(b("9d301047d8c8").data(), 6, &x, &y, &v) && std::fabs(x - 43.56f) < 0.01f && std::fabs(y - 130.46f) < 0.01f && std::fabs(v - 1.9f) < 0.01f);
+  CHECK(!read_npc_place(b("8b54").data(), 2, &x, &y, &v) && !read_npc_place(b("8b9b4deb3e63").data(), 6, &x, &y, &v));
+  Crowd c;
+  c.on_place(1, b("9d301047d8c8").data(), 6, 1000, true);
+  CHECK(c.near_to(43.56f, 130.46f, 0.1f, 5000).size() == 1);  // which way it goes isn't known yet: there
+  c.on_place(1, b("9d309053b8c8").data(), 6, 3200, false);    // 51.56, 130.70
+  auto p = c.near_to(51.56f, 130.7f, 3, 3200);
+  CHECK(p.size() == 1 && std::fabs(p[0].x - 50.06f) < 0.1f && p[0].vx > 1.8f);  // 1.5 m short of what was said
+  CHECK(c.near_to(51.56f, 130.7f, 8, 9000)[0].vx == 0);                        // not heard of for long
+  c.on_gone(1);
+  CHECK(!c.size());
+  Bump hit;
+  float me[3] = {0, 0, 0}, way[6] = {5, 0, 0, 5, 5, 0};
+  CHECK(first_bump(me, way, 2, 2, 8, {{3, 0.2f, 0, 0}}, &hit) && hit.at > 2 && hit.at < 2.6f && hit.ux == 1);
+  CHECK(first_bump(me, way, 2, 2, 8, {{5.2f, 3, 0, 0}}, &hit) && hit.uy == 1);
+  CHECK(!first_bump(me, way, 2, 2, 8, {{3, 1, 0, 0}, {-1, 0, 0, 0}, {3, 0, 0, 1.5f}}, &hit));  // aside, behind, gone by then
+}
+
 // A forge file with one map: a World, a navmesh of two triangles with one link, and a chase breaker.
 static void test_forge() {
   using namespace acr::bots;
@@ -1010,6 +1050,8 @@ int main() {
   test_forge();
   test_learned();
   test_climbs();
+  test_tidy_climb();
+  test_crowd();
   test_friend_requests();
   test_internet_addresses();
   test_sha256();

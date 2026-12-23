@@ -19,6 +19,9 @@ constexpr uint8_t kHitHack = 0x30, kHitHackSilent = 0x32;  // args[18]
 // A ground finish: somebody else killed our target, and we stab the body. The host gives every hunter of the victim
 // a contract for it that lasts 5 s.
 constexpr uint8_t kHitFinish = 6;
+// A kill from above: the attacker jumps down onto its victim.
+constexpr uint8_t kHitDrop = 2;
+std::vector<uint8_t> drop_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy);
 std::vector<uint8_t> finish_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& body, float fx, float fy);
 // Where a body lies after a kill, and which way it faces there: the animation throws it 1.5 m on, away from the
 // killer (seven of eight recorded bodies).

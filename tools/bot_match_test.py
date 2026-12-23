@@ -23,6 +23,11 @@ RUNS = {
     "killed, then called off": ({"REFUSE": "1"}, {"join", "spawn", "killed", "refused", "leave"}),
     "a crowd handed over at once": ({"CROWD": "30"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
+    "kills a target that fights back": ({"FIGHT": "kill", "CONTEST": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "stunned, then helped up": ({"STUN": "1", "REVIVE": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
+    "helps a stunned teammate up": ({"TEAM": "mate", "HELP": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "walks round civilians to its target": ({"FIGHT": "kill", "CIVILIANS": "1", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "jumps down on its target": ({"FIGHT": "kill", "DROP": "1", "SAVED": "roof", "BREAKERS": "none", "HOST_AT": "11,5,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hacked by its target": ({"STUN": "hack", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -97,6 +102,11 @@ end
 """ % ("00" * 13 + "14ec71500000007d00000000000000803f00ffffffff000000000d")
 
 
+# The same up onto a roof, with a few steps to and fro there.
+ROOF_CLIMB = SAVED_CLIMB.replace(" 3.00", " 5.00").replace("at 2500 0 9.00 5.00 0.00", "".join(
+    "at %d 1 %.2f 5.00 5.00\n" % (2000 + 200 * i, 8 + 0.1 * i) for i in range(1, 30)) + "at 9000 0 9.00 5.00 0.00").replace("say 2500", "say 9000")
+
+
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
     longer = 12 if "CLIMBER" in env or "SAVED" in env or env.get("BREAKERS") == "shut" else 0
@@ -107,10 +117,10 @@ def run(server, tmp, n, env, out):
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
         f.write("bot_near = 40\n")
-        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env:
+        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
-                100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env else 50))
+                100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50))
             flat_map(os.path.join(folder, "flat.txt"))
         else:
             f.write("bot_attack = off\n")
@@ -120,11 +130,11 @@ def run(server, tmp, n, env, out):
         os.makedirs(os.path.join(folder, "data", "spots"))
         with open(os.path.join(folder, "data", "spots", "flat.txt"), "w") as f:
             for i in range(30):
-                f.write("spot %d %d 0 0461070700012400%02x000000\n" % (-20 + i % 6 * 15, -30 + i // 6 * 15, i + 1))
+                f.write("spot %d %d 0 0461070700012400%02x000000\n" % (-50 + i % 6 * 20, -30 + i // 6 * 15, i + 1))
     if "SAVED" in env:
         os.makedirs(os.path.join(folder, "data", "climbs"))
         with open(os.path.join(folder, "data", "climbs", "flat.txt"), "w") as f:
-            f.write(SAVED_CLIMB)
+            f.write(ROOF_CLIMB if env["SAVED"] == "roof" else SAVED_CLIMB)
     dump = os.path.join(folder, "dump.txt")
     with open(os.path.join(folder, "host.txt"), "w") as host_out, open(os.path.join(folder, "server.txt"), "w") as srv_out:
         host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), str(42 + longer)],
@@ -303,6 +313,52 @@ def check_strides(log):
     return out
 
 
+def check_new_moves(log, env):
+    """Helping up and being helped, a jump onto the target, and the way round people who stand about."""
+    out = {}
+    calls = lambda n: [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == n]
+    spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
+    spots = [(ms, p) for ms, p in spots if p]
+    if "REVIVE" in env:
+        hit = next(ms for ms, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 40)
+        up = [ms - hit for ms, a in calls(41) if a == b"\x01\0\0" and ms > hit]
+        if not up or not 3000 <= up[0] <= 4000:
+            out["should have been up 1.3 s after it was helped: %s" % up] = 1
+    if "CONTEST" in env:
+        # It goes on with its kill: no standing up, no new body for the other games.
+        hit = calls(40)[0][0] if calls(40) else None
+        broke = [(ms - hit, n) for n in (24, 25, 41) for ms, _ in calls(n) if hit and 0 < ms - hit < 3000]
+        if hit is None or broke or not any(who == "S" and m[0] == 10 and mm.u16(m, 15) == 90 and m[-1] == 4 for _, who, m in log):
+            out["should have gone on with its contested kill: %s" % broke] = 1
+    if "HELP" in env:
+        said = [a for _, a in calls(42)]
+        if len(said) != 1 or len(said[0]) != 15 or said[0][:7].hex() != "0100c005090000" or not 1.2 < struct.unpack_from("<f", said[0], 11)[0] - struct.unpack_from("<f", said[0], 7)[0] < 1.4:
+            out["should have helped its teammate up: %s" % [a.hex() for a in said]] = 1
+    if "DROP" in env:
+        hits = [(ms, a) for ms, a in calls(40)]
+        if not hits or hits[0][1][14:24].hex() != "000080bf020001021090"[:20]:
+            out["should have jumped on its target: %s" % [a.hex() for _, a in hits]] = 1
+        elif not any(hits[0][0] + 1000 < ms < hits[0][0] + 1400 and abs(p[0] - 11) < 0.5 for ms, p in spots):
+            out["didn't land on its target"] = 1
+    if "CIVILIANS" in env:
+        import math
+        people = [(r * math.cos(6.2832 * (i + r / 20) / n), r * math.sin(6.2832 * (i + r / 20) / n)) for r, n in ((7, 18), (9.5, 24)) for i in range(n)]
+        near = min((math.dist(p, q), p) for _, p in spots for q in people)
+        if near[0] < 0.6:
+            out["walked through somebody: %.2f m at %s" % near] = 1
+        still, last = 0, None
+        for ms, p in spots:
+            if last and math.dist(p, last[1]) < 0.3:
+                still = max(still, ms - last[0])
+            else:
+                last = (ms, p)
+            if math.hypot(*p) < 3:
+                break
+        if still > 3000:
+            out["stood about for %.1f s on the way to its target" % (still / 1000)] = 1
+    return out
+
+
 def main():
     server = os.path.abspath(sys.argv[1])
     with open(mm.PROFILE) as f:
@@ -323,6 +379,9 @@ def main():
             # The profile is about one match, so it stops where the next one begins.
             end = next((i for i, (_, who, m) in enumerate(log) if "REMATCH" in env and who == "S" and m[0] == 2 and m[6:] == b"\xa1\0"), len(log))
             problems, notes = mm.check(log[:end], 2, profile)
+            # Revives came after the profile was recorded; check_new_moves knows how they go.
+            for p in [p for p in problems if ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p)]:
+                del problems[p]
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
@@ -342,7 +401,7 @@ def main():
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
             elif wanted_stun is not None and "RUNNER" not in env and "KEEP" not in env and (not hits or any(
-                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > 2.4 for h in hits)):
+                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > (4.6 if "DROP" in env else 2.4) for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
             if others != 1:
@@ -400,6 +459,7 @@ def main():
                 problems["didn't save the hiding spot"] = 1
             problems.update(check_abilities(log, env))
             problems.update(check_strides(log))
+            problems.update(check_new_moves(log, env))
             if "TEAM" in env:
                 # The team opposite the host's, a character, then a spawn point, one at the start of each round.
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))

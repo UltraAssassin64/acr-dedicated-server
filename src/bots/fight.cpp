@@ -56,6 +56,14 @@ std::vector<uint8_t> finish_args(uint32_t victim, float now_s, const Spot& attac
   return a;
 }
 
+std::vector<uint8_t> drop_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy) {
+  auto a = hit_args(victim, now_s, attacker, victim_at, fx, fy, false);
+  a[16] = 0x80, a[17] = 0xbf;  // -1 where others have the time of a late hit
+  a[18] = kHitDrop;
+  for (int i = 0; i < 4; i++) a[20 + i] = uint8_t(0x90100201u >> 8 * i);
+  return a;
+}
+
 Body body_after(const std::vector<uint8_t>& args) {
   Body b;
   if (args.size() < 43) return b;

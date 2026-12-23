@@ -11,6 +11,7 @@
 #include "bots/abilities.h"
 #include "bots/breakers.h"
 #include "bots/climbs.h"
+#include "bots/crowd.h"
 #include "bots/fight.h"
 #include "bots/hiding.h"
 #include "bots/skill.h"
@@ -370,6 +371,14 @@ class Peer {
   bool keep_route(const float* me, const float* to, const std::vector<float>& way, const std::vector<NavShut>& shut);
   bool player_pos(uint32_t player, float* p) const;
   uint64_t coming_until_ = 0, blocked_at_ = 0;
+  Crowd crowd_;                           // the civilians
+  bool steer_clear(uint64_t now, float pace, uint32_t prey);
+  uint64_t steered_at_ = 0, slow_until_ = 0;
+  bool steered_ = true;
+  void note_stall(uint64_t now);
+  float still_[2] = {0, 0};
+  uint64_t still_since_ = 0;
+  bool still_told_ = false;
   float goal_[2] = {0, 0};
   bool chasing_ = false, running_ = false;
   // attacking
@@ -445,7 +454,9 @@ class Peer {
   size_t climb_i_ = 0;
   bool climb_ground_ = false;
   void watch_climb(uint32_t player, float x, float y, float z);
-  bool go_climb(uint64_t now, const float* away_from);
+  bool go_climb(uint64_t now, const float* away_from, const float* toward = nullptr);
+  uint64_t climbed_at_ = 0, climb_asked_ = 0;
+  uint32_t climb_to_ = 0;                   // the target it climbs for
   void climb_step(uint64_t now);
   std::vector<uint8_t> route_jump_;  // per waypoint of route_; empty = all on foot
   bool leaping_ = false;             // between leap_from_ and leap_to_
@@ -495,6 +506,7 @@ class Peer {
   float hit_from_[3] = {0, 0, 0}, hit_to_[3] = {0, 0, 0};
   uint64_t hit_at_ = 0;                   // our last own attack
   uint32_t hit_victim_ = 0;
+  bool hit_open_ = false;                 // the host hasn't said yet whether it counts
   bool hit_stun_ = false, stun_told_ = true;
   bool poison(uint64_t now, uint32_t victim, const float* at);
   // Ground finishes: bodies of players somebody else killed.
@@ -506,6 +518,19 @@ class Peer {
   };
   std::map<uint32_t, Fallen> fallen_;
   uint32_t finish_ = 0;                     // whose body we are going to
+  // Helping stunned teammates up, and being helped.
+  static constexpr uint64_t kReviveMs = 1300;
+  struct Stunned {
+    uint64_t at = 0;
+    bool considered = false;
+  };
+  std::map<uint32_t, Stunned> stunned_;
+  uint32_t revive_ = 0;                     // whom we are going to
+  uint64_t revive_until_ = 0, up_at_ = 0;   // we kneel until then; a teammate has us up then
+  void pick_revive(uint64_t now, bool busy);
+  void revive(uint64_t now);
+  bool drop_kill(uint64_t now);             // from a roof
+  bool landed_ = true;
   void pick_finish(uint64_t now);
   void finish(uint64_t now);
   uint64_t careful_at_ = 0;                 // last time it decided whether to take care (the stealth dial)

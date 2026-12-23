@@ -6,6 +6,7 @@
 // to one match. Bots repeat what a player did, from the moment it left the ground until it is back, with their
 // own times and numbers.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +43,10 @@ class ClimbWatch {
   std::vector<uint8_t> up_;  // a 41 just before the start
   uint64_t up_at_ = 0;
 };
+
+// Leaves out what a player did on the roofs without getting anywhere: rounds back to a place they had been, and
+// bends where one can walk straight (straight(a, b): there is ground all along).
+void tidy_climb(LearnedClimb* c, const std::function<bool(const float*, const float*)>& straight);
 
 constexpr uint32_t kMaxClimbMs = 150000;
 

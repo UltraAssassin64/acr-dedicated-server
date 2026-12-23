@@ -64,7 +64,7 @@ enum : uint8_t {
   kRmcResponse = 11, kFetch = 13, kBundle = 15, kMigration = 17, kCreateDuplica = 18, kCreatePromote = 19,
   kGetParticipants = 20, kParticipants = 21, kEos = 0xff,
 };
-enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28,
+enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28, kClsNpc = 24,
                   kClsCloud = 29, kClsAbilities = 30,
                   kClsChatter = 35 };
 static constexpr uint8_t kVport = 0x11;      // DO stream, port 1
@@ -882,8 +882,8 @@ static const uint64_t kEscapeMs = 8000;
 // and NPCs' own state, scores, anti-cheat data.
 static bool expected_call(uint16_t method) {
   static const std::set<uint16_t> ok = {2,  4,  14, 15, 17, 18, 21, 22, 24, 25, 26, 27, 28,  30,  31,  33,  34,  35,
-                                        36, 37, 38, 39, 128, 129, 40,  41,  52,  58,
-                                        59, 60, 61, 71, 73, 84, 90, 91, 97, 100, 119, 124, 142, 143, 144, 146, 148};
+                                        36, 37, 38, 39, 128, 129, 40,  41,  42, 52, 53, 55, 58,
+                                        59, 60, 61, 71, 73, 84, 90, 91, 96, 97, 100, 119, 124, 142, 143, 144, 146, 148};
   return ok.count(method) != 0;
 }
 
@@ -984,7 +984,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
     }
     case kCreateDuplica: {
       uint32_t obj = rd32(m, 1), cls = obj >> 22;
-      if (cls == kClsIdGen) {
+      if (cls == kClsNpc) {
+        if (m.size() > 16 && m[10] == 1) crowd_.on_place(obj, &m[11], m.size() - 11, now_, true);
+      } else if (cls == kClsIdGen) {
         auto c = rmc_call(0x800, obj, 4, {0x00, 0x01, 0x00, 0x00});
         idgen_calls_[rd16(c, 1)] = obj;
         idgen_asked_++;
@@ -1032,6 +1034,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       if (method == 27) {
         down_until_[target] = now_ + 4000;  // S2C_PostRespawn: back, leave it a moment
         hidden_.erase(target);
+        if (chaser_ && target == chaser_) end_chase("the chaser is somewhere else now");  // killed, or teleported
       }
       if (method == 21 && target != player_) on_hide_move(target, args);
       if (learn_climbs_ && on_nav_ && target != player_ && target >> 22 == kClsPlayer) {
@@ -1060,6 +1063,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           bool poison = args.size() > 18 && args[18] == 0x26;  // else an aimed shot
           if (poison) drops_at_ = now_ + uint64_t(hit_delay(args) * 1000);
           LOGI("[bot %s] %s by %08x, %.1f s left", cfg_.name.c_str(), poison ? "poisoned" : "aimed at", target, double(hit_delay(args)));
+        } else if (hit_open_ && target == hit_victim_ && now_ - hit_at_ < 1500) {
+          // Our victim fought back in the same moment: a contested kill. The game plays that as one scene, so we go on
+          // with ours until the host says whose hit counts. Its verdict on this one comes with the one on ours.
+          LOGI("[bot %s] %08x contests our %s", cfg_.name.c_str(), target, hit_stun_ ? "stun" : "kill");
         } else {
           on_hit(target, args);
         }
@@ -1077,9 +1084,12 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           break;
         }
         if (counts && !is_stun(hit)) fallen_[victim] = {body_after(hit), attacker, now_, 0, false};
+        if (counts && is_stun(hit)) stunned_[victim] = {now_, false};
+        else if (counts) stunned_.erase(victim);
         if (counts) hidden_.erase(victim);
         if (counts) down_until_[victim] = now_ + (is_stun(hit) ? 9000 : 15000);
         if (attacker == player_ && victim == hit_victim_) {
+          hit_open_ = false;
           LOGI("[bot %s] our %s of %08x %s", cfg_.name.c_str(), hit_stun_ ? "stun" : "kill", victim,
                counts ? "counts" : "was called off by the host");
           if (!counts) {
@@ -1093,6 +1103,16 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           else undo_hit(attacker, hit, out);
         } else if (victim == chaser_ && counts) {
           end_chase("the chaser was hit");
+        }
+      } else if (method == 96 && args.size() >= 12 && args[11]) {
+        // M2A_DispatchInteractionStateUpdate {u32 who, u32 whom, u16 2, u8 kind 0, u8 state}: the host lets a stunned
+        // player's teammate pull them up (1), and says when it is done (3), 1.25 s later.
+        uint32_t helper = rd32(args, 0), helped = rd32(args, 4);
+        stunned_.erase(helped);
+        if (auto d = down_until_.find(helped); d != down_until_.end()) d->second = now_ + 2500;
+        if (helped == player_ && stun_step_) {
+          if (!up_at_) LOGI("[bot %s] %08x helps us up", cfg_.name.c_str(), helper);
+          up_at_ = args[11] == 3 ? now_ : now_ + kReviveMs + 200;
         }
       } else if (method == 73 && args.size() >= 8 && player_ && rd32(args, 4) == player_) {
         // U2A_NotifyChase {u32 chaser, u32 prey}. The prey decides when a chase is over: until it says
@@ -1143,6 +1163,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       break;
     }
     case kUpdate:
+      if (rd32(m, 1) >> 22 == kClsNpc) {
+        if (m.size() > 11 && m[5] == 1) crowd_.on_place(rd32(m, 1), &m[6], m.size() - 6, now_, false);
+        break;
+      }
       // The host player's m_MainTargetData (ds2 member 13, alone in the update: 8e + u32 + 00).
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() >= 11 && m[5] == 2 && m[6] == 0x8e) {
         host_target_ = rd32(m, 7);
@@ -1237,7 +1261,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       break;
     case kDelete: {
-      if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1));
+      if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1)), crowd_.on_gone(rd32(m, 1));
       if (m.size() >= 5)
         if (auto c = clouds_.find(rd32(m, 1)); c != clouds_.end() && c->second.cloud.kind == kTripwireCloud) clouds_.erase(c);
       uint32_t obj = rd32(m, 1);
@@ -1287,6 +1311,7 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   if (stun) {
     stunned_at_ = now_;
     stun_step_ = 1;
+    up_at_ = 0;
     escape_sent_ = false;
     stunner_ = attacker;
     LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), attacker);
@@ -1471,8 +1496,12 @@ void Peer::forget_match() {
   throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = 0;
   costume_at_ = 0, costume_on_ = false;
   watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
+  crowd_.clear(), slow_until_ = still_since_ = 0;
+  stunned_.clear(), revive_ = 0, revive_until_ = up_at_ = 0, landed_ = true;
+  climb_to_ = 0, climbed_at_ = climb_asked_ = 0;
   breakers_.clear(), passing_ = passed_ = 0;
   hidden_.clear(), hiding_ = tucked_ = pushed_ = checking_ = false, looks_ = hide_step_ = 0;
+  hit_open_ = false;
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
   route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = nav_checked_at_ = 0, on_nav_ = false;
@@ -1905,22 +1934,26 @@ void Peer::timers(uint64_t now) {
       escape_sent_ = true;
       send_msgs({rmc_call(0x807, game_info_, 71, escape_args(player_, stunner_, 4, 0, session_time(now), 1))});
     }
-    if (stun_step_ == 1 && now - stunned_at_ >= 2200) {
+    bool helped = up_at_ && now >= up_at_;
+    if (stun_step_ == 1 && (now - stunned_at_ >= 2200 || helped)) {
       stun_step_ = 2;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010080"))});
     }
-    if (stun_step_ == 2 && now - stunned_at_ >= 6500) {
+    if (stun_step_ == 2 && (now - stunned_at_ >= 6500 || helped)) {
       stun_step_ = 0;
+      up_at_ = 0;
       bits_ = 0;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
                  transition(2, session_time(now), unhex("04bb01"))});
-      LOGI("[bot %s] up again after the stun", cfg_.name.c_str());
+      LOGI("[bot %s] up again after the stun%s", cfg_.name.c_str(), helped ? ", with a teammate's help" : "");
     }
     if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
       post_respawn_step_ = 2;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
     chase_timer(now);
+    revive(now);
+    note_stall(now);
     if (now - target_picked_at_ >= 1000) pick_target(now);
     fight(now);
     use_abilities(now);
@@ -2327,7 +2360,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     body_.t = t;
   }
   // Real players send only their position from inside a hiding spot or on a wall.
-  body_.ground = !hide_step_ && !(climbing_ && !climb_ground_);
+  body_.ground = !hide_step_ && !(climbing_ && !climb_ground_) &&
+                 !(hit_motion_.drop && busy_hitting(now) && now - hit_at_ < hit_motion_.reach_ms);
   // As real victims do: from the hit until 2.2 s into a stun, or until the respawn.
   body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1 ||
                  (busy_hitting(now) && now - hit_at_ >= 100);
@@ -2583,7 +2617,8 @@ bool Peer::nav_new_goal(uint64_t now) {
   goal_at_ = now;
   route_.clear();
   route_i_ = 0;
-  if (roll(my_skill().climbs) && go_climb(now, nullptr)) return true;
+  // The highest setting takes every climb it can, for tests and for fun.
+  if (roll(my_skill().climbs >= 100 ? 100 : my_skill().climbs / 8) && go_climb(now, nullptr)) return true;
   float p[3];
   for (int i = 0; i < 10; i++) {
     if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
@@ -2600,7 +2635,7 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
   goal_at_ = now;
   if (roll(my_skill().hide) && nav_hide(from)) return true;
   if (roll(my_skill().breakers) && nav_breaker(from)) return true;
-  if (roll(my_skill().climbs) && go_climb(now, from)) return true;
+  if (go_climb(now, from)) return true;
   float p[3], best[3] = {0, 0, 0}, top = -1e9f;
   float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
   for (int i = 0; i < 200; i++) {
@@ -2645,13 +2680,116 @@ void Peer::hit_step(uint64_t now) {
   if (!m.reach_ms || d < 0.05f) return;
   uint64_t t = now - hit_at_;
   float s = hit_offset(m, d, t);
+  if (m.drop) {
+    if (t >= 1030 && !landed_) landed_ = true, send_msgs({rmc_call(0x3007, player_, 41, unhex("010081"))});
+    if (t < m.reach_ms) {
+      body_.x = hit_from_[0] + dx / d * s, body_.y = hit_from_[1] + dy / d * s;
+      body_.z = drop_height(hit_from_[2], hit_to_[2], t);
+      return;
+    }
+  }
   float x = hit_from_[0] + dx / d * s, y = hit_from_[1] + dy / d * s;
   float z = hit_from_[2] + (hit_to_[2] - hit_from_[2]) * std::max(0.0f, std::min(1.0f, s / d)), h;
   if (on_nav_) {
     if (nav_map().height(x, y, z, 1.2f, &h)) z = h;
-    else if (t >= m.leave_ms) return;  // no ground behind us
+    else if (t >= m.leave_ms) return;  // no ground there
   }
   body_.x = x, body_.y = y, body_.z = z;
+}
+
+// Somebody is about to be in the way: walks round them, on the side that costs less. True when the way is clear or
+// has been laid round them; false when there is no room for that.
+bool Peer::steer_clear(uint64_t now, float pace, uint32_t prey) {
+  if (now - steered_at_ < 150) return steered_;
+  steered_at_ = now;
+  steered_ = true;
+  const float look = std::max(3.5f, pace);
+  auto who = crowd_.near_to(body_.x, body_.y, look + 3, now);
+  // Civilians on another floor don't matter; their messages don't say which one they are on.
+  who.erase(std::remove_if(who.begin(), who.end(), [&](const Passer& p) {
+    float h;
+    return !nav_map().height(p.x, p.y, body_.z, 1.5f, &h);
+  }), who.end());
+  for (const Peer* o : all_peers())
+    if (o != this && o->placed_ && !o->dead_ && o->player_ != prey && !o->hide_step_ && std::fabs(o->body_.z - body_.z) < 1.5f)
+      who.push_back({o->body_.x, o->body_.y, o->body_.fx * o->pace_, o->body_.fy * o->pace_});
+  auto add = [&](uint32_t player) {
+    float p[3];
+    if (player && player != prey && player != player_ && real_player(player) && !hidden_.count(player) && player_pos(player, p) && std::fabs(p[2] - body_.z) < 1.5f)
+      who.push_back({p[0], p[1], 0, 0});
+  };
+  add(host_player_);
+  for (auto& o : others_) add(o.first);
+  float me[3] = {body_.x, body_.y, body_.z};
+  const float* way = &route_[route_i_ * 3];
+  size_t points = route_.size() / 3 - route_i_;
+  for (size_t k = 0; k < points && route_i_ + k < route_jump_.size(); k++)
+    if (route_jump_[route_i_ + k]) points = k;  // only up to where it climbs
+  Bump b;
+  if (!first_bump(me, way, points, pace, look, who, &b)) return true;
+  // Where the way goes on behind them.
+  float back[3] = {me[0], me[1], me[2]}, left = b.at + 1.3f;
+  size_t next = 0;
+  for (; next < points; next++) {
+    const float* w = way + next * 3;
+    float d = std::hypot(w[0] - back[0], w[1] - back[1]);
+    if (d >= left) {
+      for (int i = 0; i < 3; i++) back[i] += (w[i] - back[i]) * left / d;
+      break;
+    }
+    left -= d;
+    std::copy(w, w + 3, back);
+  }
+  auto shut = shut_places();
+  const NavGraph* g = nav_map().graph();
+  float best[3], least = 1e9f;
+  for (float side : {-1.0f, 1.0f}) {  // on the right first: two that meet both give way to it
+    float p[3] = {b.hit.x - b.uy * side * 1.0f, b.hit.y + b.ux * side * 1.0f, me[2]}, h;
+    float off = std::hypot(p[0] - b.x, p[1] - b.y);
+    if (off + 0.1f >= least || !nav_map().height(p[0], p[1], p[2], 1.2f, &h)) continue;
+    p[2] = h;
+    if (!nav_walkable(g, me, p, 0.3f) || !nav_walkable(g, p, back, 0.3f) || nav_shut(&shut, me, p) || nav_shut(&shut, p, back)) continue;
+    float round[6] = {p[0], p[1], p[2], back[0], back[1], back[2]};
+    Bump again;
+    if (first_bump(me, round, 2, pace, look, who, &again)) continue;
+    least = off;
+    std::copy(p, p + 3, best);
+  }
+  if (least > 1e8f) {
+    slow_until_ = now + 300;
+    return steered_ = false;
+  }
+  std::vector<float> laid(best, best + 3);
+  laid.insert(laid.end(), back, back + 3);
+  laid.insert(laid.end(), route_.begin() + long((route_i_ + next) * 3), route_.end());
+  if (!route_jump_.empty()) {
+    std::vector<uint8_t> jump(2, 0);
+    if (route_i_ + next < route_jump_.size()) jump.insert(jump.end(), route_jump_.begin() + long(route_i_ + next), route_jump_.end());
+    route_jump_.swap(jump);
+  }
+  route_.swap(laid);
+  route_i_ = 0;
+  return true;
+}
+
+// Says once why a bot has been standing for 5 s, so that one that is stuck can be told from one that waits.
+void Peer::note_stall(uint64_t now) {
+  bool still = spawned_ && placed_ && on_nav_ && !dead_ && !stun_step_ && !hide_step_ && !climbing_ && !leaping_ && !break_ &&
+               std::hypot(body_.x - still_[0], body_.y - still_[1]) < 0.3f;
+  if (!still) {
+    still_since_ = now, still_told_ = false;
+    still_[0] = body_.x, still_[1] = body_.y;
+    return;
+  }
+  if (still_told_ || now - still_since_ < 5000) return;
+  still_told_ = true;
+  float q[3];
+  bool seen = player_pos(contract_target_, q);
+  LOGI("[bot %s] has stood at %.1f, %.1f for 5 s: %zu of %zu points of its way left, target %08x %.1f m away%s%s%s%s%s", cfg_.name.c_str(),
+       body_.x, body_.y, route_.size() / 3 - std::min(route_i_, route_.size() / 3), route_.size() / 3, contract_target_,
+       seen ? double(std::hypot(q[0] - body_.x, q[1] - body_.y)) : -1.0, waits_ ? ", waits its turn" : "",
+       now < idle_until_ ? ", stands about" : "", shut_ahead(now) ? ", closed gate ahead" : "", chaser_ ? ", chased" : "",
+       busy_hitting(now) ? ", attacking" : "");
 }
 
 // One movement step. A bot called with `bot come` runs to the host; a bot with a contract goes
@@ -2672,7 +2810,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     return;
   }
   if (climbing_) {
-    climb_step(now);
+    if (!drop_kill(now)) climb_step(now);
     return;
   }
   if (leaping_) {
@@ -2681,6 +2819,10 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   bool flee = chaser_ && player_pos(chaser_, q);
   bool come = !flee && now < coming_until_ && player_pos(host_player_, q);
+  if (now < revive_until_ && !flee) {  // kneeling by a teammate
+    stand();
+    return;
+  }
   if (now < aim_until_ && !flee && !come) {
     face(aim_[0], aim_[1], dt);
     stand();
@@ -2689,10 +2831,13 @@ void Peer::nav_step(uint64_t now, float dt) {
   pick_counter(now);
   pick_finish(now);
   if (finish_ && (flee || come || counter_)) finish_ = 0;
-  // Whom to go up to: a pursuer to stun, else a body to finish, else the target.
-  uint32_t prey = counter_ ? counter_ : finish_ ? finish_ : contract_target_;
-  bool direct = counter_ || finish_;
+  pick_revive(now, flee || come || counter_ || finish_);
+  // Whom to go up to: a pursuer to stun, else a body to finish, else a teammate to help up, else the target.
+  uint32_t prey = counter_ ? counter_ : finish_ ? finish_ : revive_ ? revive_ : contract_target_;
+  bool direct = counter_ || finish_ || revive_;
   bool hunt = !flee && !come && (finish_ || player_pos(prey, q));
+  // Killed or stunned: nothing to stand and wait for beside it.
+  if (auto d = down_until_.find(prey); hunt && !direct && d != down_until_.end() && now + 1500 < d->second) hunt = false;
   if (finish_) {
     const Spot& b = fallen_[finish_].body.at;
     q[0] = b.x, q[1] = b.y, q[2] = b.z;
@@ -2755,7 +2900,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   } else if (come || hunt) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     // Bots after the same player stop in a row, not inside each other.
-    float stop = attacks() && !come ? 1.2f : 2.5f;
+    float stop = (attacks() && !come) || direct ? 1.2f : 2.5f;
     // Two at a time are enough for one target. The others stroll about near it until it is their turn.
     int closer = 0;
     if (!come && !direct && !focus_)
@@ -2778,7 +2923,7 @@ void Peer::nav_step(uint64_t now, float dt) {
           break;
         }
         roll(1);
-        wait_until_ = now + 6000 + (seed_ >> 16) % 6000;  // the walk and a rest at its end
+        wait_until_ = now + 5000 + (seed_ >> 16) % 3000;  // the walk and a rest at its end
       }
     }
     for (const Peer* o : all_peers())
@@ -2806,9 +2951,13 @@ void Peer::nav_step(uint64_t now, float dt) {
                    : (!careful_ && attacks() && d > 3) || (far && !seen) ||
                          (attacks() && d > 3 && runs(prey) && in_view(q) && (!seen || d < 8)) ||
                          (focus_ && attacks() && d > 3 && real_player(prey));
-    // In its view, now and then stand about like anybody else, looking elsewhere.
+    // In its view, now and then stand about like anybody else.
     if (!come && !direct && !focus_ && seen && !run && d > 5 && d < 20 && now - idle_at_ > 6000) {
       idle_at_ = now;
+      // Only beside somebody else who stands there: alone in the street it just looks stuck.
+      bool company = false;
+      for (auto& p : crowd_.near_to(body_.x, body_.y, 3.5f, now)) company |= p.vx == 0 && p.vy == 0;
+      if (company)
       if (roll(35)) roll(1), idle_until_ = now + 1500 + (seed_ >> 16) % 2500;
     }
     if (waits_) run = false;
@@ -2819,9 +2968,11 @@ void Peer::nav_step(uint64_t now, float dt) {
     // Plan again when the target has moved off the end of the route, at most once a second.
     float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]);
     bool done = route_i_ * 3 >= route_.size();
-    if (!waits_ && now - goal_at_ >= 1000 && (done || moved > std::max(2.0f, d * 0.15f) || !chasing_)) {
+    if (climb_next_ && climb_to_ != prey) climb_next_.reset(), done = true;
+    if (!waits_ && !climb_next_ && now - goal_at_ >= 1000 && (done || moved > std::max(2.0f, d * 0.15f) || !chasing_)) {
       goal_at_ = now;
       if (come || direct ? nav_go(q) : nav_approach(q, prey)) goal_[0] = q[0], goal_[1] = q[1];
+      if (!come && !direct && !focus_ && d > 15) go_climb(now, nullptr, q);
     }
     chasing_ = true;
   } else {
@@ -2833,9 +2984,9 @@ void Peer::nav_step(uint64_t now, float dt) {
   running_ = run;
   if (climb_next_) {
     const float* f = climb_next_->from;
-    if (hunt || come || checking_) {
+    if (come || checking_ || (hunt && climb_to_ != prey) || (!hunt && climb_to_)) {
       climb_next_.reset();
-    } else if (std::hypot(f[0] - body_.x, f[1] - body_.y) < 0.4f && std::fabs(f[2] - body_.z) < 1) {
+    } else if (std::hypot(f[0] - body_.x, f[1] - body_.y) < 0.15f && std::fabs(f[2] - body_.z) < 1) {
       climbing_ = climb_next_;
       climb_next_.reset();
       tried_.insert(climbing_.get());
@@ -2854,18 +3005,19 @@ void Peer::nav_step(uint64_t now, float dt) {
     stand();
     return;
   }
-  // Another bot right in front: let it go first (for 2 s at most, so nobody blocks for good).
-  bool blocked = false;
-  for (const Peer* o : all_peers()) {
-    if (o == this || !o->placed_ || o->dead_ || o->cfg_.pid > cfg_.pid) continue;
-    float dx = o->body_.x - body_.x, dy = o->body_.y - body_.y;
-    blocked |= std::hypot(dx, dy) < 1.4f && dx * body_.fx + dy * body_.fy > 0 && std::fabs(o->body_.z - body_.z) < 2;
-  }
-  if (!blocked) {
+  float heading = std::max(pace_, run ? kRunPace : kWalkPace);
+  if (!steer_clear(now, heading, hunt ? prey : 0)) {
+    // No room to go round: another bot goes first (for a moment, so nobody blocks for good); among civilians it
+    // slows down and squeezes past, as players do.
+    bool blocked = false;
+    for (const Peer* o : all_peers()) {
+      if (o == this || !o->placed_ || o->dead_ || o->cfg_.pid > cfg_.pid) continue;
+      float dx = o->body_.x - body_.x, dy = o->body_.y - body_.y;
+      blocked |= std::hypot(dx, dy) < 1.2f && dx * body_.fx + dy * body_.fy > 0 && std::fabs(o->body_.z - body_.z) < 2;
+    }
     if (now - blocked_at_ > 6000) blocked_at_ = 0;
-  } else {
-    if (!blocked_at_) blocked_at_ = now;
-    if (now - blocked_at_ < 2000) {
+    if (blocked && !blocked_at_) blocked_at_ = now;
+    if (blocked && now - blocked_at_ < 800) {
       stand();
       return;
     }
@@ -2895,6 +3047,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     }
     want = std::min(want, std::max(0.8f, std::sqrt(2 * 5.0f * rest)));
   }
+  if (now < slow_until_ && !flee) want = std::min(want, 1.0f);
   if (top <= 0) pace_ = 0;
   pace_ = std::min(top, change_speed(pace_, want, dt));
   float left = pace_ * dt;
@@ -2959,8 +3112,11 @@ static std::vector<std::shared_ptr<const LearnedClimb>>& learned_climbs(const st
       std::ifstream f(climb_file(dir), std::ios::binary);
       text.append(std::istreambuf_iterator<char>(f), {});
     }
+    auto straight = [](const float* a, const float* b) {
+      return nav_map().graph() && nav_walkable(nav_map().graph(), a, b, 0.2f);
+    };
     for (auto& c : read_climbs(text))
-      if (!same_climb(it->second, c)) it->second.push_back(std::make_shared<LearnedClimb>(c));
+      if (tidy_climb(&c, straight); !same_climb(it->second, c)) it->second.push_back(std::make_shared<LearnedClimb>(c));
     if (!it->second.empty()) LOGI("[bot] %zu climbs known on this map from before", it->second.size());
   }
   return it->second;
@@ -2970,6 +3126,7 @@ void Peer::watch_climb(uint32_t player, float x, float y, float z) {
   if (!learn_climbs_ || !on_nav_) return;
   LearnedClimb c;
   if (!watches_[player].on_position(now_, x, y, z, nav_map().on_main(x, y, z), &c)) return;
+  tidy_climb(&c, [](const float* a, const float* b) { return nav_walkable(nav_map().graph(), a, b, 0.2f); });
   auto& known = learned_climbs(climb_dir_);
   if (same_climb(known, c) || known.size() >= 200) return;
   known.push_back(std::make_shared<LearnedClimb>(c));
@@ -2985,29 +3142,63 @@ void Peer::watch_climb(uint32_t player, float x, float y, float z) {
   if (!contract_target_ && !chaser_ && !climbing_ && !leaping_) route_.clear(), route_i_ = 0;  // try it next
 }
 
-// Picks a learned climb and goes to its start. Strolling: one it hasn't tried yet, else now and then any;
-// fleeing: one it reaches first and that ends far from whoever is after it.
-bool Peer::go_climb(uint64_t now, const float* away_from) {
-  if (!learn_climbs_) return false;
-  seed_ = seed_ * 1103515245u + 12345u;
+// Picks a learned climb and goes to its start, when the way over the roofs is worth it. Fleeing: one it reaches first
+// and that ends far from whoever is after it. After a target: one that gets it there clearly sooner than the street.
+// Strolling (seldom): one that leads somewhere, first those it hasn't tried yet. The `climbs` dial says how willing
+// it is; no bot climbs again soon, and no two take the same one shortly after each other.
+bool Peer::go_climb(uint64_t now, const float* away_from, const float* toward) {
+  if (!learn_climbs_ || (climbed_at_ && now - climbed_at_ < (away_from ? 25000u : 60000u))) return false;
+  if ((away_from || toward) && now - climb_asked_ < 8000) return false;
+  climb_asked_ = now;
+  if ((away_from || toward) && !roll(my_skill().climbs)) return false;
+  auto length = [&]() {
+    float l = 0, x = body_.x, y = body_.y;
+    for (size_t k = size_t(route_i_) * 3; k + 2 < route_.size(); k += 3) l += std::hypot(route_[k] - x, route_[k + 1] - y), x = route_[k], y = route_[k + 1];
+    return l;
+  };
+  roll(1);
   bool any = (seed_ >> 16) % 4 == 0;
+  float street_s = toward ? length() / kWalkPace : 0, best_s = 0.75f * street_s;
   std::shared_ptr<const LearnedClimb> best;
-  float near_by = away_from ? 20.0f : 60.0f;
-  static std::map<const LearnedClimb*, uint64_t> taken;  // when a bot last set out for it: one at a time
+  float near_by = away_from ? 20.0f : 40.0f;
+  static std::map<const LearnedClimb*, uint64_t> taken;  // when a bot last set out for it
   for (auto& c : learned_climbs(climb_dir_)) {
-    if (auto t = taken.find(c.get()); t != taken.end() && now - t->second < 40000) continue;
-    if (!away_from && !any && tried_.count(c.get())) continue;
+    if (auto t = taken.find(c.get()); t != taken.end() && now - t->second < 120000) continue;
     float d = std::hypot(c->from[0] - body_.x, c->from[1] - body_.y);
     if (d > near_by) continue;
-    if (away_from && (d + 3 > std::hypot(c->from[0] - away_from[0], c->from[1] - away_from[1]) ||
-                      std::hypot(c->to[0] - away_from[0], c->to[1] - away_from[1]) < 15))
+    if (toward) {
+      float s = (d + std::hypot(c->to[0] - toward[0], c->to[1] - toward[1])) * 1.2f / kWalkPace + float(c->ms()) / 1000;
+      if (s < best_s) best_s = s, best = c;
       continue;
-    if (!away_from && near_ > 0 && std::hypot(c->to[0] - host_pos_.x, c->to[1] - host_pos_.y) > near_ + 20) continue;
+    }
+    if (away_from) {
+      if (d + 3 > std::hypot(c->from[0] - away_from[0], c->from[1] - away_from[1]) ||
+          std::hypot(c->to[0] - away_from[0], c->to[1] - away_from[1]) < 15)
+        continue;
+    } else {
+      if (!any && tried_.count(c.get())) continue;
+      if (my_skill().climbs < 100 && std::hypot(c->to[0] - c->from[0], c->to[1] - c->from[1]) < 6 && std::fabs(c->to[2] - c->from[2]) < 2.5f) continue;
+      if (near_ > 0 && std::hypot(c->to[0] - host_pos_.x, c->to[1] - host_pos_.y) > near_ + 20) continue;
+    }
     near_by = d, best = c;
   }
-  if (!best || !nav_go(best->from)) return false;
+  auto old = route_;
+  auto old_jump = route_jump_;
+  auto old_i = route_i_;
+  if (!best || !nav_go(best->from) || (toward && (length() + 1) / kWalkPace + float(best->ms()) / 1000 > 0.9f * street_s)) {
+    route_ = old, route_jump_ = old_jump, route_i_ = old_i;
+    return false;
+  }
+  // To the very spot, not only to the ground nearest to it.
+  const float* end = route_.size() >= 3 ? &route_[route_.size() - 3] : nullptr;
+  if (route_jump_.empty() && end && std::hypot(end[0] - best->from[0], end[1] - best->from[1]) < 1.5f)
+    route_.insert(route_.end(), best->from, best->from + 3);
   climb_next_ = best;
+  climb_to_ = toward ? contract_target_ : 0;
   taken[best.get()] = now;
+  climbed_at_ = now;
+  LOGI("[bot %s] takes the climb at %.1f, %.1f %s", cfg_.name.c_str(), best->from[0], best->from[1],
+       away_from ? "to get away" : toward ? "as a short cut to its target" : "on a stroll");
   return true;
 }
 
@@ -3455,7 +3646,7 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
   hit_at_ = now;
   // The attacker's later transitions name this hit too, and its numbering runs on.
   hit_time_ = session_time(now);
-  hit_victim_ = victim;
+  hit_victim_ = victim, hit_open_ = true;
   hit_stun_ = stun;
   // Where a hidden or poisoned victim's attacker moves wasn't recorded: it stays.
   hit_motion_ = hidden_.count(victim) || poison_s > 0 ? HitMotion{} : hit_motion(stun, from_behind({body_.x, body_.y, body_.z}, {at[0], at[1], at[2]}, fx, fy));
@@ -3553,6 +3744,91 @@ void Peer::pick_finish(uint64_t now) {
     LOGI("[bot %s] goes to finish %08x, %.1f m away, killed by %08x", cfg_.name.c_str(), finish_, double(walk(f)), f.killer);
     return;
   }
+}
+
+// A teammate that was stunned, near enough to help up before it gets up by itself. One helper is enough.
+void Peer::pick_revive(uint64_t now, bool busy) {
+  constexpr uint64_t kDownMs = 6000;
+  for (auto it = stunned_.begin(); it != stunned_.end();) it = now - it->second.at > kDownMs ? stunned_.erase(it) : std::next(it);
+  float p[3];
+  if (revive_) {
+    if (!busy && stunned_.count(revive_) && player_pos(revive_, p)) return;
+    revive_ = 0;
+    route_.clear(), route_i_ = 0, goal_at_ = 0;
+  }
+  if (busy || !team_mode_ || busy_hitting(now) || now < dazzled_until_) return;
+  for (auto& [player, s] : stunned_) {
+    if (s.considered || player == player_ || !same_team(player, player_) || now - s.at < 500 || !player_pos(player, p)) continue;
+    s.considered = true;
+    float d = std::hypot(p[0] - body_.x, p[1] - body_.y);
+    if (std::fabs(p[2] - body_.z) > 1.5f || uint64_t(1000 * (d / kRunPace + 0.8f)) + kReviveMs > kDownMs - (now - s.at) || !in_view(p)) continue;
+    bool taken = false;
+    for (const Peer* o : all_peers()) taken |= o != this && o->revive_ == player;
+    if (taken || !roll(50 + my_skill().reaction / 2)) continue;
+    revive_ = player;
+    route_.clear(), route_i_ = 0, goal_at_ = 0;
+    LOGI("[bot %s] goes to help its teammate %08x up, %.1f m away", cfg_.name.c_str(), player, double(d));
+    return;
+  }
+}
+
+// Next to it: M2All_WantsInteract {u32 whom, u16 9, u8 kind 0, f32 now, f32 when it is up}, as recorded.
+void Peer::revive(uint64_t now) {
+  float p[3];
+  if (!revive_ || dead_ || stun_step_ || !player_pos(revive_, p)) return;
+  if (std::hypot(p[0] - body_.x, p[1] - body_.y) > 1.5f || std::fabs(p[2] - body_.z) > 1) return;
+  std::vector<uint8_t> a;
+  put32(a, revive_);
+  put16(a, 9);
+  a.push_back(0);
+  for (float t : {session_time(now), session_time(now) + kReviveMs / 1000.0f}) {
+    uint32_t v;
+    std::memcpy(&v, &t, 4);
+    put32(a, v);
+  }
+  body_.fx = p[0] - body_.x, body_.fy = p[1] - body_.y;
+  if (float l = std::hypot(body_.fx, body_.fy); l > 0.05f) body_.fx /= l, body_.fy /= l;
+  else body_.fx = 1, body_.fy = 0;
+  revive_until_ = now + kReviveMs + 200;
+  LOGI("[bot %s] helps its teammate %08x up", cfg_.name.c_str(), revive_);
+  stunned_.erase(revive_);
+  revive_ = 0;
+  route_.clear(), route_i_ = 0, goal_at_ = 0;
+  send_msgs({rmc_call(0x3007, player_, 42, a)});
+}
+
+// On a roof with its target right below: jumps down onto it.
+bool Peer::drop_kill(uint64_t now) {
+  float at[3], h;
+  uint32_t t = contract_target_;
+  if (!climb_ground_ || !attacks() || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
+  if (auto d = down_until_.find(t); d != down_until_.end() && now < d->second) return false;
+  if (!player_pos(t, at)) return false;
+  for (const Peer* o : all_peers())
+    if (o->player_ == t && (o->stun_step_ || o->hide_step_ || !o->spawned_)) return false;
+  float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy), up = body_.z - at[2];
+  if (up < 3 || up > 9.5f || d < 1 || d > 4.5f || !nav_map().height(at[0], at[1], at[2], 1.2f, &h)) return false;
+  // Nothing to land on in between.
+  for (float f : {0.5f, 0.75f, 1.0f})
+    if (nav_map().height(body_.x + dx * f, body_.y + dy * f, at[2] + up / 2 + 0.5f, up / 2 - 0.5f, &h)) return false;
+  float fx = host_fx_, fy = host_fy_;
+  for (const Peer* o : all_peers())
+    if (o->player_ == t) fx = o->body_.fx, fy = o->body_.fy;
+  if (others_.count(t)) fx = others_[t].fx, fy = others_[t].fy;
+  climbing_.reset();
+  body_.fx = dx / d, body_.fy = dy / d;
+  hit_at_ = now;
+  hit_time_ = session_time(now);
+  hit_victim_ = t, hit_open_ = true;
+  hit_stun_ = false, stun_told_ = true, landed_ = false;
+  hit_motion_ = drop_motion();
+  hit_from_[0] = body_.x, hit_from_[1] = body_.y, hit_from_[2] = body_.z;
+  std::copy(at, at + 3, hit_to_);
+  route_.clear(), route_i_ = 0, goal_at_ = 0;
+  send_msgs({rmc_call(0x207, player_, 40, drop_args(t, hit_time_, {body_.x, body_.y, body_.z}, {at[0], at[1], at[2]}, fx, fy)),
+             rmc_call(0x3007, player_, 41, unhex("010001"))});
+  LOGI("[bot %s] jumps down on %08x from %.1f m above", cfg_.name.c_str(), t, double(up));
+  return true;
 }
 
 // At the body: the stab.

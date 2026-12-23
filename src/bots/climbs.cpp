@@ -81,6 +81,45 @@ bool ClimbWatch::on_position(uint64_t now, float x, float y, float z, bool stree
   return done;
 }
 
+void tidy_climb(LearnedClimb* c, const std::function<bool(const float*, const float*)>& straight) {
+  auto& s = c->steps;
+  auto far = [&](size_t i, size_t j) { return std::sqrt((s[i].x - s[j].x) * (s[i].x - s[j].x) + (s[i].y - s[j].y) * (s[i].y - s[j].y) + (s[i].z - s[j].z) * (s[i].z - s[j].z)); };
+  auto on_foot = [&](size_t i) { return !s[i].method && s[i].ground; };
+  // Takes the steps between i and j out; j comes `ms` after i.
+  auto cut = [&](size_t i, size_t j, uint32_t ms) {
+    uint32_t less = s[j].ms - s[i].ms - ms;
+    for (size_t k = j; k < s.size(); k++) s[k].ms -= less;
+    s.erase(s.begin() + long(i) + 1, s.begin() + long(j));
+  };
+  // Whatever happened in between, on foot at the same place again is on foot at the same place.
+  for (size_t i = 0; i < s.size(); i++) {
+    if (!on_foot(i)) continue;
+    for (size_t j = s.size() - 1; j > i + 1; j--)
+      if (on_foot(j) && far(i, j) < 0.7f && s[j].ms - s[i].ms > 1500) {
+        cut(i, j, uint32_t(far(i, j) / 1.9f * 1000));
+        break;
+      }
+  }
+  // Straight on between two places on one roof, at a walk or as fast as they went.
+  for (size_t i = 0; i < s.size(); i++) {
+    if (!on_foot(i)) continue;
+    size_t last = i;
+    float way = 0, all = 0;
+    for (size_t j = i + 1; j < s.size() && on_foot(j); j++) {
+      way += far(j - 1, j);
+      float a[3] = {s[i].x, s[i].y, s[i].z}, b[3] = {s[j].x, s[j].y, s[j].z};
+      if (far(i, j) > 1 && straight && straight(a, b)) last = j, all = way;
+    }
+    if (last <= i + 1) continue;
+    uint32_t took = s[last].ms - s[i].ms;
+    float direct = far(i, last);
+    if (direct * 1.1f < all || float(took) > direct / 1.7f * 1000) {
+      float pace = std::max(1.9f, all * 1000 / float(std::max(1u, took)));
+      cut(i, last, std::min(took, uint32_t(direct / pace * 1000)));
+    }
+  }
+}
+
 std::string climb_text(const LearnedClimb& c) {
   char b[160];
   std::snprintf(b, sizeof b, "climb %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n", c.from[0], c.from[1], c.from[2], c.to[0],
