@@ -133,6 +133,18 @@ std::string loadout_names() {
   return out;
 }
 
+int loadout_number(const Loadout* set) {
+  for (size_t i = 0; i < std::size(kLoadouts); i++)
+    if (&kLoadouts[i] == set) return int(i) + 1;
+  return 0;
+}
+
+const Loadout* loadout_at(int number) {
+  return number > 0 && size_t(number) <= std::size(kLoadouts) ? &kLoadouts[number - 1] : nullptr;
+}
+
+int loadout_count() { return int(std::size(kLoadouts)); }
+
 uint32_t mode_kind(uint32_t mode) {
   switch (mode) {
     case 1:   // Easy Deathmatch

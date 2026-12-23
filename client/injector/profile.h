@@ -15,10 +15,17 @@ int server_ask(const char* path, const std::string& args, std::string& text);
 bool profile_now(int out[3]);
 // Sends a change from the game's menu to the server without waiting; the game then loads it as above.
 void profile_change(int level, int prestige, int credits);
-// The server's match settings as it last gave them, in the order of kMatchFields (bots -1 = no match). False while
-// signed out or if the server doesn't let this player change them.
-constexpr int kMatchFields = 6;  // bots, difficulty, attack, near, xp, credits
+// The server's match settings and those of each bot in the match, as it last gave them, in the order of kMatchNames
+// and kBotNames (profile.cpp). False while signed out or if the server doesn't let this player change them.
+constexpr int kMatchFields = 15;
+constexpr int kBotFields = 12;
 bool match_now(int out[kMatchFields]);
-// Sends what the menu changed, without waiting.
+bool bot_now(const std::string& name, int out[kBotFields]);  // also false if no bot in the match has that name
+// Sends what the menu changed, without waiting; -1 = leave as it is.
 void match_change(const int want[kMatchFields]);
+void bot_change(const std::string& name, const int want[kBotFields]);
+void bot_remove(const std::string& name);
+void bot_add();
+// A menu page is showing these settings: ask the server every second for a while instead of every three.
+void match_watch();
 }  // namespace acrc

@@ -3744,6 +3744,10 @@ constexpr uint64_t kTrapMs = 60000;    // a guess: how long a tripwire bomb wait
 void Peer::use_abilities(uint64_t now) {
   if (now - ability_at_ < 200 || top_pace(now) <= 0) return;
   ability_at_ = now;
+  if (next_loadout_ && !abilities_[0].off_at && !abilities_[1].off_at && !abilities_[0].cloud && !abilities_[1].cloud) {
+    cfg_.loadout = next_loadout_;
+    next_loadout_ = nullptr;
+  }
   if (!cfg_.loadout) return;
   for (int i = 0; i < 2; i++) abilities_[i].info = ability_info(cfg_.loadout->abilities[i], cfg_.craft);
   if (!attacks() || my_skill().abilities <= 0 || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ ||

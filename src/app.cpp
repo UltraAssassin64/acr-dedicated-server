@@ -86,6 +86,7 @@ struct App::Impl {
   };
   std::map<uint32_t, BotOptions> bot_options;  // by bot account: what differs from the settings for all bots
   void bot_option(const std::vector<std::string>& args);
+  void own_options(uint32_t pid);
   void bot_join(std::vector<std::string> args);
   void give_back_skin(uint8_t skin);
   uint8_t take_skin(const std::vector<uint8_t>& locked);
@@ -489,11 +490,20 @@ void App::Impl::bot_option(const std::vector<std::string>& args) {
     o.skill = skill;
   }
   bot_options[a->pid] = o;
-  for (auto& p : peers)
-    if (p->config().pid == a->pid) p->set_own(o.skill, o.attack);
+  own_options(a->pid);
   LOGI("[bot] %s: difficulty %s%s; attacks %s; set %s", a->name.c_str(), bots::skill_text(o.skill.value_or(bots::Peer::skill())).c_str(),
        o.skill ? "" : " (as all bots)", o.attack ? (*o.attack ? "on" : "off") : "as all bots",
-       o.set ? (std::string(o.set->name) + ", from its next match on").c_str() : "random");
+       o.set ? o.set->name : "random, from its next match on");
+}
+
+// Gives a bot that is in the match its own settings.
+void App::Impl::own_options(uint32_t pid) {
+  const BotOptions& o = bot_options[pid];
+  for (auto& p : peers) {
+    if (p->config().pid != pid) continue;
+    p->set_own(o.skill, o.attack);
+    if (o.set) p->set_loadout(o.set);
+  }
 }
 
 void App::Impl::bot_join(std::vector<std::string> args) {
@@ -616,21 +626,33 @@ int App::Impl::bots_in_match() const {
 
 static const char* const kLevels[] = {"easy", "normal", "hard"};
 
+// "match_<name> <n>" for each setting of the match, then "bot_options <name> <own> <difficulty> <attack> <set> <dials>"
+// for each bot in it (own = 1 when it has settings of its own; the dials in the order of page_dials).
 std::string App::Impl::match_text() const {
   bool match = false;
   for (auto& kv : ctx.sessions->all) match |= kv.second.type == 1 && kv.second.host && ctx.is_online(kv.second.host);
-  int level = 3;  // dials of its own
-  for (int i = 0; i < 3; i++) {
-    bots::Skill s;
-    std::string wrong;
-    if (bots::set_skill(kLevels[i], &s, &wrong) && bots::skill_text(s) == bots::skill_text(bots::Peer::skill())) level = i;
+  auto line = [](const std::string& name, int v) { return "match_" + name + " " + std::to_string(v) + "\n"; };
+  const bots::Skill& skill = bots::Peer::skill();
+  std::string text = line("bots", match ? bots_in_match() : -1) + line("difficulty", bots::skill_level(skill)) +
+                     line("attack", bots::Peer::attack()) + line("near", int(bots::Peer::near_host() + 0.5f)) +
+                     line("set", bots::loadout_number(bot_set));
+  for (auto& d : bots::page_dials()) text += line(d.name, skill.*d.value);
+  text += line("xp", int(ctx.xp_bonus.times * 100 + 0.5)) + line("credits", int(ctx.credits_bonus.times * 100 + 0.5));
+  for (auto& p : peers) {
+    if (p->leaving()) continue;
+    auto o = bot_options.find(p->config().pid);
+    bool own = o != bot_options.end() && (o->second.skill || o->second.attack);
+    bots::Skill s = p->skill_now();
+    text += "bot_options " + p->config().name + " " + std::to_string(own) + " " + std::to_string(bots::skill_level(s)) + " " +
+            std::to_string(p->attacks_now()) + " " + std::to_string(bots::loadout_number(p->loadout()));
+    for (auto& d : bots::page_dials()) text += " " + std::to_string(s.*d.value);
+    text += "\n";
   }
-  auto line = [](const char* name, int v) { return std::string("match_") + name + " " + std::to_string(v) + "\n"; };
-  return line("bots", match ? bots_in_match() : -1) + line("difficulty", level) + line("attack", bots::Peer::attack()) +
-         line("near", int(bots::Peer::near_host() + 0.5f)) + line("xp", int(ctx.xp_bonus.times * 100 + 0.5)) +
-         line("credits", int(ctx.credits_bonus.times * 100 + 0.5));
+  return text;
 }
 
+// Changes only what the query names. With bot=<name> it is about that one bot: its own=0 (as all bots again), its
+// difficulty, attack, set and dials, or remove=1. add=1 lets one more bot in.
 std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool may_edit, int& code) {
   const Account* who = profiles.asker(query, ip);
   code = 403;
@@ -640,7 +662,17 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
   auto q = parse_query(query);
   std::map<std::string, int> want;
   code = 400;
-  const std::pair<const char*, int> fields[] = {{"bots", 7}, {"difficulty", 2}, {"attack", 1}, {"near", 500}, {"xp", 10000}, {"credits", 10000}};
+  const int sets = bots::loadout_count();
+  std::vector<std::pair<const char*, int>> fields = {{"difficulty", 2}, {"attack", 1}, {"set", sets}};
+  for (auto& d : bots::page_dials()) fields.push_back({d.name, 100});
+  const Account* bot = nullptr;
+  if (auto b = q.find("bot"); b != q.end()) {
+    bot = ctx.store.by_name(b->second);
+    if (!bot || !bot->bot) return "error no such bot\n";
+    fields.insert(fields.end(), {{"own", 0}, {"remove", 1}});
+  } else {
+    fields.insert(fields.end(), {{"bots", 7}, {"add", 1}, {"near", 500}, {"xp", 10000}, {"credits", 10000}});
+  }
   for (auto& [name, most] : fields) {
     auto it = q.find(name);
     if (it == q.end()) continue;
@@ -650,14 +682,39 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
     want[name] = std::atoi(v.c_str());
   }
   code = 200;
-  if (!want.empty()) LOGI("[bot] match settings from %s's game:", who->name.c_str());
-  // Settings first: bots that join now start with them.
   auto has = [&](const char* name) { return want.count(name) != 0; };
-  if (has("difficulty")) run_command(std::string("bot difficulty ") + kLevels[want["difficulty"]]);
+  std::string dials;  // as `bot difficulty` and `bot options` take them
+  if (has("difficulty")) dials += std::string(" ") + kLevels[want["difficulty"]];
+  for (auto& d : bots::page_dials())
+    if (has(d.name)) dials += std::string(" ") + d.name + " " + std::to_string(want[d.name]);
+  if (!want.empty())
+    LOGI("[bot] %s from %s's game:", bot ? ("settings for " + bot->name).c_str() : "match settings", who->name.c_str());
+  if (bot) {
+    std::string change;
+    if (has("own")) change += " reset" + std::string(bot_options[bot->pid].set ? std::string(" set ") + bot_options[bot->pid].set->name : "");
+    change += dials;
+    if (has("attack")) change += want["attack"] ? " attack on" : " attack off";
+    if (!change.empty()) run_command("bot options " + bot->name + change);
+    if (const bots::Loadout* set = has("set") ? bots::loadout_at(want["set"]) : nullptr) run_command("bot options " + bot->name + " set " + set->name);
+    if (want["remove"]) {
+      for (size_t i = retries.size(); i-- > 0;)
+        if (retries[i].cfg.pid == bot->pid) give_back_skin(retries[i].cfg.skin), retries.erase(retries.begin() + i);
+      for (auto& p : peers)
+        if (p->config().pid == bot->pid && !p->leaving()) p->leave();
+    }
+    return match_text();
+  }
+  // Settings first: bots that join now start with them.
+  if (!dials.empty()) run_command("bot difficulty" + dials);
   if (has("attack")) run_command(want["attack"] ? "bot attack on" : "bot attack off");
   if (has("near")) run_command("bot near " + (want["near"] ? std::to_string(want["near"]) : std::string("off")));
+  if (has("set")) {
+    const bots::Loadout* set = bots::loadout_at(want["set"]);
+    run_command(std::string("bot set ") + (set ? set->name : "random"));
+  }
   for (const char* what : {"xp", "credits"})
     if (has(what)) run_command(std::string("bonus ") + what + " " + std::to_string(want[what] / 100) + (want[what] % 100 < 10 ? ".0" : ".") + std::to_string(want[what] % 100));
+  if (want["add"]) run_command("bot join 1");
   if (has("bots")) {
     int more = want["bots"] - bots_in_match();
     if (more > 0) run_command("bot join " + std::to_string(more));
@@ -717,7 +774,7 @@ void App::Impl::run_command(const std::string& line) {
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  bot nav import <the game's multi folder>  "
          "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot focus on|off  bot climb learned|on|off");
     LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|abilities|reaction <0-100>] ...");
-    LOGI("          bot set random|<name>: the ability set of the bots that join from now on (%s)", bots::loadout_names().c_str());
+    LOGI("          bot set random|<name>: the ability set of all bots without one of their own (%s)", bots::loadout_names().c_str());
     LOGI("          bot options <name> [easy|normal|hard|<dial> <0-100>] [attack on|off] [set <name>|random] | reset: one bot's own settings");
     LOGI("          bonus xp|credits <multiplier> [min <n>] [max <n>]: what a match gives, until the server closes (ini: xp_bonus, credits_bonus)");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
@@ -835,7 +892,9 @@ void App::Impl::run_command(const std::string& line) {
       return;
     }
     bot_set = set;
-    LOGI("[bot] bots that join from now on play with %s", set ? set->name : "a random set their level allows");
+    for (auto& p : peers)
+      if (auto o = bot_options.find(p->config().pid); set && (o == bot_options.end() || !o->second.set)) p->set_loadout(set);
+    LOGI("[bot] bots play with %s", set ? set->name : "a random set their level allows, from their next match on");
   } else if (sub == "focus") {
     if (!args.empty()) bots::Peer::set_focus(args[0] == "on");
     LOGI("[bot] bots %s", !args.empty() && args[0] == "on" ? "go after real players first, at once (for tests)" : "share out their targets");

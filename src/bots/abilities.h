@@ -49,6 +49,10 @@ const Loadout* pick_loadout(int level, uint32_t seed, const std::vector<const Lo
 uint32_t mode_kind(uint32_t mode);
 const Loadout* find_loadout(const std::string& name);  // by name in any case, or its first letters; null = none
 std::string loadout_names();
+// The sets by number from 1, as the game's BOTS pages count them (kSets in client/menu/levels.as). 0 = none, null.
+int loadout_number(const Loadout* set);
+const Loadout* loadout_at(int number);
+int loadout_count();
 // Crafting opens at level 30.
 int craft_level(int level);
 // Bots play up to 10 levels above the average real player of the match, so beginners don't meet the best sets.

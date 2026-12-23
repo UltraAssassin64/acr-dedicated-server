@@ -244,16 +244,37 @@ def main():
             time.sleep(0.1)
         # The BOTS page: the settings come with the profile, changes go to /acr/match
         t = profile("name=Alice")[1]
-        assert "match_bots -1\nmatch_difficulty 1\nmatch_attack 0\nmatch_near 40\nmatch_xp 100\nmatch_credits 100\n" in t, t
-        code, t = profile("name=Alice&bots=0&difficulty=2&attack=1&near=0&xp=205&credits=50", what="match")
-        assert code == 200 and t == "match_bots -1\nmatch_difficulty 2\nmatch_attack 1\nmatch_near 0\nmatch_xp 205\nmatch_credits 50\n", t
-        assert profile("name=Alice&bots=8", what="match")[0] == 400 and profile("name=Alice&xp=x", what="match")[0] == 400
-        assert profile("name=Alice&bots=1", console=False, what="match")[0] == 403 and profile("name=Nobody&bots=1", what="match")[0] == 403
-        assert profile("name=Alice&difficulty=1&attack=0&near=40&xp=100&credits=100", what="match")[0] == 200
+        def settings(**want):
+            dials = dict(notice=50, stealth=50, reaction=50, abilities=50, breakers=50, climbs=50, hide=30, check=50)
+            v = dict(dict(bots=-1, difficulty=1, attack=0, near=40, set=0), **dials, xp=100, credits=100)
+            v.update(want)
+            return "".join("match_%s %d\n" % kv for kv in v.items())
+        hard = dict(notice=80, stealth=80, reaction=85, abilities=90, breakers=90, climbs=90, hide=60, check=85)
+        match = lambda q, **kw: profile("name=Alice&" + q, what="match", **kw)
+        assert settings() in t, t
+        code, t = match("bots=0&difficulty=2&attack=1&near=0&set=10&xp=205&credits=50")
+        assert code == 200 and t == settings(difficulty=2, attack=1, near=0, set=10, **hard, xp=205, credits=50), t
+        assert match("notice=10")[1] == settings(difficulty=3, attack=1, near=0, set=10, **dict(hard, notice=10), xp=205, credits=50)
+        assert match("bots=8")[0] == 400 and match("xp=x")[0] == 400 and match("set=11")[0] == 400 and match("stealth=101")[0] == 400
+        assert match("bots=1", console=False)[0] == 403 and profile("name=Nobody&bots=1", what="match")[0] == 403
+        assert match("bot=Alice&notice=1")[0] == 400 and match("bot=Nobody&remove=1")[0] == 400
+        assert match("difficulty=1&attack=0&near=40&set=0&xp=100&credits=100") == (200, settings())
         r = R(a.call(42, 1, u32(1, 0))); r.u32(); mine = r.u32()
-        for n in (2, 1, 0):
-            t = profile("name=Alice&bots=%d" % n, what="match")[1]
-            assert "match_bots %d\n" % n in t, t
+        for n in (2, 1):
+            t = match("bots=%d" % n)[1]
+            assert "match_bots %d\n" % n in t and t.count("bot_options ") == n, t
+        # One bot's own settings, one more bot, and one less
+        bot = t.split("bot_options ")[1].split()
+        assert bot[1:4] == ["0", "1", "0"] and bot[5:] == "50 50 50 50 50 50 30 50".split(), t
+        t = match("bot=%s&stealth=5&attack=1&set=2" % bot[0])[1]
+        assert "bot_options %s 1 3 1 2 50 5 50 50 50 50 30 50\n" % bot[0] in t and settings(bots=1) in t, t
+        assert "bot_options %s 1 3 1 2 90 5 50 50 50 50 30 50\n" % bot[0] in match("bot=%s&notice=90" % bot[0])[1]
+        assert "bot_options %s 0 1 0 2 50 50 50 50 50 50 30 50\n" % bot[0] in match("bot=%s&own=0" % bot[0])[1]
+        t = match("add=1")[1]
+        assert "match_bots 2\n" in t and t.count("bot_options ") == 2, t
+        t = match("bot=%s&remove=1" % bot[0])[1]
+        assert "match_bots 1\n" in t and "bot_options %s " % bot[0] not in t, t
+        assert "match_bots 0\n" in match("bots=0")[1]
         a.call(42, 23, u32(1, mine))
         # A game on this PC shows the server where its map files are; only maps not known yet are read
         game = os.path.join(work, "a game"); os.makedirs(os.path.join(game, "multi"))

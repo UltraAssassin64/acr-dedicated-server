@@ -39,6 +39,7 @@ const uint32_t kLocalRecordIndex = kProfileService + 0xedf0;
 const uint32_t kRecordSize = 0x298, kRecordXp = 0x3c, kRecordValid = 0x290;
 
 const DWORD kPollMs = 3000;
+const DWORD kWatchMs = 800;        // the same while a page shows the match settings
 const DWORD kAfterMatchMs = 3000;  // the match's own XP has to reach the server first
 const DWORD kAnswerMs = 8000;      // how long to wait for the profile before asking again
 const int kMaxTries = 3;
@@ -55,10 +56,20 @@ struct Profile {
   DWORD at = 0;  // when it was asked for
 };
 
-const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "xp", "credits"};
+// As the server's match_<name> lines and GET /acr/match name them. The dials: page_dials() in src/bots/skill.cpp.
+#define ACR_DIALS "notice", "stealth", "reaction", "abilities", "breakers", "climbs", "hide", "check"
+const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "set", ACR_DIALS, "xp", "credits"};
+const char* const kBotNames[kBotFields] = {"own", "difficulty", "attack", "set", ACR_DIALS};
+#undef ACR_DIALS
+struct Bot {
+  std::string name;
+  int v[kBotFields] = {};
+};
 struct Match {
   int v[kMatchFields] = {};
   bool known = false;
+  std::vector<Bot> bots;
+  DWORD at = 0;  // when it was asked for
 };
 
 CRITICAL_SECTION g_lock;
@@ -67,7 +78,7 @@ Match g_match;                           // guarded by g_lock
 std::atomic<uint32_t> g_applied{0};      // revision the game has loaded
 std::atomic<uint32_t> g_wanted{0};
 std::atomic<bool> g_in_match{false}, g_signed_in{false}, g_gave_up{false};
-std::atomic<DWORD> g_match_seen{0};
+std::atomic<DWORD> g_match_seen{0}, g_watched{0};
 bool g_installed = false;
 
 uint32_t rd(uint32_t a) { return readable_bytes(reinterpret_cast<const void*>(a)) >= 4 ? *reinterpret_cast<const uint32_t*>(a) : 0; }
@@ -187,16 +198,31 @@ int ask(const char* path, const std::string& change, std::string& text) {
   return sp == std::string::npos ? 0 : atoi(reply.c_str() + sp + 1);
 }
 
-// The "match_<name> <n>" lines of an answer; none = this player may not change the match settings.
-Match read_match(const std::string& text) {
+// The "match_<name> <n>" and "bot_options <name> <n> ..." lines of an answer; none = this player may not change the
+// match settings.
+Match read_match(const std::string& text, DWORD at) {
   Match m;
+  m.at = at;
   std::istringstream in(text);
   int found = 0;
-  for (std::string k, v; in >> k && std::getline(in, v);)
+  for (std::string k, v; in >> k && std::getline(in, v);) {
     for (int i = 0; i < kMatchFields; ++i)
       if (k == std::string("match_") + kMatchNames[i]) m.v[i] = atoi(v.c_str()), ++found;
+    if (k == "bot_options") {
+      Bot b;
+      std::istringstream line(v);
+      line >> b.name;
+      for (int& n : b.v) line >> n;
+      if (line) m.bots.push_back(b);
+    }
+  }
   m.known = found == kMatchFields;
   return m;
+}
+
+// Two threads ask: an answer to an older question must not undo a newer one. g_lock is held.
+void keep_match(const Match& m) {
+  if (static_cast<int32_t>(m.at - g_match.at) >= 0) g_match = m;
 }
 
 int update(const std::string& change, std::string& text) {
@@ -204,7 +230,7 @@ int update(const std::string& change, std::string& text) {
   p.at = GetTickCount();
   int code = ask("/acr/profile", change, text);
   if (code != 200) return code;
-  Match m = read_match(text);
+  Match m = read_match(text, p.at);
   std::istringstream in(text);
   bool seen = false;
   for (std::string line; std::getline(in, line);) {
@@ -224,10 +250,10 @@ int update(const std::string& change, std::string& text) {
   // The console and the poller ask at the same time: keep the later answer.
   if (static_cast<int32_t>(p.at - g_latest.at) >= 0) {
     g_latest = p;
-    g_match = m;
     if (p.revision) g_wanted = p.revision;
     else g_applied = 0, g_wanted = 0;  // no edits, or the server restarted
   }
+  keep_match(m);
   LeaveCriticalSection(&g_lock);
   return code;
 }
@@ -245,12 +271,15 @@ DWORD WINAPI send_change(void* arg) {
 DWORD WINAPI send_match(void* arg) {
   std::string* change = static_cast<std::string*>(arg);
   std::string text;
+  EnterCriticalSection(&g_lock);
+  g_match.at = GetTickCount();  // whatever was asked before this is out of date
+  LeaveCriticalSection(&g_lock);
   int code = ask("/acr/match", *change, text);
-  Match m = read_match(text);
+  Match m = read_match(text, GetTickCount());
   if (code == 200 && m.known) {
     CLOG_I("menu: match settings sent:%s", change->c_str());
     EnterCriticalSection(&g_lock);
-    g_match = m;
+    keep_match(m);
     LeaveCriticalSection(&g_lock);
   } else {
     CLOG_W("menu: the server did not take the match settings (%d) %s", code, text.c_str());
@@ -281,7 +310,10 @@ DWORD WINAPI poller(void*) {
   int failures = 0;
   bool told = false;
   for (;;) {
-    Sleep(kPollMs);
+    DWORD from = GetTickCount();
+    // On a page that shows the settings, or right after it opened, sooner.
+    do Sleep(100);
+    while (GetTickCount() - from < (GetTickCount() - g_watched < kPollMs ? kWatchMs : kPollMs));
     if (!g_signed_in) continue;
     std::string text;
     int code = update("", text);
@@ -343,16 +375,54 @@ bool match_now(int out[kMatchFields]) {
   return m.known;
 }
 
-void match_change(const int want[kMatchFields]) {
-  int now[kMatchFields];
-  if (!match_now(now)) return;
-  std::string* change = new std::string;
-  for (int i = 0; i < kMatchFields; ++i)  // only what differs: a value the page can't name stays as it is
-    if (want[i] >= 0 && want[i] != now[i]) *change += std::string("&") + kMatchNames[i] + "=" + std::to_string(want[i]);
-  HANDLE t = change->empty() ? nullptr : CreateThread(nullptr, 0, send_match, change, 0, nullptr);
+bool bot_now(const std::string& name, int out[kBotFields]) {
+  if (!g_installed || !g_signed_in) return false;
+  bool found = false;
+  EnterCriticalSection(&g_lock);
+  for (const Bot& b : g_match.bots)
+    if (g_match.known && _stricmp(b.name.c_str(), name.c_str()) == 0) memcpy(out, b.v, sizeof b.v), found = true;
+  LeaveCriticalSection(&g_lock);
+  return found;
+}
+
+void match_watch() { g_watched = GetTickCount(); }
+
+namespace {
+void send_later(const std::string& text) {
+  if (text.empty()) return;
+  std::string* change = new std::string(text);
+  HANDLE t = CreateThread(nullptr, 0, send_match, change, 0, nullptr);
   if (t) CloseHandle(t);
   else delete change;
 }
+
+// Only what differs. The difficulty 3 ("custom") only says that the dials are none of the three sets.
+std::string differences(const char* const* names, const int* want, const int* now, int n) {
+  std::string change;
+  for (int i = 0; i < n; ++i)
+    if (want[i] >= 0 && want[i] != now[i] && !(want[i] == 3 && strcmp(names[i], "difficulty") == 0))
+      change += std::string("&") + names[i] + "=" + std::to_string(want[i]);
+  return change;
+}
+}  // namespace
+
+void match_change(const int want[kMatchFields]) {
+  int now[kMatchFields];
+  if (match_now(now)) send_later(differences(kMatchNames, want, now, kMatchFields));
+}
+
+void bot_change(const std::string& name, const int want[kBotFields]) {
+  int now[kBotFields];
+  if (!bot_now(name, now)) return;
+  int change[kBotFields];
+  memcpy(change, want, sizeof change);
+  if (change[0] != 0) change[0] = -1;  // "own" can only be taken back; it gets its own settings by any other change
+  std::string text = differences(kBotNames, change, now, kBotFields);
+  if (!text.empty()) send_later("&bot=" + escape(name) + text);
+}
+
+void bot_remove(const std::string& name) { send_later("&bot=" + escape(name) + "&remove=1"); }
+void bot_add() { send_later("&add=1"); }
 
 std::string profile_command(const std::vector<std::string>& a) {
   static const char* usage = "usage: profile | profile level 1-50 | prestige 0-99 | xp <n> | credits <n>   (several at once work)\n";

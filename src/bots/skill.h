@@ -2,6 +2,7 @@
 // How good and how willing bots are: one dial from 0 to 100 per behaviour, with three ready-made sets.
 // ini: bot_difficulty = normal, or a set and some dials: hard hide=20. Server window: bot difficulty ...
 #include <string>
+#include <vector>
 
 namespace acr::bots {
 
@@ -23,5 +24,12 @@ struct Skill {
 // `s` unchanged and the reason in `error`, for anything else.
 bool set_skill(const std::string& text, Skill* s, std::string* error);
 std::string skill_text(const Skill& s);  // "breakers=50 climbs=50 ..."
+// The dials by name, in the order the game's BOTS pages show them (kPageDials in client/injector/profile.cpp).
+struct DialValue {
+  const char* name;
+  int Skill::*value;
+};
+const std::vector<DialValue>& page_dials();
+int skill_level(const Skill& s);  // 0 easy, 1 normal, 2 hard, 3 dials of its own
 
 }  // namespace acr::bots

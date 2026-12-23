@@ -53,4 +53,23 @@ std::string skill_text(const Skill& s) {
   return out;
 }
 
+const std::vector<DialValue>& page_dials() {
+  static const std::vector<DialValue> dials = {{"notice", &Skill::notice},     {"stealth", &Skill::stealth},
+                                               {"reaction", &Skill::reaction}, {"abilities", &Skill::abilities},
+                                               {"breakers", &Skill::breakers}, {"climbs", &Skill::climbs},
+                                               {"hide", &Skill::hide},         {"check", &Skill::check}};
+  return dials;
+}
+
+int skill_level(const Skill& s) {
+  bool same[3] = {true, true, true};
+  for (auto& d : kDials) {
+    const int sets[3] = {d.easy, d.normal, d.hard};
+    for (int i = 0; i < 3; i++) same[i] &= s.*d.value == sets[i];
+  }
+  for (int i = 0; i < 3; i++)
+    if (same[i]) return i;
+  return 3;
+}
+
 }  // namespace acr::bots

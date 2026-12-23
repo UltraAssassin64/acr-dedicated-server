@@ -137,6 +137,11 @@ class Peer {
   bool was_in_match() const { return spawned_; }
   void set_pose(int p) { cfg_.pose = p; }
   void set_own(const std::optional<Skill>& skill, const std::optional<bool>& attack) { cfg_.skill = skill, cfg_.attack = attack; }
+  // Another ability set, from the next moment on in which it uses none.
+  void set_loadout(const Loadout* set) { next_loadout_ = set; }
+  const Loadout* loadout() const { return next_loadout_ ? next_loadout_ : cfg_.loadout; }
+  Skill skill_now() const { return my_skill(); }
+  bool attacks_now() const { return attacks(); }
   // Calls the bot to the host's player: runs there, or (now_here) appears 8-15 m away.
   void come(bool now_here);
   // All bots spawn and stroll within this many metres of the host (0 = anywhere).
@@ -388,6 +393,7 @@ class Peer {
     bool off = false;        // a tripwire bomb that went off
   };
   Ability abilities_[2];
+  const Loadout* next_loadout_ = nullptr;
   uint32_t clouds_made_ = 0;
   std::map<uint32_t, CloudSeen> clouds_;  // by object: everybody's, also our own bots'
   uint64_t ability_at_ = 0;               // last look for a use
