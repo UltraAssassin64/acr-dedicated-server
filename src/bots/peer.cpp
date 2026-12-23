@@ -1051,8 +1051,13 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         tell_spawned(args);  // AnswerSpawnPointToDuplica
       } else if (method == 40 && args.size() >= 4 && player_ && rd32(args, 0) == player_) {
         // M2All_WantsKill naming our player. Poisoned: we go on until the host says that it works.
-        if (hit_delay(args) > 0) LOGI("[bot %s] poisoned by %08x, %.1f s to live", cfg_.name.c_str(), target, double(hit_delay(args)));
-        else on_hit(target, args);
+        if (hit_delay(args) > 0) {
+          bool poison = args.size() > 18 && args[18] == 0x26;  // else an aimed shot
+          if (poison) drops_at_ = now_ + uint64_t(hit_delay(args) * 1000);
+          LOGI("[bot %s] %s by %08x, %.1f s left", cfg_.name.c_str(), poison ? "poisoned" : "aimed at", target, double(hit_delay(args)));
+        } else {
+          on_hit(target, args);
+        }
       } else if (method == 90 && args.size() >= 12 && player_) {
         // M2A_DispatchConflictResolution, the host's verdict: {u32 attacker, u32 victim, f32 time, then
         // WantsKill's args after the victim, u8 verdict}. Tells us about a hit whose WantsKill never reached
@@ -1071,6 +1076,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           }
         }
         if (victim == player_) {
+          drops_at_ = 0;
           std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
           hit.insert(hit.end(), args.begin() + 12, args.end() - 1);
           if (counts) on_hit(attacker, hit);
@@ -1261,7 +1267,7 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   hit_seen_ = true;
   hide_step_ = 0;
   checking_ = tucked_ = pushed_ = false;
-  dazed_until_ = dazzled_until_ = 0;
+  dazed_until_ = dazzled_until_ = drops_at_ = 0;
   end_chase(stun ? "stunned" : "killed");
   if (stun) {
     stunned_at_ = now_;
@@ -1447,7 +1453,7 @@ void Peer::forget_match() {
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
   clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear();
-  throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = 0;
+  throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = 0;
   costume_at_ = 0, costume_on_ = false;
   watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
   breakers_.clear(), passing_ = passed_ = 0;
@@ -2511,6 +2517,8 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
 float Peer::top_pace(uint64_t now) const {
   float top = knifed_step_ ? knifed_speed(now - knifed_at_, knifed_ms_) : 100;
   if (throwing(now) && throw_knives_) top = std::min(top, 3.0f);
+  // Poisoned: a recorded victim ran on as before, then staggered on the spot for the last 2.1 s.
+  if (drops_at_ && now + 2100 >= drops_at_ && now < drops_at_ + 1500) top = 0;
   return top;
 }
 
@@ -2704,7 +2712,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   float top = top_pace(now);
   bool limping = knifed_step_ && top < kWalkPace;
-  if (now < dazzled_until_ || limping) run = false;
+  if (limping) run = false;  // firecrackers only blind: they slow nobody down
   bool sprint = run && (flee || (hunt && runs(contract_target_)));
   float want = std::min(top, sprint ? kSprintPace : run ? kRunPace : kWalkPace);
   if (!sprint) {

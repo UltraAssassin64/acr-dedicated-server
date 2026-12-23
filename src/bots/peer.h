@@ -367,6 +367,7 @@ class Peer {
   uint64_t throw_at_ = 0;                 // last throw; still until kThrowMs later
   uint32_t knife_victim_ = 0;
   int knife_step_ = 0;                    // of our own throw
+  uint64_t drops_at_ = 0;                 // poisoned: when we drop
   bool throw_knives_ = false;             // the last throw: knives are thrown on the move
   void stand();
   float pace_ = 0;                        // m/s, now
