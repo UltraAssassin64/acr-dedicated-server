@@ -98,6 +98,9 @@ Autorun=
 NetLog=
 ; Message names NetLog leaves out, comma separated (default O2O_SendPunkBusterData; none = all).
 NetLogSkip=
+; Log which animation every player's body plays and how the body moves, to this file. For making
+; bots move like players. Offline or our own server only.
+AnimLog=
 
 [Log]
 Enabled=true
