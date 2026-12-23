@@ -1501,6 +1501,7 @@ void Peer::forget_match() {
   crowd_.clear(), slow_until_ = still_since_ = 0;
   stunned_.clear(), revive_ = 0, revive_until_ = up_at_ = 0, landed_ = true;
   climb_to_ = 0, climbed_at_ = climb_asked_ = 0;
+  snags_.clear(), hop_.reset(), hop_air_ = false;
   breakers_.clear(), passing_ = passed_ = 0;
   hidden_.clear(), hiding_ = tucked_ = pushed_ = checking_ = false, looks_ = hide_step_ = 0;
   hit_open_ = false;
@@ -2312,7 +2313,11 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (!placed_ && (dead_ || !place_body(now))) return {};  // a dead bot is placed at respawn
   float dt = float(now - last_move_) / 1000.0f;
   last_move_ = now;
-  if (dead_) leaping_ = false;
+  if (dead_ || (stun_step_ && hop_)) {
+    // Hit in the middle of a climb or jump: down to where it began.
+    if (leaping_ && hop_ && !dead_) std::copy(hop_->from, hop_->from + 3, &body_.x);
+    leaping_ = false, hop_.reset(), hop_air_ = false;
+  }
   if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
   if (dead_ || stun_step_) {
     stand();
@@ -2368,7 +2373,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     body_.t = t;
   }
   // Real players send only their position from inside a hiding spot or on a wall.
-  body_.ground = !hide_step_ && !(climbing_ && !climb_ground_) &&
+  body_.ground = !hide_step_ && !(climbing_ && !climb_ground_) && !(leaping_ && hop_air_) &&
                  !(hit_motion_.drop && busy_hitting(now) && now - hit_at_ < hit_motion_.reach_ms);
   // As real victims do: from the hit until 2.2 s into a stun, or until they let go of the body.
   body_.acting = (dead_ && now - died_at_ >= 200 && death_step_ < kBodyLeft) || stun_step_ == 1 ||
@@ -2496,15 +2501,16 @@ bool Peer::nav_go(const float* p) {
   float me[3] = {body_.x, body_.y, body_.z}, g[3];
   std::vector<float> r;
   std::vector<uint8_t> jump;
-  std::vector<NavShut> shut = shut_places();
+  std::vector<NavShut> shut = no_way();
   if (climb_ && nav_map().climb_route(me, p, r, jump, &shut)) {
     fails_ = 0;
     routes_ok_++;
     route_.swap(r);
-    route_jump_.swap(jump);
+    route_jump_.assign(jump.begin(), jump.end());
     route_i_ = 0;
     return true;
   }
+  if (level_way(me, p, shut)) return true;
   if (!route_jump_.empty()) route_.clear(), route_i_ = 0;  // its climbs mean nothing without the flags
   route_jump_.clear();
   // No way around a closed breaker: go up to it and wait.
@@ -2524,6 +2530,101 @@ bool Peer::nav_go(const float* p) {
   route_.swap(r);
   route_i_ = 0;  // nav_route leaves the start out: waypoint 0 is the first corner
   return true;
+}
+
+// A way that leads to another level, up walls, over roofs and down again: when p is on another level than we are, or,
+// running, when it is clearly shorter. The dial for climbs says how gladly: at 0 the bot stays on the ground.
+bool Peer::level_way(const float* me, const float* p, const std::vector<NavShut>& shut) {
+  NavMap& nm = nav_map();
+  if (!nm.levels()) return false;
+  const int will = my_skill().climbs;
+  const bool low = nm.on_main(me[0], me[1], me[2]);
+  if (low && will <= 0) return false;
+  float q[3] = {p[0], p[1], p[2]}, h;
+  if (!nm.height(q[0], q[1], q[2], 1.5f, &h)) {
+    // On a wall: whoever climbs is on the way up, so meet them on top.
+    for (float up : {2.0f, 3.5f, 5.0f}) {
+      int t = nm.locate(p[0], p[1], p[2] + up, 2.5f);
+      if (t < 0 || nm.graph()->c[size_t(t) * 3 + 2] < p[2] + 0.5f) continue;
+      std::copy(&nm.graph()->c[size_t(t) * 3], &nm.graph()->c[size_t(t) * 3] + 3, q);
+      break;
+    }
+  }
+  const int mine = nm.walk_part(nm.locate(me[0], me[1], me[2], 4)), theirs = nm.walk_part(nm.locate(q[0], q[1], q[2], 4));
+  if (mine < 0 || theirs < 0 || (mine == theirs && low && !running_)) return false;
+  std::vector<float> r, walk;
+  std::vector<int> hop;
+  if (!nm.level_route(me, q, r, hop, 1 + 0.02f * float(100 - will), &shut) && (shut.empty() || !nm.level_route(me, q, r, hop, 1 + 0.02f * float(100 - will))))
+    return false;
+  bool hops = std::any_of(hop.begin(), hop.end(), [](int i) { return i >= 0; });
+  if (mine == theirs && low) {
+    auto metres = [&](const std::vector<float>& way, const std::vector<int>* over) {
+      float l = 0, x = me[0], y = me[1];
+      for (size_t k = 0; k * 3 + 2 < way.size(); k++) {
+        l += over && (*over)[k] >= 0 ? nav_hop_metres(nm.graph()->hops[size_t((*over)[k])]) : std::hypot(way[k * 3] - x, way[k * 3 + 1] - y);
+        x = way[k * 3], y = way[k * 3 + 1];
+      }
+      return l;
+    };
+    if (!hops || (nm.walk_route(me, q, walk, &shut) && metres(r, &hop) > 0.7f * metres(walk, nullptr))) return false;
+  }
+  fails_ = 0;
+  routes_ok_++;
+  route_.swap(r);
+  route_jump_.clear();
+  if (hops)
+    for (int i : hop) route_jump_.push_back(i < 0 ? 0 : 2 + i);
+  route_i_ = 0;
+  return true;
+}
+
+static std::vector<NavShut>& walls_met() {
+  // Where the map's walls stand in a way its navmesh allows. True for every bot and every match on this map.
+  static std::vector<NavShut> met;
+  static std::string map;
+  if (map != nav_map().path()) map = nav_map().path(), met.clear();
+  return met;
+}
+
+std::vector<NavShut> Peer::no_way() const {
+  std::vector<NavShut> shut = shut_places();
+  for (auto& s : snags_)
+    if (now_ < s.until) shut.push_back(s.at);
+  shut.insert(shut.end(), walls_met().begin(), walls_met().end());
+  return shut;
+}
+
+// Wants to go on but hasn't got anywhere for a moment. To be asked every time it is about to move.
+bool Peer::no_headway(uint64_t now) {
+  float d = std::hypot(body_.x - moved_[0], body_.y - moved_[1]) + std::fabs(body_.z - moved_[2]);
+  if (d > 0.4f || now - going_at_ > 400) {  // it got on, or it was standing because it wanted to
+    moved_at_ = now;
+    moved_[0] = body_.x, moved_[1] = body_.y, moved_[2] = body_.z;
+  }
+  going_at_ = now;
+  return now - moved_at_ > 1200;
+}
+
+// Remembers the place right ahead as one it can't get through and plans the rest of its way without it.
+void Peer::find_other_way(uint64_t now, const char* why) {
+  const float* w = route_i_ * 3 < route_.size() ? &route_[route_i_ * 3] : &body_.x;
+  float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::max(0.1f, float(std::hypot(dx, dy))), ahead = std::min(d, 0.8f);
+  NavShut at{body_.x + dx / d * ahead, body_.y + dy / d * ahead, body_.z, 0.5f};
+  auto s = std::find_if(snags_.begin(), snags_.end(), [&](const Snag& o) { return std::hypot(o.at.x - at.x, o.at.y - at.y) < 1 && std::fabs(o.at.z - at.z) < 2; });
+  if (s == snags_.end()) s = snags_.insert(snags_.end(), {at, 0, 0});
+  s->times++;
+  s->until = s->times >= 3 ? UINT64_MAX : now + 8000u * uint64_t(s->times);
+  LOGI("[bot %s] %s at %.1f, %.1f, %.1f (%d.): looks for another way", cfg_.name.c_str(), why, double(at.x), double(at.y), double(at.z), s->times);
+  moved_at_ = now;
+  plan_again();
+}
+
+void Peer::plan_again() {
+  if (route_.size() < 3) return;
+  float end[3];
+  std::copy(route_.end() - 3, route_.end(), end);
+  route_.clear(), route_jump_.clear(), route_i_ = 0;
+  nav_go(end);
 }
 
 // Nobody walks along a ruler: points up to 0.7 m beside the straight line, where there is room for them.
@@ -2738,7 +2839,7 @@ bool Peer::steer_clear(uint64_t now, float pace, uint32_t prey) {
     if (route_jump_[route_i_ + k]) points = k;  // only up to where it climbs
   Bump b;
   if (!first_bump(me, way, points, pace, look, who, &b)) return true;
-  auto shut = shut_places();
+  auto shut = no_way();
   const NavGraph* g = nav_map().graph();
   float best[6], least = 1e9f;
   size_t best_next = 0;
@@ -2777,7 +2878,7 @@ bool Peer::steer_clear(uint64_t now, float pace, uint32_t prey) {
   std::vector<float> laid(best, best + 6);
   laid.insert(laid.end(), route_.begin() + long((route_i_ + best_next) * 3), route_.end());
   if (!route_jump_.empty()) {
-    std::vector<uint8_t> jump(2, 0);
+    std::vector<int> jump(2, 0);
     if (route_i_ + best_next < route_jump_.size()) jump.insert(jump.end(), route_jump_.begin() + long(route_i_ + best_next), route_jump_.end());
     route_jump_.swap(jump);
   }
@@ -2949,7 +3050,7 @@ void Peer::nav_step(uint64_t now, float dt) {
           (focus_ ? std::hypot(o->body_.x - q[0], o->body_.y - q[1]) + 0.3f < d : o->cfg_.pid < cfg_.pid) &&
           std::hypot(o->goal_[0] - q[0], o->goal_[1] - q[1]) < 6)
         stop += 1.3f;
-    if (!waits_ && d < stop && std::fabs(q[2] - body_.z) < 3) {  // there: stand and face them
+    if (!waits_ && d < stop && std::fabs(q[2] - body_.z) < (nav_map().levels() ? 1.7f : 3.0f)) {  // there: stand and face them
       if (come) coming_until_ = 0;
       route_.clear();
       route_i_ = 0;
@@ -2981,13 +3082,13 @@ void Peer::nav_step(uint64_t now, float dt) {
       return;
     }
     // Plan again when the target has moved off the end of the route, at most once a second.
-    float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]);
+    float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]) + (std::fabs(q[2] - goal_[2]) > 1.5f ? 100.0f : 0.0f);  // or up or down
     bool done = route_i_ * 3 >= route_.size();
     if (climb_next_ && climb_to_ != prey) climb_next_.reset(), done = true;
     if (!waits_ && !climb_next_ && now - goal_at_ >= 1000 && (done || moved > std::max(2.0f, d * 0.15f) || !chasing_)) {
       goal_at_ = now;
-      if (come || direct ? nav_go(q) : nav_approach(q, prey)) goal_[0] = q[0], goal_[1] = q[1];
-      if (!come && !direct && !focus_ && d > 15) go_climb(now, nullptr, q);
+      if (come || direct ? nav_go(q) : nav_approach(q, prey)) goal_[0] = q[0], goal_[1] = q[1], goal_[2] = q[2];
+      if (!come && !direct && !focus_ && d > 15 && route_jump_.empty() && std::fabs(q[2] - body_.z) < 3) go_climb(now, nullptr, q);
     }
     chasing_ = true;
   } else {
@@ -3017,6 +3118,11 @@ void Peer::nav_step(uint64_t now, float dt) {
     }
   }
   if (route_i_ * 3 >= route_.size()) {
+    stand();
+    return;
+  }
+  if (top_pace(now) > 0 && !shut_ahead(now) && no_headway(now)) {
+    find_other_way(now, "gets nowhere");
     stand();
     return;
   }
@@ -3074,6 +3180,17 @@ void Peer::nav_step(uint64_t now, float dt) {
       if (limping) break;
       leaping_ = true;
       leap_s_ = 0;
+      hop_.reset();
+      if (route_jump_[route_i_] >= 2) {
+        size_t i = size_t(route_jump_[route_i_] - 2);
+        if (i >= nav_map().graph()->hops.size()) {  // the map was read again
+          leaping_ = false;
+          route_.clear(), route_jump_.clear(), route_i_ = 0;
+          return;
+        }
+        hop_ = nav_map().graph()->hops[i];
+        hop_said_ = 0, hop_air_ = false;
+      }
       leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
       std::copy(w, w + 3, leap_to_);
       route_i_++;
@@ -3092,9 +3209,39 @@ void Peer::nav_step(uint64_t now, float dt) {
       stand();  // up against a closed gate; shut_ahead looks for another way
       return;
     }
+    float h;
+    if (nav_map().solids_known()) {
+      // The navmesh lets us through, but is there a wall? Once met it is known, and passed only if there is no other way.
+      float eye[3] = {me[0], me[1], me[2] + 1.1f}, next[3] = {me[0] + dx / d * (s + 0.15f), me[1] + dy / d * (s + 0.15f), me[2]};
+      if (nav_map().height(next[0], next[1], next[2], 1.2f, &h)) next[2] = h;
+      auto& met = walls_met();
+      float chest[3] = {next[0], next[1], next[2] + 1.1f}, n[3];
+      if (nav_map().blocked(eye, chest, n) && std::none_of(met.begin(), met.end(), [&](const NavShut& o) { return nav_through(o, me, next); })) {
+        // All of that wall, to both sides, or it would be met again a step further on.
+        float tx = -n[1], ty = n[0], l = std::hypot(tx, ty), ends[2] = {0, 0};
+        if (l > 0.1f) tx /= l, ty /= l;
+        else tx = -dy / d, ty = dx / d;
+        for (int side = 0; side < 2; side++)
+          for (float k = 0.4f; k <= 15; k += 0.4f) {
+            float by = side ? k : -k, a[3] = {eye[0] + tx * by, eye[1] + ty * by, eye[2]}, b[3] = {chest[0] + tx * by, chest[1] + ty * by, chest[2]};
+            if (!nav_map().blocked(a, b)) break;
+            ends[side] = by;
+          }
+        float mx = (me[0] + next[0]) / 2, my = (me[1] + next[1]) / 2;
+        NavShut wall{mx, my, me[2], 0};
+        wall.wall[0] = mx + tx * (ends[0] - 0.1f), wall.wall[1] = my + ty * (ends[0] - 0.1f);
+        wall.wall[2] = mx + tx * (ends[1] + 0.1f), wall.wall[3] = my + ty * (ends[1] + 0.1f);
+        wall.h = 2;
+        met.push_back(wall);
+        LOGI("[bot %s] meets a wall at %.1f, %.1f, %.1f, %.1f m long: looks for another way", cfg_.name.c_str(), double(mx), double(my), double(me[2]),
+             double(ends[1] - ends[0]));
+        plan_again();
+        stand();
+        return;
+      }
+    }
     body_.x += dx / d * s, body_.y += dy / d * s;
     float z = body_.z + (w[2] - body_.z) * s / d;
-    float h;
     if (nav_map().height(body_.x, body_.y, body_.z, 1.2f, &h))
       body_.z += std::max(-0.15f, std::min(0.15f, h - body_.z));  // a high step is climbed over a few frames
     else
@@ -3285,6 +3432,10 @@ void Peer::climb_step(uint64_t now) {
 // climb either, so the paces are guesses and the bot is sent as running: a climb goes to the wall, up
 // it, and over the edge; a drop over the edge, then down; a jump in an arc.
 void Peer::leap_step(float dt) {
+  if (hop_) {
+    hop_step(dt);
+    return;
+  }
   const float kUpPace = 2.5f, kDownPace = 7.0f;
   float dx = leap_to_[0] - leap_from_[0], dy = leap_to_[1] - leap_from_[1], dz = leap_to_[2] - leap_from_[2];
   float across = std::hypot(dx, dy), high = std::fabs(dz);
@@ -3313,6 +3464,105 @@ void Peer::leap_step(float dt) {
   if (leap_s_ >= t1 + t2 + t3) {
     leaping_ = false;
     body_.x = leap_to_[0], body_.y = leap_to_[1], body_.z = leap_to_[2];
+  }
+}
+
+// Over a hop, as the recorded players got over theirs: up a wall with the messages of a run up (always the same ones;
+// only the place of the hands, in cm, and the way to the wall differ), down and across with those of a landing.
+void Peer::hop_step(float dt) {
+  const NavHop& p = *hop_;
+  const float high = p.to[2] - p.from[2], across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]);
+  leap_s_ += dt;
+  const float t = leap_s_;
+  bool done = false;
+  auto say = [&](size_t n, float at, const std::function<void()>& what) {
+    if (hop_said_ == n && t >= at) hop_said_++, what();
+  };
+  auto let_go = [&](bool back) { send_msgs({rmc_call(0x3007, player_, 41, unhex(back ? "010081" : "010001"))}); };
+  if (p.kind == NavHop::Run || p.kind == NavHop::Climb) {
+    auto move = [&](const std::string& head, const float* hands, const std::string& tail) {
+      std::vector<uint8_t> a;
+      put32(a, uint32_t(session_time(now_) * 1000.0f));
+      put32(a, 0);
+      uint32_t hit;
+      std::memcpy(&hit, &hit_time_, 4);
+      put32(a, hit);
+      a.push_back(transitions_++);
+      auto h = unhex(head.c_str()), e = unhex(tail.c_str());
+      a.insert(a.end(), h.begin(), h.end());
+      if (hands) {
+        for (int k = 0; k < 3; k++) put16(a, uint16_t(int16_t(std::lround(hands[k] * 100))));
+        a.push_back(uint8_t(int8_t(std::lround(p.wall[0] * 127)))), a.push_back(uint8_t(int8_t(std::lround(p.wall[1] * 127)))), a.push_back(0);
+        a.push_back(0), a.push_back(0), a.push_back(127);  // the wall is upright
+      }
+      a.insert(a.end(), e.begin(), e.end());
+      transition_at_ = session_time(now_);
+      send_msgs({rmc_call(0x807, player_, 22, a)});
+    };
+    // The hop ends 0.4 m behind the edge. Where the body goes: up half a metre in front of the wall, over the edge, on.
+    const float edge[3] = {p.to[0] - p.wall[0] * 0.3f, p.to[1] - p.wall[1] * 0.3f, p.to[2]};
+    const float foot[2] = {edge[0] - p.wall[0] * 0.6f, edge[1] - p.wall[1] * 0.6f};
+    const float catch_at = 0.383f + std::max(0.0f, high - 3.2f) / 2.0f;  // 2 m/s from hold to hold in between
+    const float over = catch_at + 0.4f, end = over + 0.4f;
+    say(0, 0, [&] {
+      let_go(false);
+      float hands[3] = {foot[0], foot[1], p.from[2] + 1.0f};
+      move("440000000000000500000000000000803f00ffffffff000000008988083e", hands, "0e");
+    });
+    say(1, 0.1f, [&] { move("224100010000000000000000000000803f00ffffffff000000000e", nullptr, ""); });
+    say(2, 0.2f, [&] { move("450000000000000000000000000000803f00ffffffff000000000e", nullptr, ""); });
+    say(3, catch_at, [&] { move("c2cf06010000000100000000000000803f00ffffffffc2cf0601dedddd3e", edge, "1400"); });
+    say(4, over, [&] { send_msgs({transition(0x08, session_time(now_), unhex("071c"))}); });
+    say(5, over + 0.117f, [&] {
+      let_go(true);
+      send_msgs({transition(0x0e, session_time(now_), unhex("0a0b350300000101"))});
+    });
+    auto between = [](float v, float a, float b) { return std::max(0.0f, std::min(1.0f, (v - a) / (b - a))); };
+    const float low = std::min(1.65f, high / 2);
+    float up = t < 0.15f ? t / 0.15f : t < 0.383f ? 1 + (low - 1) * between(t, 0.15f, 0.383f)
+             : t < catch_at ? low + (high - 1.55f - low) * between(t, 0.383f, catch_at)
+                            : high - (high > 3.2f ? 1.55f : high - low) * (1 - between(t, catch_at, catch_at + 0.3f));
+    float in = between(t, catch_at + 0.12f, over), on = between(t, over + 0.1f, end);
+    for (int k = 0; k < 2; k++) (&body_.x)[k] = p.from[k] + (foot[k] - p.from[k]) * between(t, 0, 0.15f) + (edge[k] - foot[k]) * in + (p.to[k] - edge[k]) * on;
+    body_.z = p.from[2] + up;
+    body_.fx = p.wall[0], body_.fy = p.wall[1];
+    hop_air_ = t < over + 0.117f;
+    body_.speed = on > 0 ? kWalkSpeed : 0;
+    body_.gait = 0x08;
+    done = t >= end;
+  } else {
+    if (across > 0.05f) body_.fx = (p.to[0] - p.from[0]) / across, body_.fy = (p.to[1] - p.from[1]) / across;
+    const float pace = running_ ? kRunPace : kWalkPace;
+    const bool step = high > 0.6f || (std::fabs(high) <= 1.0f && across < 1.3f);
+    float f;
+    if (step) {  // a big step, up or down
+      float time = std::max(0.2f, (across + std::fabs(high)) / pace);
+      f = std::min(1.0f, t / time);
+      float s = high > 0 ? std::min(1.0f, f / 0.6f) : std::max(0.0f, (f - 0.4f) / 0.6f);
+      body_.z = p.from[2] + high * s;
+      done = t >= time;
+    } else {
+      // Recorded falls: 9 m in a second. After one the player stands still for a moment.
+      const float fall = std::sqrt(std::max(0.0f, -high) / 9.0f), time = std::max(0.25f + fall, across / kRunPace);
+      say(0, 0, [&] { let_go(false); });
+      say(1, time, [&] {
+        let_go(true);
+        send_msgs({transition(0x13, session_time(now_), unhex("060a0e08001200000000000000"))});
+      });
+      f = std::min(1.0f, t / time);
+      float left = std::max(0.0f, time - t), drop = fall > 0 ? std::max(0.0f, 1 - left / fall) : 0;
+      body_.z = p.from[2] + high * drop * drop + (high > -0.7f ? 1.2f * f * (1 - f) + high * f * (fall > 0 ? 0 : 1) : 0);
+      hop_air_ = t < time;
+      done = t >= time + 0.3f;
+    }
+    body_.x = p.from[0] + (p.to[0] - p.from[0]) * f, body_.y = p.from[1] + (p.to[1] - p.from[1]) * f;
+    body_.speed = f >= 1 ? 0 : running_ ? kRunSpeed : kWalkSpeed;
+    body_.gait = running_ ? 0x00 : 0x08;
+  }
+  if (done) {
+    std::copy(p.to, p.to + 3, &body_.x);
+    leaping_ = false, hop_air_ = false;
+    hop_.reset();
   }
 }
 
@@ -3497,9 +3747,13 @@ static std::vector<HidingSpot>& hiding_spots(const std::string& dir) {
 
 static float far_from(const HidingSpot& s, float x, float y) { return std::hypot(s.x - x, s.y - y); }
 
-// Clear ground between us and `p`, and near enough. We have no walls, only the navmesh.
+// Near enough, and nothing between our eyes and their chest. Without the map's walls: clear ground between us.
 bool Peer::in_view(const float* p) const {
   float me[3] = {body_.x, body_.y, body_.z}, d = std::hypot(p[0] - me[0], p[1] - me[1]);
+  if (on_nav_ && nav_map().solids_known()) {
+    float eye[3] = {me[0], me[1], me[2] + 1.6f}, chest[3] = {p[0], p[1], p[2] + 1.3f};
+    return d < 30 && !nav_map().blocked(eye, chest);
+  }
   return d < 4 || (d < 30 && (!on_nav_ || nav_walkable(nav_map().graph(), me, p)));
 }
 
@@ -4023,18 +4277,17 @@ void Peer::fight(uint64_t now) {
     Sighting s;
     s.at = {at[0], at[1], at[2]};
     float dx = at[0] - me.x, dy = at[1] - me.y, d = std::hypot(dx, dy);
-    float h;
     s.in_view = in_view(at) && !hidden_.count(c.first);
     s.ahead = d < 2 || dx * body_.fx + dy * body_.fy > 0;
     if (c.first == host_player_) {
       s.running = (host_bits_ & 0x04) != 0;
       s.blended = host_blended_;
-      s.off_ground = on_nav_ && !nav_map().height(at[0], at[1], at[2], 1.2f, &h);
+      s.off_ground = on_nav_ && !nav_map().street(at[0], at[1], at[2], 1.2f);
     } else if (others_.count(c.first)) {
       const Other& o = others_[c.first];
       s.running = (o.bits & 0x04) != 0;
       s.blended = o.blended;
-      s.off_ground = on_nav_ && !nav_map().height(at[0], at[1], at[2], 1.2f, &h);
+      s.off_ground = on_nav_ && !nav_map().street(at[0], at[1], at[2], 1.2f);
     } else {
       for (const Peer* o : all_peers())
         if (o->player_ == c.first) s.running = o->running_;

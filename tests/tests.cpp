@@ -735,6 +735,55 @@ static void test_forge() {
   CHECK(hide_enter(0x9af91e9b) == std::vector<uint8_t>({4, 0x61, 7, 7, 0, 1, 0x24, 0, 0x9b, 0x1e, 0xf9, 0x9a}));
 }
 
+// A street, a house 3.1 m high (a wall to run up) with a tower of 8 m on it that has holds on one side.
+static void test_levels() {
+  using namespace acr::bots;
+  auto box = [](int id, int w, int h) {
+    std::string s = "shape " + std::to_string(id) + " box 8 12";
+    for (int z : {0, h})
+      for (int y : {-w, w})
+        for (int x : {-w, w}) s += " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z);
+    return s + " 0 1 5 0 5 4 1 3 7 1 7 5 3 2 6 3 6 7 2 0 4 2 4 6 4 5 7 4 7 6 0 2 3 0 3 1\n";
+  };
+  std::string walls = box(0, 600, 310) + box(1, 300, 800) + "solid 0 1 0 0 0 1 0 0 0 1 0 0 0\nsolid 1 0 1 0 -1 0 0 0 0 1 0 0 3.1\n";
+  std::string text = "# acr navmesh dump v3\nmgr 0 id 1\nmesh 0\nv -20 -20 0\nv 20 -20 0\nv 20 -6.3 0\nv -20 -6.3 0\nv -20 6.3 0\nv 20 6.3 0\nv 20 20 0\n"
+                     "t\nt\nt\ni 0 1 2 0 2 3 4 5 6\n";
+  Solids s;
+  CHECK(s.parse(walls) && s.size() == 2 && !s.parse("solid 0 1 0 0 0 1 0 0 0 1 0 0 0\n") && s.parse(walls));
+  float a[3] = {0, -10, 1}, b[3] = {0, 0, 1}, c[3] = {0, -10, 3.2f}, d[3] = {0, -4, 3.2f}, at, n[3];
+  CHECK(s.hit(a, b, &at, n) && std::fabs(at - 0.4f) < 0.01f && n[1] < -0.99f);
+  CHECK(!s.hit(c, d));
+  NavMap m;
+  CHECK(m.parse(text) && !m.levels() && find_roofs(*m.graph(), s).size() >= 18);
+  // As the import does it.
+  auto with = [&](const std::vector<float>& roofs, const std::vector<NavHop>& hops) {
+    std::string t = text + "mgr 0 id 9999\nmesh 0\n", tri, i = "i";
+    for (size_t k = 0; k < roofs.size(); k += 3) {
+      t += "v " + std::to_string(roofs[k]) + " " + std::to_string(roofs[k + 1]) + " " + std::to_string(roofs[k + 2]) + "\n", i += " " + std::to_string(k / 3);
+      if (k % 9 == 0) tri += "t\n";
+    }
+    t += tri + i + "\n";
+    for (auto& h : hops)
+      t += "hop " + std::to_string(h.kind) + " " + std::to_string(h.a) + " " + std::to_string(h.b) + " " + std::to_string(h.from[0]) + " " + std::to_string(h.from[1]) + " " +
+           std::to_string(h.from[2]) + " " + std::to_string(h.to[0]) + " " + std::to_string(h.to[1]) + " " + std::to_string(h.to[2]) + " " + std::to_string(h.wall[0]) + " " + std::to_string(h.wall[1]) + "\n";
+    return m.parse(t);
+  };
+  auto roofs = find_roofs(*m.graph(), s);
+  CHECK(with(roofs, {}));
+  auto low = find_hops(*m.graph(), s), all = find_hops(*m.graph(), s, {-3, -3, 6.0f, 3, -3, 6.0f, -3, -3, 7.8f, 3, -3, 7.8f, -3, -3, 9.6f, 3, -3, 9.6f, -3, -3, 11.1f, 3, -3, 11.1f});
+  auto count = [](const std::vector<NavHop>& v, int kind) { return std::count_if(v.begin(), v.end(), [&](auto& h) { return h.kind == kind; }); };
+  CHECK(count(low, NavHop::Run) > 0 && count(low, NavHop::Climb) == 0 && count(all, NavHop::Climb) > 0);
+  float street[3] = {2, -15, 0}, roof[3] = {4.5f, -4.5f, 3.1f}, top[3] = {0, 0, 11.1f};
+  std::vector<float> way;
+  std::vector<int> hop;
+  CHECK(with(roofs, low) && m.level_route(street, roof, way, hop, 1) && hop.size() * 3 == way.size());
+  CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 1 && std::fabs(way.back() - 3.1f) < 0.01f);
+  CHECK(!m.level_route(street, top, way, hop, 1) && !m.walk_route(street, roof, way));
+  CHECK(with(roofs, all) && m.level_route(street, top, way, hop, 1));
+  CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 2 && !m.street(0, 0, 11.1f, 1) && m.street(2, -15, 0, 1));
+  CHECK(m.level_route(roof, street, way, hop, 1));  // and down again
+}
+
 // What comes with the server reads back whole.
 static void test_learned() {
   using namespace acr::bots;
@@ -1212,6 +1261,7 @@ int main() {
   test_match_map();
   test_spots_and_skill();
   test_forge();
+  test_levels();
   test_learned();
   test_climbs();
   test_tidy_climb();

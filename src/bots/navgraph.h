@@ -17,9 +17,19 @@
 #include <utility>
 #include <vector>
 
+// A way from one level to another that isn't walking (solid.h finds them): from and to are both on the ground.
+struct NavHop {
+  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb };  // up a low step, running up a wall, down, over a gap, from hold to hold
+  uint8_t kind = Step;
+  int a = -1, b = -1;  // the triangles
+  float from[3] = {}, to[3] = {};
+  float wall[2] = {};  // Run, Climb: which way the wall is
+};
+
 struct NavInput {
   std::vector<float> tv;                // 9 floats per triangle: its 3 vertices
   std::vector<std::vector<int>> links;  // meta links: triangle indices (into tv) of their elements
+  int roofs_from = -1;                  // the triangles from here on are ours (find_roofs), not the game's
 };
 
 struct NavGraph {
@@ -35,6 +45,10 @@ struct NavGraph {
   std::vector<int> gofs, gtri;  // grid cell -> triangles touching it
   std::vector<float> border;    // 6 per piece: where the walkable ground ends (walls, corners, ledges)
   std::vector<int> bofs, bseg;  // grid cell -> border pieces in it
+  std::vector<NavHop> hops;     // sorted by the triangle they start on
+  std::vector<int> hofs;        // the hops of t: hops[hofs[t] .. hofs[t + 1]); empty without hops
+  int roofs_from = 0;           // the first triangle that isn't the game's own (tris without any)
+  std::vector<int> hcomp;       // connected part of each triangle, on foot and by hops
   int tris = 0, links = 0, seams = 0, jumps = 0, managers = 0, comps = 0, walk_comps = 0, metalinks = 0;
   int main_comp = -1;  // the part with the most triangles (the map's streets and roofs joined by jumps)
   uint32_t build_ms = 0;
@@ -112,6 +126,24 @@ inline void nav_csr(NavGraph* g, const std::vector<NavPair>& pairs) {
   }
 }
 
+inline void nav_set_hops(NavGraph* g, std::vector<NavHop> hops) {
+  int n = g->tris;
+  hops.erase(std::remove_if(hops.begin(), hops.end(), [&](const NavHop& h) { return h.a < 0 || h.b < 0 || h.a >= n || h.b >= n; }), hops.end());
+  std::stable_sort(hops.begin(), hops.end(), [](const NavHop& x, const NavHop& y) { return x.a < y.a; });
+  g->hops.swap(hops);
+  g->hofs.assign(n + 1, 0);
+  for (auto& h : g->hops) g->hofs[h.a + 1]++;
+  for (int t = 0; t < n; ++t) g->hofs[t + 1] += g->hofs[t];
+  std::vector<std::vector<int>> beside(n);
+  for (int t = 0; t < n; ++t)
+    for (int j = g->ofs[t]; j < g->ofs[t + 1]; ++j)
+      if (g->kind[j] != 2) beside[t].push_back(g->nb[j]);
+  for (auto& h : g->hops) beside[h.a].push_back(h.b), beside[h.b].push_back(h.a);
+  std::vector<int> ofs(1, 0), nb;
+  for (auto& v : beside) nb.insert(nb.end(), v.begin(), v.end()), ofs.push_back(static_cast<int>(nb.size()));
+  nav_components(n, ofs, nb, g->hcomp);
+}
+
 // Fills border/bofs/bseg: every piece of a triangle's edge that no walk link or seam covers.
 inline void nav_borders(NavGraph* g) {
   g->border.clear();
@@ -177,6 +209,7 @@ inline NavGraph* nav_build_graph(NavInput& in) {
   g->tv.swap(in.tv);
   int n = static_cast<int>(g->tv.size() / 9);
   g->tris = n;
+  g->roofs_from = in.roofs_from >= 0 ? in.roofs_from : n;
   g->c.resize(n * 3);
   float mn[2] = {1e9f, 1e9f}, mx[2] = {-1e9f, -1e9f};
   for (int t = 0; t < n; ++t) {
@@ -244,7 +277,7 @@ inline NavGraph* nav_build_graph(NavInput& in) {
         for (size_t j = i + 1; j < v.size(); ++j) {
           int e1 = open[v[i]], e2 = open[v[j]];
           int t1 = e1 / 3, t2 = e2 / 3;
-          if (t1 == t2) continue;
+          if (t1 == t2 || (t1 >= g->roofs_from) != (t2 >= g->roofs_from)) continue;  // onto our roofs only by hops
           uint64_t pk = (static_cast<uint64_t>(std::min(e1, e2)) << 32) | static_cast<uint32_t>(std::max(e1, e2));
           if (!done.emplace(pk, 1).second) continue;
           const float* a = &g->tv[t1 * 9 + (e1 % 3) * 3];
@@ -678,19 +711,30 @@ inline void nav_smooth(const NavGraph* g, std::vector<float>& pts, const std::ve
   }
 }
 
+// A hop as metres of running that take as long.
+inline float nav_hop_metres(const NavHop& p) {
+  float across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]), high = std::fabs(p.to[2] - p.from[2]);
+  return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);
+}
+
 // A* from (s) to (e). out = waypoints xyz, ending at e; jump (if given) = one flag per waypoint, 1 where the bot
 // has to freerun to reach it (a meta link, or the last step when the goal is on a part we can't walk to).
 // When the goal's part can't be reached at all, the route ends at the nearest reachable point within 12 m of it
 // and then goes straight at the goal (flagged). Returns false when the start is off the mesh or the goal is too
 // far from anything reachable. walk_only leaves freerun jumps out of the search; no route goes through a `shut` place.
+// hops > 0: also over the graph's hops, each counted as that many times its own time. hop (if given) = for each
+// waypoint the hop that leads to it, else -1.
 inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const float* e, std::vector<float>& out,
                       int* expanded = nullptr, std::vector<uint8_t>* jump = nullptr, bool walk_only = false,
-                      const std::vector<NavShut>* shut = nullptr) {
+                      const std::vector<NavShut>* shut = nullptr, float hops = 0, std::vector<int>* hop = nullptr) {
   out.clear();
   if (jump) jump->clear();
+  if (hop) hop->clear();
+  if (g->hofs.empty()) hops = 0;
   int a = nav_locate(g, s[0], s[1], s[2], 2.5f, true), z = nav_locate(g, e[0], e[1], e[2], 2.5f, true);
   if (a < 0) return false;
-  bool off = z < 0 || g->comp[a] != g->comp[z];  // goal not reachable on foot or by known jumps
+  bool off = z < 0 || (hops > 0 && walk_only ? g->hcomp[a] != g->hcomp[z] : g->comp[a] != g->comp[z]);  // goal not reachable on foot or by known jumps
+  if (off && hops > 0) return false;
   if (off) {
     z = nav_nearest_in(g, g->comp[a], e[0], e[1], e[2], 12.0f);
     if (z < 0) return false;
@@ -699,6 +743,7 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
     if (nav_shut(shut, s, e)) return false;
     out.assign(e, e + 3);
     if (jump) jump->push_back(off ? 1 : 0);
+    if (hop) hop->push_back(-1);
     return true;
   }
   int n = g->tris;
@@ -749,7 +794,19 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
         f = std::max(0.0f, std::min(1.0f, f));
         for (int k = 0; k < 3; ++k) pv[k] = p[k] + (q[k] - p[k]) * f;
         step = dist(pu, pv);
-        if (nav_shut(shut, pu, pv)) continue;
+        if (nav_shut(shut, pu, pv)) {  // elsewhere across that edge, then
+          float least = 1e9f;
+          for (float e : {0.05f, 0.35f, 0.65f, 0.95f}) {
+            float o[3];
+            for (int k = 0; k < 3; ++k) o[k] = p[k] + (q[k] - p[k]) * e;
+            float l = dist(pu, o) + dist(o, ez);
+            if (l >= least || nav_shut(shut, pu, o)) continue;
+            least = l;
+            memcpy(pv, o, 12);
+          }
+          if (least >= 1e9f) continue;
+          step = dist(pu, pv);
+        }
       }
       float ng = w.gs[u] + step;
       if (w.stamp[v] == cur && ng >= w.gs[v]) continue;
@@ -757,27 +814,56 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
       memcpy(&w.at[v * 3], pv, 12);
       q.push({ng + h(v), v});
     }
+    for (int j = hops > 0 ? g->hofs[u] : 0; hops > 0 && j < g->hofs[u + 1]; ++j) {
+      const NavHop& p = g->hops[j];
+      float ng = w.gs[u] + dist(pu, p.from) + hops * nav_hop_metres(p);
+      if ((w.stamp[p.b] == cur && ng >= w.gs[p.b]) || nav_shut(shut, pu, p.from) || nav_shut(shut, p.from, p.to)) continue;
+      w.stamp[p.b] = cur; w.gs[p.b] = ng; w.came[p.b] = u; w.came_j[p.b] = -2 - j;
+      memcpy(&w.at[p.b * 3], p.to, 12);
+      q.push({ng + h(p.b), p.b});
+    }
   }
   if (expanded) *expanded = exp;
   if (!found) return false;
-  std::vector<int> chain;  // nb entries used, from the start
-  for (int t = z; w.came[t] >= 0; t = w.came[t]) chain.push_back(w.came_j[t]);
+  std::vector<int> chain, into;  // nb entries used, from the start, and the triangles they lead to
+  for (int t = z; w.came[t] >= 0; t = w.came[t]) chain.push_back(w.came_j[t]), into.push_back(t);
   std::reverse(chain.begin(), chain.end());
+  std::reverse(into.begin(), into.end());
   // Each stretch on foot is pulled straight; freerun steps lie between them.
   std::vector<float> leg(s, s + 3);
   std::vector<int> via;
+  std::vector<float> crossed;  // where the search went over those edges
   auto walk_to = [&](const float* p) {
     float from[3] = {leg[0], leg[1], leg[2]};
     nav_pull(g, from, p, via, leg);
+    bool barred = false;
+    for (size_t i = 3; i < leg.size() && !barred; i += 3) barred = nav_shut(shut, &leg[i - 3], &leg[i]);
+    if (barred) {  // pulled straight it leads through a shut place, which the search went round
+      leg.assign(from, from + 3);
+      leg.insert(leg.end(), crossed.begin(), crossed.end());
+      leg.insert(leg.end(), p, p + 3);
+    }
+    crossed.clear();
     nav_smooth(g, leg, shut);
     via.clear();
     out.insert(out.end(), leg.begin() + 3, leg.end());
     if (jump) jump->resize(out.size() / 3, 0);
     leg.assign(p, p + 3);
   };
-  for (int j : chain) {
+  for (size_t i = 0; i < chain.size(); ++i) {
+    int j = chain[i];
+    if (j <= -2) {
+      const NavHop& p = g->hops[-2 - j];
+      walk_to(p.from);
+      if (hop) hop->resize(out.size() / 3, -1), hop->push_back(-2 - j);
+      out.insert(out.end(), p.to, p.to + 3);
+      if (jump) jump->push_back(0);
+      leg.assign(p.to, p.to + 3);
+      continue;
+    }
     if (g->kind[j] != 2) {
       via.push_back(j);
+      crossed.insert(crossed.end(), &w.at[into[i] * 3], &w.at[into[i] * 3] + 3);
       continue;
     }
     int u = static_cast<int>(std::upper_bound(g->ofs.begin(), g->ofs.end(), j) - g->ofs.begin()) - 1;
@@ -787,8 +873,10 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
     leg.assign(&g->portal[j * 3], &g->portal[j * 3] + 3);
   }
   walk_to(off ? &g->c[z * 3] : e);
+  if (hop) hop->resize(out.size() / 3, -1);
   if (off) {
     out.insert(out.end(), e, e + 3);
+    if (hop) hop->push_back(-1);
     if (jump) jump->push_back(1);
   }
   if (shut)

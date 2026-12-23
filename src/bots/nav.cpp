@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <new>
 #include <sstream>
 #include <tuple>
 
@@ -108,7 +109,7 @@ int nav_load(const std::string& p) {
   nav_read_ids();
   if (!playing.empty())
     for (size_t i = 0; i < maps().size(); i++)
-      if (maps()[i]->name == playing) g_current = i;
+      if (maps()[i]->name == playing) g_current = i, maps()[i]->use(true);
   return n;
 }
 
@@ -131,6 +132,8 @@ bool NavMap::has_ground(float x, float y, float z) const {
 }
 
 static void nav_use(size_t i, const char* why) {
+  if (i < maps().size())
+    for (size_t k = 0; k < maps().size(); k++) maps()[k]->use(k == i);  // only one map's at a time: they are large
   if (i == g_current) return;
   g_current = i;
   g_changes++;
@@ -200,12 +203,38 @@ std::string nav_list() {
   return s.empty() ? "none" : s;
 }
 
+std::string NavMap::read(bool all) {
+  std::ifstream f(path_, std::ios::binary);
+  std::stringstream s;
+  s << f.rdbuf();
+  std::string text = s.str();
+  size_t roofs = text.find("\nmgr 0 id " + std::to_string(kRoofs) + "\n"), end = roofs;
+  if (end == std::string::npos) end = text.find("\nhop ");
+  more_ = std::filesystem::exists(std::filesystem::path(path_).replace_extension(".walls"));
+  if (end != std::string::npos && !(more_ && all)) text.resize(end + 1);
+  return text;
+}
+
 bool NavMap::load(const std::string& path) {
-  std::ifstream f(path);
-  if (!f) {
+  if (!std::ifstream(path)) {
     LOGW("[nav] can't open %s", path.c_str());
     return false;
   }
+  path_ = path;
+  if (!parse(read(false))) {
+    LOGW("[nav] %s is not a navmesh dump (from the client console: nav dump <file>)", path.c_str());
+    return false;
+  }
+  int n = g_->walk_comps, big = 0;
+  for (int c : wcomp_) big += c == main_walk_;
+  LOGI("[nav] loaded %s: %d triangles, %d walkable parts (largest %d triangles), %d freerun links%s", path.c_str(),
+       g_->tris, n, big, g_->jumps, more_ ? ", its roofs when it is played" : "");
+  return true;
+}
+
+bool NavMap::parse(const std::string& text) {
+  std::istringstream f(text);
+  std::vector<NavHop> hops;
   NavInput in;
   std::map<std::tuple<int, int, int>, int> idx;  // (manager id, mesh, triangle) -> triangle index
   int mid = -1, mesh = -1, ntri = 0, base = 0;
@@ -246,11 +275,17 @@ bool NavMap::load(const std::string& path) {
       things_++;
       if (w == "breaker") learn_breaker(b);
       else if (name.find("Store") == std::string::npos) hay_.push_back({b.id, b.x, b.y, b.z});
+    } else if (w == "hop") {
+      NavHop h;
+      int kind = 0;
+      if (s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1] && kind >= 0 && kind <= NavHop::Climb)
+        h.kind = uint8_t(kind), hops.push_back(h);
     } else if (w == "mgr") {
       if (mesh >= 0) flush();
       mesh = -1;
       std::string a, id;
       s >> a >> id >> mid;
+      if (mid == kRoofs) in.roofs_from = base;
     } else if (w == "mesh") {
       if (mesh >= 0) flush();
       s >> mesh;
@@ -269,10 +304,7 @@ bool NavMap::load(const std::string& path) {
     }
   }
   if (mesh >= 0) flush();
-  if (!header || in.tv.empty()) {
-    LOGW("[nav] %s is not a navmesh dump (from the client console: nav dump <file>)", path.c_str());
-    return false;
-  }
+  if (!header || in.tv.empty()) return false;
   for (auto& l : links) {
     std::vector<int> v;
     auto& h = l.second;
@@ -287,7 +319,7 @@ bool NavMap::load(const std::string& path) {
     in.links.push_back(v);
   }
   g_.reset(nav_build_graph(in));
-  path_ = path;
+  nav_set_hops(g_.get(), std::move(hops));
   // Walk-only parts: like g->comp but without freerun jumps, which a bot can't play out yet.
   std::vector<int> ofs(g_->tris + 1, 0), nb;
   for (int t = 0; t < g_->tris; t++) {
@@ -299,8 +331,6 @@ bool NavMap::load(const std::string& path) {
   std::vector<int> size(n, 0);
   for (int c : wcomp_) size[c]++;
   main_walk_ = int(std::max_element(size.begin(), size.end()) - size.begin());
-  LOGI("[nav] loaded %s: %d triangles, %d walkable parts (largest %d triangles), %d freerun links", path.c_str(),
-       g_->tris, n, n ? size[main_walk_] : 0, g_->jumps);
   return true;
 }
 
@@ -343,6 +373,43 @@ bool NavMap::climb_route(const float* a, const float* b, std::vector<float>& out
   return nav_route(g_.get(), w_, a, e, out, nullptr, &jump, false, shut) && out.size() >= 3;
 }
 
+bool NavMap::level_route(const float* a, const float* b, std::vector<float>& out, std::vector<int>& hop, float cost,
+                         const std::vector<NavShut>* shut) {
+  if (!levels()) return false;
+  float e[3] = {b[0], b[1], b[2]};
+  if (!height(b[0], b[1], b[2], 1.5f, &e[2])) {
+    int t = locate(b[0], b[1], b[2], 4);  // in the air or on a wall
+    if (t < 0) return false;
+    std::copy(&g_->c[t * 3], &g_->c[t * 3] + 3, e);
+  }
+  return nav_route(g_.get(), w_, a, e, out, nullptr, nullptr, true, shut, cost, &hop) && out.size() >= 3;
+}
+
+void NavMap::use(bool on) {
+  if (on == (solids_ != nullptr) || !imported() || !more_) return;
+  things_ = 0, hay_.clear();
+  if (!on) {
+    solids_.reset();
+    parse(read(false));
+    return;
+  }
+  auto s = std::make_unique<Solids>();
+  try {
+    if (!s->load(std::filesystem::path(path_).replace_extension(".walls").string()) || !parse(read(true))) s.reset();
+  } catch (const std::bad_alloc&) {  // inside a game that has used up its memory
+    s.reset();
+  }
+  if (!s) {
+    LOGW("[nav] %s: no roofs and walls, the bots stay in the streets", path_.c_str());
+    more_ = false;
+    things_ = 0, hay_.clear();
+    parse(read(false));
+    return;
+  }
+  solids_ = std::move(s);
+  LOGI("[nav] %s: %d roof triangles, %zu ways between levels, %zu solid parts", path_.c_str(), g_->tris - g_->roofs_from, g_->hops.size(), solids_->size());
+}
+
 bool NavMap::height(float x, float y, float z, float maxdz, float* out) const {
   if (!g_) return false;
   int t = nav_locate(g_.get(), x, y, z, maxdz, false);
@@ -354,6 +421,11 @@ bool NavMap::height(float x, float y, float z, float maxdz, float* out) const {
   float l1 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d;
   *out = l0 * a[2] + l1 * b[2] + (1 - l0 - l1) * c[2];
   return true;
+}
+
+bool NavMap::street(float x, float y, float z, float maxdz) const {
+  int t = g_ ? nav_locate(g_.get(), x, y, z, maxdz, false) : -1;
+  return t >= 0 && t < g_->roofs_from;
 }
 
 bool NavMap::nearest_main(float x, float y, float z, float* out) const {

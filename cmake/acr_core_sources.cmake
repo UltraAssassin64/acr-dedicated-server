@@ -42,6 +42,7 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/bots/link.cpp
   ${ACR_ROOT}/src/bots/nav.cpp
   ${ACR_ROOT}/src/bots/forge.cpp
+  ${ACR_ROOT}/src/bots/solid.cpp
   ${ACR_ROOT}/src/app.cpp
 )
 

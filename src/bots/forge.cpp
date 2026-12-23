@@ -1,14 +1,20 @@
 #include "bots/forge.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <new>
+#include <set>
 #include <vector>
 
+#include "bots/nav.h"
+#include "bots/solid.h"
 #include "core/log.h"
 #include "core/lzo.h"
 
@@ -19,7 +25,8 @@ namespace {
 const uint8_t kMagic[8] = {0x33, 0xaa, 0xfb, 0x57, 0x99, 0xfa, 0x04, 0x10};
 constexpr uint32_t kWorld = 0xfbb63e47, kEntityGroup = 0x3f742d26, kChaseBreaker = 0x1f090e42, kNavManager = 0x0b4ce0e0,
                    kNavMesh = 0x5c7b52be, kNavTriangle = 0xcdd1ec12, kNavTriangleRef = 0x309f5132,
-                   kNavMetaLink = 0x663f702d;
+                   kNavMetaLink = 0x663f702d, kMeshShape = 0xb22b3e61, kEntity = 0x0984415e, kGuidance = 0x55af1c3e,
+                   kGuidanceEdge = 0x344fa659, kPartitioner = 0x4661aaef;
 
 // Little-endian reads that never leave the data: past the end they give 0 and ok turns false.
 struct Reader {
@@ -218,11 +225,11 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
     m.dump += std::string("world ") + hex + " " + name + "\n";
   } else if (cls == kNavManager) {
     size_t before = m.dump.size();
-    ForgeMap keep = {m.world, m.triangles, m.meshes, m.links, m.breakers, m.walls, m.hay, ""};
+    int triangles = m.triangles, meshes = m.meshes, links = m.links;
     if (!read_manager(name, id, b, m)) {
       LOGW("[nav] can't read %s", name.c_str());
       m.dump.resize(before);
-      m.triangles = keep.triangles, m.meshes = keep.meshes, m.links = keep.links;
+      m.triangles = triangles, m.meshes = meshes, m.links = links;
     }
   } else if (cls == kEntityGroup) {
     bool breaker = find_u32(b, kChaseBreaker, 0) != std::string::npos;
@@ -248,6 +255,156 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
   }
 }
 
+// Collision: every shape of the file once, and each place an entity puts one at.
+struct Walls {
+  struct Shape {
+    std::string name, text;  // "<corners> <triangles> ..." as Solids reads it
+    int number = -1;
+  };
+  struct Put {
+    uint32_t shape;
+    float m[12];
+  };
+  std::map<uint32_t, Shape> shapes;
+  std::vector<Put> put;
+};
+
+// {u16, u32 own id, u32 class, u32 corners, 3 floats each, u32 bytes, a search tree (Havok's), 4 floats, u32 count,
+// u16 corner numbers, ...}
+void read_shape(uint32_t id, const std::string& name, const std::string& b, Walls& w) {
+  // Soft shapes only slow a crowd down, and the gates of chase breakers are open most of the time.
+  if (name.find("uzzy") != std::string::npos || name.find("Chasebreaker") != std::string::npos) return;
+  Reader r{b, 10};
+  uint32_t corners = r.u32();
+  if (!r.has(size_t(corners) * 12)) return;
+  Walls::Shape s;
+  s.name = name.empty() || name.find(' ') != std::string::npos ? "-" : name;
+  std::string at;
+  for (uint32_t i = 0; i < corners * 3; i++) {
+    float v = r.f32();
+    if (!std::isfinite(v) || std::fabs(v) > 10000) return;
+    at += " " + std::to_string(std::lround(v * 100));
+  }
+  uint32_t tree = r.u32();
+  if (!r.has(size_t(tree) + 16)) return;
+  r.p += tree + 16;
+  uint32_t n = r.u32();
+  if (n % 3 || n / 3 > 65535 || corners > 65535 || !r.has(size_t(n) * 2)) return;
+  for (uint32_t i = 0; i < n; i++) {
+    uint32_t c = r.u16();
+    if (c >= corners) return;
+    at += " " + std::to_string(c);
+  }
+  s.text = std::to_string(corners) + " " + std::to_string(n / 3) + at;
+  w.shapes[id] = std::move(s);
+}
+
+// What can be held on to in an object at place m: {u32 class, u8, u32 edges, edges x {u32 0, u32 class, 5 bytes,
+// u32 first corner, u32 second corner, 16 more bytes}, u32 numbers, i16 numbers}, later {u32 Partitioner, u16,
+// u32 n, n x u16, the box: 2 x 3 floats}. A corner is three numbers from -32767 to 32767 across that box.
+void read_holds(const std::string& b, size_t at, const std::array<float, 16>& m, std::vector<float>* out) {
+  Reader r{b, at + 5};
+  uint32_t n = r.u32();
+  if (n > 20000 || !r.has(size_t(n) * 37 + 4)) return;
+  std::vector<std::pair<uint32_t, uint32_t>> edges;
+  for (uint32_t i = 0; i < n; i++) {
+    size_t from = r.p;
+    r.u32();
+    if (r.u32() != kGuidanceEdge) return;
+    r.u32(), r.get(1);
+    uint32_t a = r.u32(), c = r.u32();
+    edges.push_back({a, c});
+    r.p = from + 37;
+  }
+  uint32_t numbers = r.u32();
+  if (numbers % 3 || !r.has(size_t(numbers) * 2)) return;
+  std::vector<float> corner;
+  for (uint32_t i = 0; i < numbers; i++) corner.push_back(float(int16_t(r.u16())) / 32767.0f);
+  size_t box = find_u32(b, kPartitioner, r.p);
+  if (box == std::string::npos || box > r.p + 200) return;
+  r.p = box + 6;
+  uint32_t parts = r.u32();
+  if (!r.has(size_t(parts) * 2 + 24)) return;
+  r.p += parts * 2;
+  float lo[3], hi[3];
+  for (float& v : lo) v = r.f32();
+  for (float& v : hi) v = r.f32();
+  for (auto& [a, c] : edges) {
+    if (std::max(a, c) >= corner.size() / 3) continue;
+    for (uint32_t e : {a, c}) {
+      float l[3];
+      for (size_t k = 0; k < 3; k++) l[k] = (lo[k] + hi[k]) / 2 + corner[e * 3 + k] * (hi[k] - lo[k]) / 2;
+      for (size_t k = 0; k < 3; k++) out->push_back(l[0] * m[k] + l[1] * m[4 + k] + l[2] * m[8 + k] + m[12 + k]);
+    }
+  }
+}
+
+// An entity, alone or inside a group: its class id, a 4 x 4 matrix (its place in the world), ..., and for each
+// solid part the shape's id with the same three floats behind it (10, 0.1, 0.1).
+void read_entity(const std::string& b, Walls& w, std::vector<float>* holds) {
+  static const char kBehind[12] = {0, 0, 0x20, 0x41, char(0xcd), char(0xcc), char(0xcc), 0x3d, char(0xcd), char(0xcc), char(0xcc), 0x3d};
+  const std::string behind(kBehind, 12);
+  std::vector<std::pair<size_t, std::array<float, 16>>> places;
+  for (size_t p = find_u32(b, kEntity, 0); p != std::string::npos; p = find_u32(b, kEntity, p + 4)) {
+    Reader r{b, p + 4};
+    std::array<float, 16> m{};
+    for (float& v : m) v = r.f32();
+    bool good = r.ok && m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1;
+    for (int k = 0; k < 3 && good; k++)
+      good = std::fabs(m[size_t(k) * 4] * m[size_t(k) * 4] + m[size_t(k) * 4 + 1] * m[size_t(k) * 4 + 1] + m[size_t(k) * 4 + 2] * m[size_t(k) * 4 + 2] - 1) < 0.02f &&
+             std::fabs(m[12 + size_t(k)]) < 5000;
+    if (good) places.push_back({p, m});
+  }
+  size_t e = 0;
+  for (size_t p = b.find(behind); p != std::string::npos; p = b.find(behind, p + 12)) {
+    while (e + 1 < places.size() && places[e + 1].first < p) e++;
+    if (p < 4 || places.empty() || places[e].first > p) continue;
+    Walls::Put t;
+    t.shape = Reader{b, p - 4}.u32();
+    for (size_t k = 0; k < 4; k++) std::copy(&places[e].second[k * 4], &places[e].second[k * 4] + 3, t.m + k * 3);
+    w.put.push_back(t);
+  }
+  e = 0;
+  for (size_t p = find_u32(b, kGuidance, 0); p != std::string::npos; p = find_u32(b, kGuidance, p + 4)) {
+    while (e + 1 < places.size() && places[e + 1].first < p) e++;
+    if (!places.empty() && places[e].first < p) read_holds(b, p, places[e].second, holds);
+  }
+}
+
+bool is_bound(std::string name) {
+  for (char& c : name) c = char(std::tolower((unsigned char)c));
+  return name.find("oob") != std::string::npos;  // out of bounds
+}
+
+std::string place_text(int shape, const float* m) {
+  std::string l = "solid " + std::to_string(shape);
+  char v[24];
+  for (int k = 0; k < 12; k++) std::snprintf(v, sizeof v, k < 9 ? " %.5f" : " %.3f", double(m[k])), l += v;
+  return l + "\n";
+}
+
+void write_walls(Walls& w, ForgeMap& m) {
+  std::string puts;
+  std::set<std::string> seen;
+  for (auto& p : w.put) {
+    auto s = w.shapes.find(p.shape);
+    if (s == w.shapes.end()) continue;
+    if (is_bound(s->second.name)) {
+      m.bounds.push_back("shape 0 " + s->second.name + " " + s->second.text + "\n" + place_text(0, p.m));
+      continue;
+    }
+    if (s->second.number < 0) {
+      s->second.number = m.shapes++;
+      m.solids += "shape " + std::to_string(s->second.number) + " " + s->second.name + " " + s->second.text + "\n";
+    }
+    std::string l = place_text(s->second.number, p.m);
+    if (!seen.insert(l).second) continue;
+    puts += l;
+    m.placed++;
+  }
+  m.solids += puts;
+}
+
 }  // namespace
 
 bool forge_read(const std::string& path, ForgeMap* out) {
@@ -255,8 +412,9 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v2 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v3 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
+  Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
     Reader e{index}, r{data};
     size_t at = 0;
@@ -266,13 +424,17 @@ bool forge_read(const std::string& path, ForgeMap* out) {
       r.p = at;
       uint32_t cls = r.u32(), bytes = r.u32(), len = r.u32();
       at += size;
-      if (cls != kWorld && cls != kNavManager && cls != kEntityGroup) continue;
+      if (cls != kWorld && cls != kNavManager && cls != kEntityGroup && cls != kMeshShape && cls != kEntity) continue;
       if (!r.has(len)) break;
       std::string name = data.substr(r.p, len);
       name.resize(std::strlen(name.c_str()));
-      read_object(cls, id, name, data.substr(r.p + len, bytes), *out);
+      std::string body = data.substr(r.p + len, bytes);
+      if (cls == kMeshShape) read_shape(id, name, body, walls);
+      else if (cls == kEntity || cls == kEntityGroup) read_entity(body, walls, &out->holds);
+      read_object(cls, id, name, body, *out);
     }
   }
+  write_walls(walls, *out);
   return true;
 }
 
@@ -305,9 +467,9 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   std::error_code ec;
   if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
   std::ifstream f(dump, std::ios::binary);
-  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates.
+  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls.
   std::string l;
-  if (!std::getline(f, l) || l.find("dump v1 from") != std::string::npos) return false;
+  if (!std::getline(f, l) || l.find("dump v1 from") != std::string::npos || l.find("dump v2 from") != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;
   return false;
@@ -317,6 +479,69 @@ bool forge_missing(const std::string& folder, const std::string& dir) {
   for (auto& f : forge_files(folder))
     if (!have_dump(f, dir)) return true;
   return false;
+}
+
+static bool walked_through(const NavGraph& g, const Solids& s) {
+  int n = 0;
+  for (int t = 0; t < g.tris; t++)
+    for (int j = g.ofs[size_t(t)]; j < g.ofs[size_t(t) + 1]; j++) {
+      if (g.kind[size_t(j)] == 2) continue;
+      float a[3], b[3];
+      for (size_t k = 0; k < 3; k++) a[k] = g.c[size_t(t) * 3 + k], b[k] = g.portal[size_t(j) * 3 + k];
+      a[2] += 1.1f, b[2] += 1.1f;
+      if (s.hit(a, b) && ++n > 5) return true;
+    }
+  return false;
+}
+
+static std::string roofs_text(const std::vector<float>& tri) {
+  std::map<std::array<long, 3>, size_t> corner;
+  std::string v, t, i;
+  for (size_t k = 0; k < tri.size(); k += 3) {
+    auto [at, fresh] = corner.insert({{std::lround(tri[k] * 100), std::lround(tri[k + 1] * 100), std::lround(tri[k + 2] * 100)}, corner.size()});
+    if (fresh) put(v, "v %.2f %.2f %.2f\n", double(tri[k]), double(tri[k + 1]), double(tri[k + 2]));
+    if (k % 9 == 0) t += "t\n";
+    i += " " + std::to_string(at->second);
+  }
+  return "mgr 0 id " + std::to_string(NavMap::kRoofs) + "\nmesh 0\n" + v + t + "i" + i + "\n";
+}
+
+// Adds the roofs that can be reached from the streets, and a "hop" line for each way from one level to another.
+static int add_levels(ForgeMap* m) {
+  Solids solids;
+  NavMap map;
+  if (!m->placed || !map.parse(m->dump)) return 0;
+  // Some modes play on a part of the map only, with invisible walls of their own right across the streets. Those
+  // that the navmesh goes through are not the edge of the map.
+  std::sort(m->bounds.begin(), m->bounds.end());
+  m->bounds.erase(std::unique(m->bounds.begin(), m->bounds.end()), m->bounds.end());
+  for (auto& b : m->bounds) {
+    Solids one;
+    if (!one.parse(b) || walked_through(*map.graph(), one)) continue;
+    std::string n = std::to_string(m->shapes++);
+    size_t place = b.find("\nsolid 0 ");
+    m->solids += "shape " + n + b.substr(7, place - 6) + "solid " + n + b.substr(place + 8);
+    m->placed++;
+  }
+  if (!solids.parse(m->solids)) return 0;
+  std::vector<float> roofs = find_roofs(*map.graph(), solids), reached;
+  NavMap all;
+  if (!all.parse(m->dump + roofs_text(roofs))) return 0;
+  std::vector<bool> in = nav_reached(*all.graph(), find_hops(*all.graph(), solids, m->holds));
+  const NavGraph& g = *all.graph();
+  for (int t = g.roofs_from; t < g.tris; t++)
+    if (in[size_t(t)]) reached.insert(reached.end(), &g.tv[size_t(t) * 9], &g.tv[size_t(t) * 9] + 9);
+  if (!reached.empty()) m->dump += roofs_text(reached);
+  m->roofs = int(reached.size() / 9);
+  if (!map.parse(m->dump)) return 0;
+  auto hops = find_hops(*map.graph(), solids, m->holds);
+  for (auto& h : hops) {
+    char l[160];
+    std::snprintf(l, sizeof l, "hop %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f\n", int(h.kind), h.a, h.b, double(h.from[0]), double(h.from[1]),
+                  double(h.from[2]), double(h.to[0]), double(h.to[1]), double(h.to[2]), double(h.wall[0]), double(h.wall[1]));
+    m->dump += l;
+  }
+  return int(hops.size());
 }
 
 int forge_import(const std::string& path, const std::string& dir, const std::function<bool(const std::string&)>& wrote,
@@ -346,6 +571,15 @@ int forge_import(const std::string& path, const std::string& dir, const std::fun
       if (!fs::exists(to, ec)) std::ofstream(fs::path(to).replace_extension(".none"));
       continue;
     }
+    int hops = 0;
+    std::string streets = m.dump;
+    try {
+      hops = add_levels(&m);
+    } catch (const std::bad_alloc&) {
+      m.dump = streets;
+      LOGW("[nav] not enough memory for the roofs of %s", name.c_str());
+    }
+    std::ofstream(fs::path(to).replace_extension(".walls"), std::ios::binary) << m.solids;
     std::ofstream o(to, std::ios::binary);
     o << m.dump;
     o.close();
@@ -353,8 +587,8 @@ int forge_import(const std::string& path, const std::string& dir, const std::fun
       LOGW("[nav] can't write %s in %s", name.c_str(), dir.c_str());
       continue;
     }
-    LOGI("[nav] %s: %d triangles, %d links, %d chase breakers (%d with their gate), %d hay spots", name.c_str(), m.triangles, m.links,
-         m.breakers, m.walls, m.hay);
+    LOGI("[nav] %s: %d triangles, %d links, %d chase breakers (%d with their gate), %d hay spots, %d solid parts, %d roof triangles, %d ways between its levels",
+         name.c_str(), m.triangles, m.links, m.breakers, m.walls, m.hay, m.placed, m.roofs, hops);
     n++;
     if (wrote && !wrote(to.string())) break;
   }

@@ -1,0 +1,419 @@
+#include "bots/solid.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <unordered_map>
+
+namespace acr::bots {
+
+namespace {
+
+// Where the ray o + d * t (0 < t < *t) meets a triangle; keeps the nearest and that triangle's normal.
+bool ray_tri(const float* o, const float* d, const float* v, float* t, float* n) {
+  float e1[3], e2[3], h[3], s[3], q[3];
+  for (int k = 0; k < 3; k++) e1[k] = v[3 + k] - v[k], e2[k] = v[6 + k] - v[k], s[k] = o[k] - v[k];
+  h[0] = d[1] * e2[2] - d[2] * e2[1], h[1] = d[2] * e2[0] - d[0] * e2[2], h[2] = d[0] * e2[1] - d[1] * e2[0];
+  float a = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+  if (std::fabs(a) < 1e-9f) return false;
+  float u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / a;
+  if (u < 0 || u > 1) return false;
+  q[0] = s[1] * e1[2] - s[2] * e1[1], q[1] = s[2] * e1[0] - s[0] * e1[2], q[2] = s[0] * e1[1] - s[1] * e1[0];
+  float w = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / a;
+  if (w < 0 || u + w > 1) return false;
+  float f = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / a;
+  if (f <= 0 || f >= *t) return false;
+  *t = f;
+  n[0] = e1[1] * e2[2] - e1[2] * e2[1], n[1] = e1[2] * e2[0] - e1[0] * e2[2], n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+  return true;
+}
+
+// Whether the ray o + d * t, t up to `end`, touches a box.
+bool ray_box(const float* o, const float* d, const std::array<float, 6>& b, float end) {
+  float lo = 0, hi = end;
+  for (int k = 0; k < 3; k++) {
+    if (std::fabs(d[k]) < 1e-9f) {
+      if (o[k] < b[k] || o[k] > b[3 + k]) return false;
+      continue;
+    }
+    float p = (b[k] - o[k]) / d[k], q = (b[3 + k] - o[k]) / d[k];
+    lo = std::max(lo, std::min(p, q)), hi = std::min(hi, std::max(p, q));
+    if (lo > hi) return false;
+  }
+  return true;
+}
+
+void grow(std::array<float, 6>& b, const float* p) {
+  for (int k = 0; k < 3; k++) b[k] = std::min(b[k], p[k]), b[3 + k] = std::max(b[3 + k], p[k]);
+}
+
+constexpr std::array<float, 6> kNoBox = {1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f};
+
+}  // namespace
+
+bool Solids::load(const std::string& file) {
+  std::ifstream f(file, std::ios::binary);
+  std::stringstream s;
+  s << f.rdbuf();
+  return f && parse(s.str());
+}
+
+bool Solids::parse(const std::string& text) {
+  shapes_.clear(), put_.clear(), ofs_.clear(), in_.clear();
+  std::istringstream in(text);
+  std::vector<float> v;
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream s(line);
+    std::string w, name;
+    size_t id = 0, corners = 0, triangles = 0;
+    s >> w >> id;
+    if (w == "shape" && s >> name >> corners >> triangles && id == shapes_.size() && corners < 65536 && triangles < 65536) {
+      Shape sh;
+      sh.box = kNoBox;
+      v.assign(corners * 3, 0);
+      for (float& x : v) s >> x, x /= 100;
+      sh.tri.reserve(triangles * 9);
+      for (size_t i = 0, c; i < triangles * 3; i++) {
+        if (!(s >> c) || c >= corners) return false;
+        sh.tri.insert(sh.tri.end(), &v[c * 3], &v[c * 3] + 3);
+        grow(sh.box, &v[c * 3]);
+      }
+      shapes_.push_back(std::move(sh));
+    } else if (w == "solid" && id < shapes_.size() && !shapes_[id].tri.empty()) {
+      Put p;
+      p.shape = int(id);
+      for (float& x : p.m) s >> x;
+      if (!s) return false;
+      p.box = kNoBox;
+      const auto& b = shapes_[id].box;
+      for (int c = 0; c < 8; c++) {
+        float l[3] = {b[c & 1 ? 3 : 0], b[c & 2 ? 4 : 1], b[c & 4 ? 5 : 2]}, q[3];
+        for (int k = 0; k < 3; k++) q[k] = l[0] * p.m[k] + l[1] * p.m[3 + k] + l[2] * p.m[6 + k] + p.m[9 + k];
+        grow(p.box, q);
+      }
+      put_.push_back(p);
+    }
+  }
+  if (put_.empty()) return false;
+  std::array<float, 6> all = kNoBox;
+  for (auto& p : put_) grow(all, &p.box[0]), grow(all, &p.box[3]);
+  x0_ = all[0], y0_ = all[1];
+  if (all[3] - x0_ > 8000 || all[4] - y0_ > 8000) return put_.clear(), false;
+  w_ = int((all[3] - x0_) / kCell) + 1, h_ = int((all[4] - y0_) / kCell) + 1;
+  std::vector<std::vector<int>> cells(size_t(w_) * size_t(h_));
+  for (size_t i = 0; i < put_.size(); i++) {
+    const auto& b = put_[i].box;
+    for (int y = int((b[1] - y0_) / kCell); y <= int((b[4] - y0_) / kCell) && y < h_; y++)
+      for (int x = int((b[0] - x0_) / kCell); x <= int((b[3] - x0_) / kCell) && x < w_; x++) cells[size_t(y) * size_t(w_) + size_t(x)].push_back(int(i));
+  }
+  ofs_.assign(1, 0);
+  for (auto& c : cells) in_.insert(in_.end(), c.begin(), c.end()), ofs_.push_back(int(in_.size()));
+  return true;
+}
+
+bool Solids::hit(const float* a, const float* b, float* at, float* normal) const {
+  if (put_.empty()) return false;
+  float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, t = 1, best[3] = {0, 0, 0};
+  bool any = false;
+  auto cell = [](float v, float from, int n) { return std::max(0, std::min(n - 1, int(std::floor((v - from) / kCell)))); };
+  int cx0 = cell(std::min(a[0], b[0]), x0_, w_), cx1 = cell(std::max(a[0], b[0]), x0_, w_);
+  int cy0 = cell(std::min(a[1], b[1]), y0_, h_), cy1 = cell(std::max(a[1], b[1]), y0_, h_);
+  for (int cy = cy0; cy <= cy1; cy++)
+    for (int cx = cx0; cx <= cx1; cx++) {
+      if (cx0 != cx1 || cy0 != cy1) {
+        float x = x0_ + float(cx) * kCell, y = y0_ + float(cy) * kCell;
+        if (!ray_box(a, d, {x, y, -1e9f, x + kCell, y + kCell, 1e9f}, t)) continue;
+      }
+      size_t c = size_t(cy) * size_t(w_) + size_t(cx);
+      for (int j = ofs_[c]; j < ofs_[c + 1]; j++) {
+        const Put& p = put_[size_t(in_[size_t(j)])];
+        if (!ray_box(a, d, p.box, t)) continue;
+        // Into the shape's own axes. Its matrix only turns, so the transpose turns back.
+        const float* m = p.m;
+        float r[3] = {a[0] - m[9], a[1] - m[10], a[2] - m[11]}, o[3], e[3], n[3];
+        for (int k = 0; k < 3; k++) {
+          o[k] = r[0] * m[k * 3] + r[1] * m[k * 3 + 1] + r[2] * m[k * 3 + 2];
+          e[k] = d[0] * m[k * 3] + d[1] * m[k * 3 + 1] + d[2] * m[k * 3 + 2];
+        }
+        const auto& tri = shapes_[size_t(p.shape)].tri;
+        for (size_t i = 0; i < tri.size(); i += 9) {
+          if (!ray_tri(o, e, &tri[i], &t, n)) continue;
+          any = true;
+          if (!at && !normal) return true;
+          for (int k = 0; k < 3; k++) best[k] = n[0] * m[k] + n[1] * m[3 + k] + n[2] * m[6 + k];
+        }
+      }
+    }
+  if (at) *at = t;
+  if (normal && any) {
+    float l = std::sqrt(best[0] * best[0] + best[1] * best[1] + best[2] * best[2]);
+    if (best[0] * d[0] + best[1] * d[1] + best[2] * d[2] > 0) l = -l;
+    for (int k = 0; k < 3; k++) normal[k] = l != 0 ? best[k] / l : 0;
+  }
+  return any;
+}
+
+void Solids::each_triangle(const std::function<void(const float*)>& f) const {
+  for (auto& p : put_) {
+    const auto& tri = shapes_[size_t(p.shape)].tri;
+    for (size_t i = 0; i < tri.size(); i += 9) {
+      float v[9];
+      for (int c = 0; c < 3; c++)
+        for (int k = 0; k < 3; k++)
+          v[c * 3 + k] = tri[i + size_t(c) * 3] * p.m[k] + tri[i + size_t(c) * 3 + 1] * p.m[3 + k] + tri[i + size_t(c) * 3 + 2] * p.m[6 + k] + p.m[9 + k];
+      f(v);
+    }
+  }
+}
+
+std::vector<float> find_roofs(const NavGraph& g, const Solids& s) {
+  constexpr float kSquare = 0.5f, kHead = 1.8f, kFlat = 0.75f;  // the cosine of the steepest roof one can walk on
+  std::vector<float> out;
+  if (!g.tris) return out;
+  int w = int(float(g.gw) * g.cell / kSquare), h = int(float(g.gh) * g.cell / kSquare);
+  struct Level {
+    float z, sx, sy;  // height in the middle, and how it rises along x and y
+    bool flat;        // to stand on
+    bool used = false;
+  };
+  std::vector<std::vector<Level>> at(size_t(w) * size_t(h));
+  auto mid = [&](int c, float from) { return from + (float(c) + 0.5f) * kSquare; };
+  s.each_triangle([&](const float* v) {
+    float nx = (v[4] - v[1]) * (v[8] - v[2]) - (v[5] - v[2]) * (v[7] - v[1]), ny = (v[5] - v[2]) * (v[6] - v[0]) - (v[3] - v[0]) * (v[8] - v[2]);
+    float nz = (v[3] - v[0]) * (v[7] - v[1]) - (v[4] - v[1]) * (v[6] - v[0]), l = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (l < 1e-6f || std::fabs(nz) < 0.02f * l) return;
+    Level e{0, -nx / nz, -ny / nz, std::fabs(nz) > kFlat * l};
+    int x0 = std::max(0, int((std::min({v[0], v[3], v[6]}) - g.gx0) / kSquare)), x1 = std::min(w - 1, int((std::max({v[0], v[3], v[6]}) - g.gx0) / kSquare));
+    int y0 = std::max(0, int((std::min({v[1], v[4], v[7]}) - g.gy0) / kSquare)), y1 = std::min(h - 1, int((std::max({v[1], v[4], v[7]}) - g.gy0) / kSquare));
+    for (int y = y0; y <= y1; y++)
+      for (int x = x0; x <= x1; x++) {
+        float px = mid(x, g.gx0), py = mid(y, g.gy0);
+        float a = ((v[3] - px) * (v[7] - py) - (v[4] - py) * (v[6] - px)) / nz, b = ((v[6] - px) * (v[1] - py) - (v[7] - py) * (v[0] - px)) / nz;
+        if (a < -1e-4f || b < -1e-4f || a + b > 1.0001f) continue;
+        e.z = v[2] + e.sx * (px - v[0]) + e.sy * (py - v[1]);
+        at[size_t(y) * size_t(w) + size_t(x)].push_back(e);
+      }
+  });
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      auto& c = at[size_t(y) * size_t(w) + size_t(x)];
+      std::sort(c.begin(), c.end(), [](const Level& a, const Level& b) { return a.z < b.z; });
+      std::vector<Level> keep;
+      for (size_t i = 0; i < c.size(); i++) {
+        if (!c[i].flat || (i + 1 < c.size() && c[i + 1].z - c[i].z < kHead && c[i + 1].z - c[i].z > 0.02f)) continue;
+        if (!keep.empty() && c[i].z - keep.back().z < 0.05f) continue;
+        float p[3] = {mid(x, g.gx0), mid(y, g.gy0), c[i].z};
+        if (nav_locate(&g, p[0], p[1], p[2], 0.7f, false) >= 0) continue;  // the game's own ground
+        bool wall = false;
+        for (float up : {0.45f, 1.1f})
+          for (int k = 0; k < 4 && !wall; k++) {
+            float a[3] = {p[0], p[1], p[2] + up}, b[3] = {p[0] + (k == 0 ? kSquare : k == 1 ? -kSquare : 0), p[1] + (k == 2 ? kSquare : k == 3 ? -kSquare : 0), p[2] + up};
+            wall = s.hit(a, b);
+          }
+        if (!wall) keep.push_back(c[i]);
+      }
+      c.swap(keep);
+    }
+  // Squares of one height in a row and then in a block become one rectangle, up to 5 m long.
+  constexpr int kMost = 10;
+  auto find = [&](int x, int y, const Level& like) -> Level* {
+    if (x >= w || y >= h) return nullptr;
+    for (auto& e : at[size_t(y) * size_t(w) + size_t(x)])
+      if (!e.used && std::fabs(e.z - like.z) < 0.02f && std::fabs(e.sx) < 0.01f && std::fabs(e.sy) < 0.01f) return &e;
+    return nullptr;
+  };
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+      for (auto& e : at[size_t(y) * size_t(w) + size_t(x)]) {
+        if (e.used) continue;
+        int nx = 1, ny = 1;
+        const Level like = e;
+        if (std::fabs(like.sx) < 0.01f && std::fabs(like.sy) < 0.01f) {
+          while (nx < kMost && find(x + nx, y, like)) nx++;
+          for (bool all = true; ny < kMost; ny++) {
+            for (int k = 0; k < nx && all; k++) all = find(x + k, y + ny, like) != nullptr;
+            if (!all) break;
+          }
+          for (int j = 0; j < ny; j++)
+            for (int k = 0; k < nx; k++) find(x + k, y + j, like)->used = true;
+        }
+        e.used = true;
+        float x0 = g.gx0 + float(x) * kSquare, y0 = g.gy0 + float(y) * kSquare, x1 = x0 + float(nx) * kSquare, y1 = y0 + float(ny) * kSquare;
+        float cx = mid(x, g.gx0), cy = mid(y, g.gy0);
+        auto put = [&](float px, float py) {
+          float z = nx * ny > 1 ? like.z : like.z + like.sx * (px - cx) + like.sy * (py - cy);
+          out.insert(out.end(), {px, py, z});
+        };
+        put(x0, y0), put(x1, y0), put(x1, y1);
+        put(x0, y0), put(x1, y1), put(x0, y1);
+      }
+  return out;
+}
+
+std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<float>& holds) {
+  std::vector<NavHop> out;
+  std::vector<int> ofs(1, 0), nb, walk;  // which part of the map a triangle is in, on foot
+  for (int t = 0; t < g.tris; t++) {
+    for (int j = g.ofs[size_t(t)]; j < g.ofs[size_t(t) + 1]; j++)
+      if (g.kind[size_t(j)] != 2) nb.push_back(g.nb[size_t(j)]);
+    ofs.push_back(int(nb.size()));
+  }
+  nav_components(g.tris, ofs, nb, walk);
+  constexpr float kStep = 1.3f;                   // as high as a bot gets up without its hands
+  constexpr float kRunLow = 2.6f, kRunHigh = 3.4f;  // recorded runs up a wall: 3.0 to 3.3 m
+  constexpr float kDrop = 5.0f, kGap = 3.4f, kClimb = 16.0f;
+  // Room for a body all along: rays at both shoulders.
+  auto open = [&](const float* a, const float* b, float up) {
+    float dx = b[0] - a[0], dy = b[1] - a[1], l = std::max(0.01f, float(std::hypot(dx, dy)));
+    for (float side : {-0.22f, 0.22f}) {
+      float p[3] = {a[0] - dy / l * side, a[1] + dx / l * side, a[2] + up}, q[3] = {b[0] - dy / l * side, b[1] + dx / l * side, b[2] + up};
+      if (s.hit(p, q)) return false;
+    }
+    return true;
+  };
+  // The holds by square of 2 m.
+  std::unordered_map<int64_t, std::vector<size_t>> near_hold;
+  auto square = [](float x, float y) { return (int64_t(std::floor(x / 2)) << 32) ^ int64_t(uint32_t(int32_t(std::floor(y / 2)))); };
+  for (size_t i = 0; i + 6 <= holds.size(); i += 6) {
+    const float* e = &holds[i];
+    int n = int(std::hypot(e[3] - e[0], e[4] - e[1])) + 1;
+    for (int k = 0; k <= n; k++) {
+      auto& c = near_hold[square(e[0] + (e[3] - e[0]) * float(k) / float(n), e[1] + (e[4] - e[1]) * float(k) / float(n))];
+      if (c.empty() || c.back() != i) c.push_back(i);
+    }
+  }
+  // Whether hands find something all the way up at (x, y) from the ground at z to a roof at `top`: the first hold in
+  // reach of a run up the wall, each next one in reach of the one before.
+  auto climbable = [&](float x, float y, float z, float top) {
+    std::vector<float> at;
+    for (int cy = -1; cy <= 1; cy++)
+      for (int cx = -1; cx <= 1; cx++) {
+        auto c = near_hold.find(square(x + 2.0f * float(cx), y + 2.0f * float(cy)));
+        if (c == near_hold.end()) continue;
+        for (size_t i : c->second) {
+          const float* e = &holds[i];
+          float dx = e[3] - e[0], dy = e[4] - e[1], l = dx * dx + dy * dy;
+          float f = l > 0 ? std::max(0.0f, std::min(1.0f, ((x - e[0]) * dx + (y - e[1]) * dy) / l)) : 0;
+          if (std::hypot(e[0] + dx * f - x, e[1] + dy * f - y) < 1.0f) at.push_back(e[2] + (e[5] - e[2]) * f);
+        }
+      }
+    std::sort(at.begin(), at.end());
+    float now = z, reach = 4.4f;  // recorded: hands on a hold 4.1 to 4.35 m above the street, then up to 2.55 m further
+    while (now < top - 0.3f) {
+      auto n = std::upper_bound(at.begin(), at.end(), now + reach);
+      if (n == at.begin() || *--n <= now + 0.1f) return false;
+      now = *n, reach = 2.7f;
+    }
+    return true;
+  };
+  for (size_t i = 0; i + 6 <= g.border.size(); i += 6) {
+    const float *a = &g.border[i], *b = a + 3;
+    float dx = b[0] - a[0], dy = b[1] - a[1], l = std::hypot(dx, dy);
+    if (l < 0.3f) continue;
+    int parts = std::max(1, int(l / 1.2f));
+    for (int k = 0; k < parts; k++) {
+      float f = (float(k) + 0.5f) / float(parts), e[3] = {a[0] + dx * f, a[1] + dy * f, a[2] + (b[2] - a[2]) * f};
+      for (float side : {1.0f, -1.0f}) {
+        float nx = dy / l * side, ny = -dx / l * side;  // away from the ground this edge belongs to
+        float top[3] = {0, 0, 0};
+        int from = -1;
+        for (float back : {0.4f, 0.2f}) {
+          top[0] = e[0] - nx * back, top[1] = e[1] - ny * back;
+          from = nav_locate(&g, top[0], top[1], e[2], 0.5f, false);
+          if (from >= 0) break;
+        }
+        if (from < 0) continue;
+        top[2] = nav_height_in(&g, from, top[0], top[1]);
+        if (nav_locate(&g, e[0] + nx * 0.15f, e[1] + ny * 0.15f, e[2], 0.3f, false) >= 0) continue;  // no edge
+        std::vector<int> met;
+        for (float r = 0.35f; r <= kGap; r += r < 1.5f ? 0.3f : 0.5f) {
+          float x = e[0] + nx * r, y = e[1] + ny * r;
+          int cx = int(std::floor((x - g.gx0) / g.cell)), cy = int(std::floor((y - g.gy0) / g.cell));
+          if (cx < 0 || cy < 0 || cx >= g.gw || cy >= g.gh) continue;
+          for (int j = g.gofs[size_t(cy * g.gw + cx)]; j < g.gofs[size_t(cy * g.gw + cx + 1)]; j++) {
+            int t = g.gtri[size_t(j)];
+            const float *p = &g.tv[size_t(t) * 9], *q = p + 3, *w = p + 6;
+            float d = (q[1] - w[1]) * (p[0] - w[0]) + (w[0] - q[0]) * (p[1] - w[1]);
+            if (std::fabs(d) < 1e-6f) continue;
+            float u = ((q[1] - w[1]) * (x - w[0]) + (w[0] - q[0]) * (y - w[1])) / d, v = ((w[1] - p[1]) * (x - w[0]) + (p[0] - w[0]) * (y - w[1])) / d;
+            if (u < 0 || v < 0 || u + v > 1) continue;
+            float z = u * p[2] + v * q[2] + (1 - u - v) * w[2], high = top[2] - z;  // of this edge above that ground
+            if (high < -0.6f || high > (r > 1.5f ? kDrop : kClimb)) continue;  // the other way round is found from the other edge
+            float low[3] = {x, y, z};
+            // One hop per piece of edge and level.
+            if (std::any_of(met.begin(), met.end(), [&](int m) { return std::fabs(nav_height_in(&g, m, x, y) - z) < 0.6f; })) continue;
+            // Up in the open, then over the edge. Coming down is the same way back.
+            float over[3] = {x, y, std::max(top[2], z)};
+            float foot[3] = {x, y, z + 0.5f}, head[3] = {x, y, over[2] + 1.7f};
+            if (s.hit(foot, head) || !open(over, top, 1.0f) || !open(over, top, 1.6f)) continue;
+            met.push_back(t);
+            auto add = [&](NavHop::Kind kind, int ta, const float* pa, int tb, const float* pb) {
+              NavHop h;
+              h.kind = kind, h.a = ta, h.b = tb;
+              std::copy(pa, pa + 3, h.from), std::copy(pb, pb + 3, h.to);
+              out.push_back(h);
+              return &out.back();
+            };
+            if (std::fabs(high) <= 0.6f) {
+              if (r < 0.9f && std::fabs(high) < 0.05f && walk[size_t(from)] == walk[size_t(t)]) continue;  // a crack in the mesh, no gap
+              add(NavHop::Jump, from, top, t, low), add(NavHop::Jump, t, low, from, top);
+              continue;
+            }
+            if (high <= kDrop) add(NavHop::Drop, from, top, t, low);
+            if (r > 1.5f) continue;
+            if (high <= kStep) {
+              add(NavHop::Step, t, low, from, top);
+            } else if (bool run = high >= kRunLow && high <= kRunHigh; run || (!holds.empty() && climbable(x, y, z, top[2]))) {
+              // The wall is straight ahead a metre above the ground; one to run up without holds, to near its top.
+              float n[3], n2[3], at, chest[3] = {x, y, z + 1.0f}, wall[3] = {x - nx * (r + 0.6f), y - ny * (r + 0.6f), z + 1.0f};
+              if (!s.hit(chest, wall, &at, n) || std::fabs(n[2]) > 0.3f || n[0] * nx + n[1] * ny < 0.9f) continue;
+              float away = at * (r + 0.6f);
+              chest[2] = wall[2] = z + high - 0.5f;
+              if (run && (!s.hit(chest, wall, &at, n2) || std::fabs(at * (r + 0.6f) - away) > 0.4f)) continue;
+              // Half a metre from the wall is where players start, or a little further where the ground ends before.
+              float hl = std::hypot(n[0], n[1]), foot2[3] = {x, y, z};
+              int ft = -1;
+              for (float off : {0.5f, 0.6f, 0.75f}) {
+                foot2[0] = x - nx * away + n[0] / hl * off, foot2[1] = y - ny * away + n[1] / hl * off;
+                if ((ft = nav_locate(&g, foot2[0], foot2[1], z, 0.5f, false)) >= 0) break;
+              }
+              if (ft < 0) continue;
+              NavHop* h = add(run ? NavHop::Run : NavHop::Climb, ft, foot2, from, top);
+              h->wall[0] = -n[0] / hl, h->wall[1] = -n[1] / hl;
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops) {
+  std::vector<std::vector<int>> to(size_t(g.tris));
+  std::vector<int> ofs(1, 0), nb, walk, open;
+  for (int t = 0; t < g.tris; t++) {
+    for (int j = g.ofs[size_t(t)]; j < g.ofs[size_t(t) + 1]; j++)
+      if (g.kind[size_t(j)] != 2) nb.push_back(g.nb[size_t(j)]), to[size_t(t)].push_back(nb.back());
+    ofs.push_back(int(nb.size()));
+  }
+  for (auto& h : hops) to[size_t(h.a)].push_back(h.b);
+  std::vector<int> size(size_t(nav_components(g.tris, ofs, nb, walk)), 0);
+  std::vector<bool> in(size_t(g.tris), false);
+  if (size.empty()) return in;
+  for (int t = 0; t < g.roofs_from; t++) size[size_t(walk[size_t(t)])]++;
+  int streets = int(std::max_element(size.begin(), size.end()) - size.begin());
+  for (int t = 0; t < g.tris; t++)
+    if (walk[size_t(t)] == streets) in[size_t(t)] = true, open.push_back(t);
+  while (!open.empty()) {
+    int t = open.back();
+    open.pop_back();
+    for (int u : to[size_t(t)])
+      if (!in[size_t(u)]) in[size_t(u)] = true, open.push_back(u);
+  }
+  return in;
+}
+
+}  // namespace acr::bots

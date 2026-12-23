@@ -7,6 +7,7 @@
 // crc32 of the class name, u32 size, u32 name length, name, data}.
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace acr::bots {
 
@@ -15,12 +16,16 @@ struct ForgeMap {
   int triangles = 0, meshes = 0, links = 0, breakers = 0, walls = 0, hay = 0;
   std::string dump;   // what `nav dump` writes, plus "world", "breaker" and "hay" lines with id, x y z and name;
                      // breakers also with the closed gate: x y of both ends and its height
+  std::string solids; // what Solids reads: the shapes the game collides with, and where each stands
+  std::vector<std::string> bounds;  // the invisible walls around the map, each as such a text of its own
+  std::vector<float> holds;  // the edges characters hold on to: both ends of each, 6 numbers
+  int shapes = 0, placed = 0, roofs = 0;
 };
 
 // False when the file can't be read or isn't a forge file.
 bool forge_read(const std::string& path, ForgeMap* out);
 
-// Writes <dir>/<map>.txt for a forge file, or for every map in a folder of them (DataPC_ACFE_Rhodes.forge ->
+// Writes <dir>/<map>.txt and <map>.walls for a forge file, or for every map in a folder of them (DataPC_ACFE_Rhodes.forge ->
 // ACFE_Rhodes.txt). Returns how many maps it wrote. Takes about half a second per map: call it off the
 // server's own thread. missing: only maps that <dir> doesn't have yet. `wrote` gets each finished file and returns false to stop there.
 int forge_import(const std::string& file_or_folder, const std::string& dir,

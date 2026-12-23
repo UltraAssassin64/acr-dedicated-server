@@ -37,6 +37,8 @@ RUNS = {
     "finishes a target somebody else killed": ({"FIGHT": "kill", "MANY": "1", "FINISH": "1", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a body it killed itself": ({"FIGHT": "kill", "MANY": "1", "FINISH": "own", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "runs up a wall to a target on the roof": ({"FIGHT": "kill", "BUILDING": "house", "HOST_AT": "0,0,3.1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb saved in an earlier match": ({"BREAKERS": "none", "SAVED": "1", "HOST_AT": "5,-10,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -82,6 +84,59 @@ def flat_map(path, size=30, step=4.0):
         f.write("mesh 1 verts 4 tris 2\nv 20 0 4 0\nv 28 0 4 0\nv 28 8 4 0\nv 20 8 4 0\nt 0\nt 0\ni 0 1 2 0 2 3\n")
         ground = 2 * (int(size / 2 - 4 / step) * size + int(size / 2 + 24 / step))
         f.write("link 0 0 e8 " + struct.pack("<6H", ground, 0, 1, 0, 1, 1).hex() + "\n")
+
+
+def add_building(path, kind):
+    """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
+    house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. walls: four walls 8 m long and
+    6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
+    corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
+    sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
+    boxes = [(0, 0, 6, 6)] if kind == "house" else [(6, 0, 0.2, 4), (-6, 0, 0.2, 4), (0, 6, 4, 0.2), (0, -6, 4, 0.2)]
+    with open(path[:-4] + ".walls", "w") as f:
+        for i, (_, _, w, h) in enumerate(boxes):
+            f.write("shape %d box 8 10 %s %s\n" % (i, " ".join("%d %d %d" % (x * w * 100, y * h * 100, z * 310) for x, y, z in corners), " ".join(map(str, sides))))
+        for i, (x, y, _, _) in enumerate(boxes):
+            f.write("solid %d 1 0 0 0 1 0 0 0 1 %g %g 0\n" % (i, x, y))
+    with open(path) as f:
+        first = f.read().count("t 0\n")
+    with open(path, "a") as f:
+        f.write("world 84a82604 test\nhay 1 100 100 0 HayStack\n")
+        if kind != "house":
+            return
+        f.write("mgr 0 id 9999\nmesh 0\nv -6 -6 3.1\nv 6 -6 3.1\nv 6 6 3.1\nv -6 6 3.1\nt\nt\ni 0 1 2 0 2 3\n")
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            fx, fy, tx, ty = -6.5 * dx, -6.5 * dy, -5.6 * dx, -5.6 * dy
+            x, y = int((fx + 60) // 4), int((fy + 60) // 4)
+            ground = 2 * (y * 30 + x) + ((fy + 60) % 4 > (fx + 60) % 4)
+            roof = first + (ty > tx)
+            f.write("hop 1 %d %d %g %g 0 %g %g 3.1 %d %d\n" % (ground, roof, fx, fy, tx, ty, dx, dy))
+            f.write("hop 2 %d %d %g %g 3.1 %g %g 0 0 0\n" % (roof, ground, tx, ty, fx, fy))
+
+
+def check_building(log, env):
+    """Nobody goes through a wall, and up on the roof only by the wall."""
+    out, last, up = {}, None, False
+    for ms, who, m in log:
+        if who == "R" and m[0] == 10 and mm.u16(m, 15) == 22:
+            up = True
+        if who != "R" or m[0] != 2 or mm.u32(m, 1) >> 22 != 23 or m[5] != 1:
+            continue
+        p = mm.position(m[6:])
+        if not p or p == (0, 0):  # before it has a body
+            continue
+        (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
+        if env["BUILDING"] == "house":
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up:
+                out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
+        elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
+                (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
+            out["through a wall at %.1f %.1f" % (x, y)] = 1
+        last = (x, y)
+    names = [m[17 + 13:17 + 17].hex() for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 22]
+    if env["BUILDING"] == "house" and names[:4] != ["44000000", "22410001", "45000000", "c2cf0601"]:
+        out["should have run up the wall: %s" % names] = 1
+    return out
 
 
 def add_gates(path, kind):
@@ -135,11 +190,13 @@ def run(server, tmp, n, env, out):
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
         f.write("bot_near = %d\n" % (20 if "SAVED" in env else 40))  # near enough to the climb to get there in time
-        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env:
+        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env or "BUILDING" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
                 100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50))
             flat_map(os.path.join(folder, "flat.txt"))
+            if "BUILDING" in env:
+                add_building(os.path.join(folder, "flat.txt"), env["BUILDING"])
             if "GATES" in env:
                 add_gates(os.path.join(folder, "flat.txt"), env["BREAKERS"])
         else:
@@ -455,8 +512,9 @@ def main():
             # The profile is about one match, so it stops where the next one begins.
             end = next((i for i, (_, who, m) in enumerate(log) if "REMATCH" in env and who == "S" and m[0] == 2 and m[6:] == b"\xa1\0"), len(log))
             problems, notes = mm.check(log[:end], 2, profile)
-            # Revives and Teleport came after the profile was recorded; check_new_moves knows how they go.
-            for p in [p for p in problems if ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
+            # Revives, Teleport and getting onto a roof came after the profile was recorded; check_new_moves and check_building
+            # know how they go.
+            for p in [p for p in problems if ("BUILDING" in env and re.search("Transition > own type (08|0e|13)", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
                     env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p))]:
                 del problems[p]
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
@@ -550,6 +608,8 @@ def main():
                 skins = [(ms, m[21]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 102]
                 if len(skins) != 1 or not host_at or skins[0][0] < host_at[0] or (skins[0][1] == 0x42) != mate:
                     problems["picked the wrong character or too early: %s, host at %s" % (skins, host_at)] = 1
+            if "BUILDING" in env:
+                problems.update(check_building(log, env))
             if "USED" in env:
                 problems.update(check_slowed(log))
             if "REMATCH" in env:

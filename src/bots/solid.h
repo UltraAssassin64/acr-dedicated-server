@@ -1,0 +1,60 @@
+#pragma once
+// What stands on a map: the walls, floors and roofs the game itself collides with, read from its files (forge.h).
+// The navmesh only says where one can walk. This says what is in the way of a look, a step or a climb, and with
+// both together where one level of a map leads to another.
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "bots/navgraph.h"
+
+namespace acr::bots {
+
+class Solids {
+ public:
+  // Reads a .walls file: lines "shape <number> <name> <corners> <triangles> <x y z in cm>... <corner numbers>..." and
+  // "solid <shape> <12 numbers: the first three rows of its matrix and its place>".
+  bool load(const std::string& file);
+  bool parse(const std::string& text);
+  bool empty() const { return put_.empty(); }
+  size_t size() const { return put_.size(); }
+  // Whether something is between a and b. at: how far along (0 to 1) the nearest thing is, normal: which way its
+  // surface faces, towards a.
+  bool hit(const float* a, const float* b, float* at = nullptr, float* normal = nullptr) const;
+  // Calls f with every triangle in the world's axes (9 numbers).
+  void each_triangle(const std::function<void(const float*)>& f) const;
+
+ private:
+  struct Shape {
+    std::vector<float> tri;  // 9 numbers each
+    std::array<float, 6> box{};
+  };
+  struct Put {
+    int shape;
+    float m[12];
+    std::array<float, 6> box;
+  };
+  std::vector<Shape> shapes_;
+  std::vector<Put> put_;
+  static constexpr float kCell = 8;
+  float x0_ = 0, y0_ = 0;
+  int w_ = 0, h_ = 0;
+  std::vector<int> ofs_, in_;  // grid cell -> what stands in it
+};
+
+// The ground the game's navmesh leaves out, which is nearly every roof: triangles (9 numbers each) over whatever is
+// flat enough to stand on, with headroom and away from walls. The map is cut into squares, and each square has a
+// list of heights.
+std::vector<float> find_roofs(const NavGraph& g, const Solids& s);
+
+// Every place where one level of the map leads to another: low steps, walls one can run up, ledges to drop from,
+// gaps to jump, and higher walls with something to hold on to all the way. Only where the solids leave room for it.
+// holds: both ends of every edge a character can hang on (6 numbers each).
+std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<float>& holds = {});
+
+// Per triangle, whether one gets there from the largest part of the map, on foot and over the hops.
+std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops);
+
+}  // namespace acr::bots

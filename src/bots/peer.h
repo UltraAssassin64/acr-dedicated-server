@@ -378,10 +378,23 @@ class Peer {
   uint64_t steered_at_ = 0, slow_until_ = 0;
   bool steered_ = true;
   void note_stall(uint64_t now);
+  // Places it could not get through, in this match: kept out of its routes for a while, after the third time for good.
+  struct Snag {
+    NavShut at;
+    uint64_t until;
+    int times;
+  };
+  std::vector<Snag> snags_;
+  float moved_[3] = {0, 0, 0};  // where it was when it last got on
+  uint64_t moved_at_ = 0, going_at_ = 0;
+  bool no_headway(uint64_t now);
+  void find_other_way(uint64_t now, const char* why);
+  void plan_again();  // to where the route ends now
+  std::vector<NavShut> no_way() const;  // closed gates and snags
   float still_[2] = {0, 0};
   uint64_t still_since_ = 0;
   bool still_told_ = false;
-  float goal_[2] = {0, 0};
+  float goal_[3] = {0, 0, 0};
   bool chasing_ = false, running_ = false;
   // attacking
   static bool attack_, focus_;
@@ -466,7 +479,14 @@ class Peer {
   uint64_t climbed_at_ = 0, climb_asked_ = 0;
   uint32_t climb_to_ = 0;                   // the target it climbs for
   void climb_step(uint64_t now);
-  std::vector<uint8_t> route_jump_;  // per waypoint of route_; empty = all on foot
+  // Per waypoint of route_ how to get there: 0 = on foot, 1 = the game's freerun link, else 2 + a hop of the map's
+  // graph (navgraph.h). Empty = all on foot.
+  std::vector<int> route_jump_;
+  bool level_way(const float* me, const float* p, const std::vector<NavShut>& shut);
+  std::optional<NavHop> hop_;  // leaping_ over this one
+  size_t hop_said_ = 0;        // how many of its messages are out
+  bool hop_air_ = false;       // not on the ground in the middle of it
+  void hop_step(float dt);
   bool leaping_ = false;             // between leap_from_ and leap_to_
   float leap_from_[3] = {0, 0, 0}, leap_to_[3] = {0, 0, 0}, leap_s_ = 0;
   void leap_step(float dt);

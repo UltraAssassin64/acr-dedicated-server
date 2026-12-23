@@ -6,13 +6,16 @@
 #include <vector>
 
 #include "bots/navgraph.h"
+#include "bots/solid.h"
 
 namespace acr::bots {
 
 class NavMap {
  public:
+  static constexpr int kRoofs = 9999;  // the "mgr" number of the ground find_roofs adds
   // Reads a `nav dump` file. False (and a log line) when it can't.
   bool load(const std::string& path);
+  bool parse(const std::string& text);  // the same from its text, with the roofs that are in it
   bool loaded() const { return g_ != nullptr; }
   bool has_ground(float x, float y, float z) const;
   const NavGraph* graph() const { return g_.get(); }
@@ -40,11 +43,25 @@ class NavMap {
   // there by freerunning from the one before it. False when b can't be reached that way either.
   bool climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump,
                    const std::vector<NavShut>* shut = nullptr);
+  // On foot and over the ways between levels (hops), which the search takes for `cost` times as long as they are: any
+  // level to any other. hop: for each waypoint the hop that leads to it (an index of graph()->hops) or -1.
+  bool level_route(const float* a, const float* b, std::vector<float>& out, std::vector<int>& hop, float cost,
+                   const std::vector<NavShut>* shut = nullptr);
+  bool levels() const { return g_ && !g_->hops.empty(); }
+  // Whether a wall, floor or anything else solid is between two points. Never, when the map came without its solids.
+  // normal: which way the nearest one's surface faces.
+  bool blocked(const float* a, const float* b, float* normal = nullptr) const { return solids_ && solids_->hit(a, b, nullptr, normal); }
+  bool solids_known() const { return solids_ != nullptr; }
+  // For the map in play: its roofs, the ways to them, and its solids from the .walls file beside it. They take too much
+  // room to have those of every map: load() leaves them out, and use(false) lets go of them again.
+  void use(bool on);
   // Snap a point to the mesh: the triangle centre nearest (x, y, z) within `radius`, any part
   // that allows walking. -1 if none.
   int locate(float x, float y, float z, float radius) const;
   // Height of the ground at (x, y) nearest to z, within maxdz. False when no triangle is there.
   bool height(float x, float y, float z, float maxdz, float* out) const;
+  // The same, but only the ground of the game's own navmesh, where people are expected: not the roofs we added.
+  bool street(float x, float y, float z, float maxdz) const;
   // (x, y) itself when it is on the main walkable part, else the centre of the part's nearest
   // triangle; height counts little, so
   // a player on a roof maps to the street below. False if the map is empty.
@@ -56,7 +73,10 @@ class NavMap {
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
 
  private:
+  std::string read(bool all);  // the file, without the roofs unless `all`
   std::unique_ptr<NavGraph> g_;
+  std::unique_ptr<Solids> solids_;
+  bool more_ = false;  // it has a .walls file, and with that perhaps roofs
   NavAStar w_;
   std::vector<int> wcomp_;  // walk-only connected part per triangle (walk + seam links)
   int main_walk_ = -1;
