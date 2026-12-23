@@ -2912,7 +2912,8 @@ void Peer::nav_step(uint64_t now, float dt) {
           float od = std::hypot(o->body_.x - q[0], o->body_.y - q[1]) + (o->waits_ ? 3.0f : 0.0f), md = d + (waits_ ? 3.0f : 0.0f);
           closer += od < md || (od == md && o->cfg_.pid < cfg_.pid);
         }
-    bool waits = closer >= 2 && d < (waits_ ? 24.0f : 16.0f);
+    // One that may not attack doesn't stand in front of its target either.
+    bool waits = (closer >= 2 || (!attacks() && !come && !direct)) && d < (waits_ ? 24.0f : 16.0f);
     if (waits != waits_) waits_ = waits, route_.clear(), route_i_ = 0, goal_at_ = 0;
     if (waits_) {
       chasing_ = true;
@@ -3119,7 +3120,7 @@ static std::vector<std::shared_ptr<const LearnedClimb>>& learned_climbs(const st
       return nav_map().graph() && nav_walkable(nav_map().graph(), a, b, 0.2f);
     };
     for (auto& c : read_climbs(text))
-      if (tidy_climb(&c, straight); !same_climb(it->second, c)) it->second.push_back(std::make_shared<LearnedClimb>(c));
+      if (tidy_climb(&c, straight); worth_climbing(c) && !same_climb(it->second, c)) it->second.push_back(std::make_shared<LearnedClimb>(c));
     if (!it->second.empty()) LOGI("[bot] %zu climbs known on this map from before", it->second.size());
   }
   return it->second;
@@ -3130,6 +3131,7 @@ void Peer::watch_climb(uint32_t player, float x, float y, float z) {
   LearnedClimb c;
   if (!watches_[player].on_position(now_, x, y, z, nav_map().on_main(x, y, z), &c)) return;
   tidy_climb(&c, [](const float* a, const float* b) { return nav_walkable(nav_map().graph(), a, b, 0.2f); });
+  if (!worth_climbing(c)) return;
   auto& known = learned_climbs(climb_dir_);
   if (same_climb(known, c) || known.size() >= 200) return;
   known.push_back(std::make_shared<LearnedClimb>(c));

@@ -48,6 +48,10 @@ class ClimbWatch {
 // bends where one can walk straight (straight(a, b): there is ground all along).
 void tidy_climb(LearnedClimb* c, const std::function<bool(const float*, const float*)>& straight);
 
+// It leads somewhere, without hanging about: players also try walls they can't get up, or wait on them, and a bot
+// that repeats that looks stuck.
+bool worth_climbing(const LearnedClimb& c);
+
 constexpr uint32_t kMaxClimbMs = 150000;
 
 // A climb as text, one line per step, and back. read_climbs skips climbs that don't make sense.

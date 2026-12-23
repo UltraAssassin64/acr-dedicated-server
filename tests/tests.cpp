@@ -609,6 +609,15 @@ static void test_tidy_climb() {
   c.steps[4].ms = 5000;
   tidy_climb(&c, [](const float*, const float*) { return true; });
   CHECK(c.steps.size() == 3 && c.steps[1].x == 0 && c.steps[2].x == 3 && c.ms() < 3200);
+  CHECK(!worth_climbing(c));  // 3 m along one roof
+  LearnedClimb over;
+  over.to[0] = 8, over.top = 6;
+  for (int i = 0; i <= 12; i++) over.steps.push_back(at(uint32_t(i) * 500, 8.0f * float(i) / 12, 0));
+  CHECK(worth_climbing(over));
+  for (size_t i = 7; i < over.steps.size(); i++) over.steps[i].ms += 3000;
+  over.steps.insert(over.steps.begin() + 7, over.steps[6]);
+  over.steps[7].ms += 2900;
+  CHECK(!worth_climbing(over));  // hangs about
   LearnedClimb wall;
   wall.steps = {at(0, 0, 0), at(1000, 1, 1), at(2000, 2, 0)};
   tidy_climb(&wall, [](const float*, const float*) { return false; });

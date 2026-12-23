@@ -120,6 +120,21 @@ void tidy_climb(LearnedClimb* c, const std::function<bool(const float*, const fl
   }
 }
 
+bool worth_climbing(const LearnedClimb& c) {
+  float across = std::hypot(c.to[0] - c.from[0], c.to[1] - c.from[1]), step = std::fabs(c.to[2] - c.from[2]);
+  if (across < 3.5f && step < 2.5f) return false;
+  float way = across + step + 2 * std::max(0.0f, c.top - std::max(c.from[2], c.to[2]));
+  if (float(c.ms()) / 1000 > 4 + way / 1.5f) return false;
+  float x = c.from[0], y = c.from[1], z = c.from[2];
+  uint32_t since = 0;
+  for (auto& s : c.steps) {
+    if (s.method) continue;
+    if (std::hypot(s.x - x, s.y - y) + std::fabs(s.z - z) > 0.4f) x = s.x, y = s.y, z = s.z, since = s.ms;
+    if (s.ms - since > 1500) return false;
+  }
+  return true;
+}
+
 std::string climb_text(const LearnedClimb& c) {
   char b[160];
   std::snprintf(b, sizeof b, "climb %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n", c.from[0], c.from[1], c.from[2], c.to[0],
