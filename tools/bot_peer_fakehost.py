@@ -87,7 +87,7 @@ SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pi
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
 # FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
-# POISON=1: a player poisons the bot at 14 s, which works 6.5 s later. RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s, a smoke bomb at 21 s and leaves a
+# MANY=1: it gets contracts on two others too, who aren't there, as in Manhunt. POISON=1: a player poisons the bot at 14 s, which works 6.5 s later. RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s, a smoke bomb at 21 s and leaves a
 # tripwire bomb at its feet at 28 s. CLOSURE=1: the host shuts the breakers with that ability, not by passing them.
 RUNNER=os.environ.get("RUNNER"); used=[0]
 KEEP=float(os.environ.get("KEEP","1.5"))  # how close a pursuer comes
@@ -347,7 +347,7 @@ while time.time()<t_end:
             hunted[0]=True; print("CONTRACT", FIGHT)
             if FIGHT=="stun" or RUNNER: rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
             if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended
-            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,2)],[0x05c00001,0x05c00101,0x05c00201]) if second else contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101])))
+            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,2)],[0x05c00001,0x05c00101,0x05c00201]) if second else contracts([(1,0),(1,2),(1,3)],[0x05c00001,0x05c00101,0x05c00301,0x05c00401]) if os.environ.get("MANY") else contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101])))
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))

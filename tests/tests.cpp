@@ -729,6 +729,64 @@ static void test_own_ports() {
 }
 
 // Against what a real player's game sent and showed (positions and session times are the match's own).
+static void test_targets() {
+  using namespace acr::bots;
+  // Manhunt: four bots, each with a contract on the same real player and three bots.
+  for (uint32_t seed = 1; seed < 200; seed++) {
+    uint32_t target[4] = {}, rnd = seed;
+    uint64_t until[4] = {};
+    std::set<uint32_t> had[4];
+    auto look = [&](int b, uint64_t now) {
+      std::vector<TargetView> all(4);
+      for (uint32_t i = 0; i < 4; i++) {
+        all[i].player = i + 1, all[i].metres = 30.0f + 10.0f * float((i * 7 + uint32_t(b) * 3 + seed) % 5), all[i].real = i == 0;
+        for (int o = 0; o < 4; o++) all[i].hunters += o != b && target[o] == i + 1;
+      }
+      target[b] = choose_target(all, target[b], false, now, &until[b], &rnd);
+      had[b].insert(target[b]);
+    };
+    int changes = 0, bare = 0;
+    for (uint64_t now = 1000; now < 600000; now += 1000) {
+      for (int b = 0; b < 4; b++) {
+        uint32_t before = target[b];
+        look(b, now);
+        changes += target[b] != before;
+      }
+      int on_player = 0, most = 0;
+      for (uint32_t p = 1; p <= 4; p++) {
+        int n = int(std::count(target, target + 4, p));
+        if (p == 1) on_player = n;
+        most = std::max(most, n);
+      }
+      CHECK(most <= 2);
+      bare = on_player ? 0 : bare + 1;
+      CHECK(bare <= 1);  // when its pursuer changes, another one takes over within a second
+    }
+    CHECK(changes < 80);  // each stays with a target for a while
+    for (auto& h : had) CHECK(h.size() >= 2);
+  }
+  uint64_t until = 0;
+  uint32_t rnd = 5;
+  CHECK(choose_target({}, 7, false, 1, &until, &rnd) == 0);
+  std::vector<TargetView> two(2);
+  two[0].player = 1, two[1].player = 2, two[0].metres = 5, two[1].metres = 40, two[1].real = true;
+  CHECK(choose_target({two[0]}, 2, false, 1, &until, &rnd) == 1);
+  until = 50000;
+  CHECK(choose_target(two, 1, false, 1000, &until, &rnd) == 1);  // nearly there
+  two[0].down = true;
+  CHECK(choose_target(two, 1, false, 1000, &until, &rnd) == 2);
+  // A recorded list during a chase: that entry carries four more bytes.
+  std::vector<uint8_t> list = acr::bots::unhex("01000188ed7c9f40020a00c0050102c005"), bits(3 + list.size());
+  auto put = [&](size_t at, uint8_t v) {
+    for (int i = 0; i < 8; i++)
+      if (v >> (7 - i) & 1) bits[(at + i) / 8] |= uint8_t(0x80 >> ((at + i) % 8));
+  };
+  bits[0] = 0xc0, put(2, uint8_t(list.size()));
+  for (size_t i = 0; i < list.size(); i++) put(18 + 8 * i, list[i]);
+  auto chase = read_contracts(bits);
+  CHECK(chase.ok && !chase.guessed && chase.list.size() == 1 && chase.list[0].first == 0x05c0000a && chase.list[0].second == 0x05c00201);
+}
+
 static void test_abilities() {
   using namespace acr::bots;
   const uint32_t user = 0x05c00101, victim = 0x05c00001, user2 = 0x05c00201;
@@ -848,6 +906,7 @@ static void test_abilities() {
 int main() {
   test_abilities();
   test_own_ports();
+  test_targets();
   test_match_map();
   test_spots_and_skill();
   test_forge();

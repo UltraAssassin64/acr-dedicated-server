@@ -25,6 +25,7 @@ RUNS = {
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "picks one of several targets": ({"FIGHT": "kill", "MANY": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),

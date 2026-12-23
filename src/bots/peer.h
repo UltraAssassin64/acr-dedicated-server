@@ -327,6 +327,8 @@ class Peer {
   uint32_t spawn_requests_ = 0;
   uint32_t host_target_ = 0, my_target_ = 0, contract_target_ = 0;
   bool contracts_ok_ = false;
+  void pick_target(uint64_t now);
+  uint64_t target_picked_at_ = 0, target_until_ = 0;  // last look; when to go after somebody else
   std::vector<std::pair<uint32_t, uint32_t>> contracts_;
   bool place_body(uint64_t now);
   // Navmesh brain (when the server has a navmesh): its own spot, its own goals, its own pace.

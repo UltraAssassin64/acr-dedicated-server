@@ -17,6 +17,19 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
 // How long after the hit the victim drops: 0, or the delay of a poison.
 float hit_delay(const std::vector<uint8_t>& wants_kill_args);
 
+// One of the players a bot has a contract on.
+struct TargetView {
+  uint32_t player = 0;
+  float metres = 1e4f;  // 1e4 = not in the world, as far as we know
+  bool down = false;    // killed or stunned a moment ago
+  bool real = false;    // not one of our bots
+  int hunters = 0;      // other bots after it
+};
+// Whom to go after. In a team mode every hunter has a contract on each player of the other team: the bots share
+// them out, stay with one for 45 to 75 s, then change. Elsewhere there is only one to pick. `old` is the target so
+// far, `acting` that a hit on it is under way, `until` when it is time for another (kept by the caller).
+uint32_t choose_target(const std::vector<TargetView>& all, uint32_t old, bool acting, uint64_t now, uint64_t* until, uint32_t* seed);
+
 // m_BlendData alone in a NetPlayer ds2 update: 100100, then u32 (0 = not blended). False = another update.
 bool read_blend(const std::vector<uint8_t>& ds2, bool* blended);
 // m_BitField in a NetPlayer ds2 update, alone or with the chased player after it: 04 running, 80 ran in

@@ -53,6 +53,42 @@ float hit_delay(const std::vector<uint8_t>& args) {
   return end > at && end - at < 30 ? end - at : 0;
 }
 
+uint32_t choose_target(const std::vector<TargetView>& all, uint32_t old, bool acting, uint64_t now, uint64_t* until, uint32_t* seed) {
+  if (all.size() < 2) return all.empty() ? 0 : all[0].player;
+  auto random = [&](uint32_t n) {
+    *seed = *seed * 1103515245u + 12345u;
+    return (*seed >> 16) % n;
+  };
+  const TargetView* had = nullptr;
+  for (auto& t : all)
+    if (t.player == old) had = &t;
+  bool late = now >= *until;
+  if (had && !had->down) {
+    // Nearly there: finish it, unless that has been the case for a long time (no way to get to it).
+    if ((acting || had->metres < 12) && now < *until + 30000) return old;
+    bool change = late;
+    for (auto& t : all) {
+      if (&t == had || t.down) continue;
+      // A real player nobody is after comes before a shared target or another bot; so does one close by.
+      change |= t.real && !t.hunters && t.metres < 1e4f && (!had->real || had->hunters);
+      change |= t.metres < 10 && had->metres > 25;
+    }
+    if (!change) return old;
+  }
+  const TargetView* pick = nullptr;
+  float best = 0;
+  for (auto& t : all) {
+    float cost = std::min(t.metres, 200.0f) + 40.0f * float(t.hunters) + float(random(20));
+    if (t.metres < 10) cost -= 60;
+    if (t.real && !t.hunters) cost -= 60;
+    if (t.down) cost += 500;
+    if (&t == had && late) cost += 200;  // time for somebody else
+    if (!pick || cost < best) best = cost, pick = &t;
+  }
+  *until = now + 45000 + random(30000);
+  return pick->player;
+}
+
 bool read_blend(const std::vector<uint8_t>& d, bool* blended) {
   if (d.size() < 5 || (d[0] & 0xfc) != 0x90) return false;
   uint32_t id = uint32_t(d[0] & 3) << 30 | uint32_t(d[1]) << 22 | uint32_t(d[2]) << 14 | uint32_t(d[3]) << 6 | d[4] >> 2;

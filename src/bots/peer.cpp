@@ -1168,10 +1168,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (cs.ok) {
           contracts_ok_ = true;
           contracts_ = cs.list;
-          contract_target_ = 0;
+          pick_target(now_);
           std::string s;
           for (auto& e : cs.list) {
-            if (e.first == player_) contract_target_ = e.second;
             char b[32];
             std::snprintf(b, sizeof b, " %08x->%08x", e.first, e.second);
             s += b;
@@ -1438,6 +1437,7 @@ void Peer::forget_match() {
   hit_seen_ = escape_sent_ = false, chaser_ = stunner_ = killer_ = 0, bits_ = 0;
   others_.clear(), handed_.clear(), event_.clear();
   transitions_ = 0, transition_at_ = 0;
+  target_picked_at_ = target_until_ = 0;
   host_target_ = my_target_ = contract_target_ = 0, contracts_ok_ = false, contracts_.clear(), target_check_at_ = 0;
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
@@ -1895,6 +1895,7 @@ void Peer::timers(uint64_t now) {
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
     chase_timer(now);
+    if (now - target_picked_at_ >= 1000) pick_target(now);
     fight(now);
     use_abilities(now);
     ability_timers(now);
@@ -2017,11 +2018,16 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
     r.ok = len == 2 || len == 0;
     return r;
   }
-  // Layout (live lists with 2, 3 and 4 players): {u8 n, n x {u8 hunter, u8 target, u8 kind},
-  // u8 players, players x u32 handle}; hunter/target index the handle table.
+  // Layout (live lists with 2 to 8 players): {u8 n, n x {u8 hunter, u8 target, u8 kind, and f32 seconds if kind
+  // has bit 80, as in a chase}, u8 players, players x u32 handle}; hunter/target index the handle table.
   auto is_player = [](uint32_t h) { return (h >> 22) == 0x17; };  // the low byte is 1 only in a game's first match
-  size_t n = in[0], tab = 1 + 3 * n;
-  if (tab < in.size()) {
+  size_t n = in[0], tab = 1;
+  std::vector<size_t> entries;
+  for (size_t k = 0; k < n && tab + 3 <= in.size(); k++) {
+    entries.push_back(tab);
+    tab += in[tab + 2] & 0x80 ? 7 : 3;
+  }
+  if (entries.size() == n && tab < in.size()) {
     size_t np = in[tab];
     if (tab + 1 + 4 * np == in.size()) {
       std::vector<uint32_t> h;
@@ -2031,7 +2037,7 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
         ok &= is_player(h.back());
       }
       for (size_t k = 0; ok && k < n; k++) {
-        uint8_t a = in[1 + 3 * k], b = in[2 + 3 * k];
+        uint8_t a = in[entries[k]], b = in[entries[k] + 1];
         if (a >= np || b >= np) ok = false;
         else r.list.push_back({h[a], h[b]});
       }
@@ -3233,6 +3239,36 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
                                                    {at[0], at[1], at[2]}, fx, fy, stun,
                                                    hidden_.count(victim) != 0, poison_s))});
   LOGI("[bot %s] tries to %s %08x from %.1f m", cfg_.name.c_str(), stun ? "stun" : poison_s > 0 ? "poison" : "kill", victim, double(d));
+}
+
+// Which of our contracts to go after (choose_target).
+void Peer::pick_target(uint64_t now) {
+  target_picked_at_ = now;
+  std::vector<TargetView> all;
+  if (contracts_ok_)
+    for (auto& c : contracts_) {
+      if (c.first != player_) continue;
+      TargetView t;
+      t.player = c.second;
+      float q[3];
+      if (player_pos(t.player, q)) t.metres = std::hypot(q[0] - body_.x, q[1] - body_.y);
+      auto it = down_until_.find(t.player);
+      t.down = it != down_until_.end() && now < it->second;
+      t.real = true;
+      for (const Peer* o : all_peers()) {
+        if (o->player_ == t.player) t.real = false;
+        t.hunters += o != this && o->spawned_ && o->contract_target_ == t.player;
+      }
+      all.push_back(t);
+    }
+  bool acting = now < poison_until_ || strike_at_ != 0;
+  uint32_t pick = choose_target(all, contract_target_, acting, now, &target_until_, &seed_);
+  if (pick == contract_target_) return;
+  contract_target_ = pick;
+  strike_at_ = 0;
+  target_check_at_ = now + 1000;
+  checking_ = false;
+  if (all.size() > 1) LOGI("[bot %s] goes after %08x, one of %zu targets", cfg_.name.c_str(), pick, all.size());
 }
 
 // Kills our contract target within reach, and stuns a pursuer within reach once we are sure who it is.
