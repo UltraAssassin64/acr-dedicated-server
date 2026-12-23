@@ -85,7 +85,8 @@ struct App::Impl {
   std::string rules_file() const { return (std::filesystem::path(ctx.cfg.data_dir) / "server-settings.txt").string(); }
   void load_rules();
   void save_rules() const;  // with the XP and credits bonus where it isn't what the ini says
-  bool rules_due(uint32_t pid) const;  // this player's game has older rules and is free to load the new ones
+  std::string rule_values, rules_mark;  // GET /acr/rules, and what tells the games that it changed
+  void update_rule_values();
   std::string match_change(const std::string& query, uint32_t ip, bool may_edit, int& code);
   const bots::Loadout* bot_set = nullptr;  // `bot set`: every bot gets this one (null = by level)
   struct BotOptions {
@@ -162,8 +163,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     std::string text = d_->profiles.http(query, ip, console, code);
     // The game asks for this every few seconds: its match settings page shows what came with it.
     if (code == 200 && edit_allowed(d_->ctx.cfg.match_edit, ip)) text += d_->match_text();
-    if (const Account* who = code == 200 ? d_->profiles.asker(query, ip) : nullptr)
-      text += "rules_due " + std::to_string(d_->rules_due(who->pid)) + "\n";
+    if (code == 200 && !d_->rule_values.empty()) text += "rules " + d_->rules_mark + "\n";
     return text;
   };
   d_->http->on_match = [this](const std::string& query, uint32_t ip, bool console, int& code) {
@@ -171,6 +171,10 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   };
   d_->http->on_maps = [this](const std::string& query, uint32_t ip, bool console, int& code) {
     return d_->maps_here(query, ip, console, code);
+  };
+  d_->http->on_rules = [this](const std::string& query, uint32_t ip, bool, int& code) {
+    code = d_->profiles.asker(query, ip) ? 200 : 403;
+    return code == 200 ? d_->rule_values : std::string("error you are not signed in to this server under that name\n");
   };
   d_->http->on_breakers = [this](const std::string& query, uint32_t ip, bool, int& code) {
     return d_->profiles.breakers(query, ip, code);
@@ -662,8 +666,16 @@ bool App::Impl::set_rules(const GameRules& r) {
   ctx.gamesettings_before.erase(name);
   ctx.gamesettings = std::move(gs);
   ctx.gamesettings_name = name;
-  LOGI("[rules] game settings are now %s (%zu bytes); each game loads them in the main menu", name.c_str(), ctx.gamesettings.size());
+  update_rule_values();
+  LOGI("[rules] game settings are now %s (%zu bytes)", name.c_str(), ctx.gamesettings.size());
   return true;
+}
+
+void App::Impl::update_rule_values() {
+  rule_values = acr::rule_values(ctx.gamesettings);
+  char mark[16];
+  std::snprintf(mark, sizeof mark, "%zx", std::hash<std::string>()(rule_values) & 0xffffffff);
+  rules_mark = mark;
 }
 
 static int times100(const RewardRule& r) { return int(r.times * 100 + 0.5); }
@@ -678,6 +690,7 @@ void App::Impl::load_rules() {
       if (name == field.name && rule_allows(field, v)) r.*field.value = v;
   }
   if (!r.standard()) set_rules(r);
+  update_rule_values();
 }
 
 void App::Impl::save_rules() const {
@@ -692,14 +705,6 @@ void App::Impl::save_rules() const {
   if (times100(credits) != times100(ctx.credits_bonus)) f << "credits " << times100(ctx.credits_bonus) << "\n";
   f.flush();
   if (!f) LOGW("[rules] could not write %s: the settings last until the server closes", rules_file().c_str());
-}
-
-bool App::Impl::rules_due(uint32_t pid) const {
-  auto of = ctx.gamesettings_of.find(pid);
-  if (of == ctx.gamesettings_of.end() || of->second == ctx.gamesettings_name) return false;
-  for (auto& kv : ctx.sessions->all)
-    if (kv.second.type == 1 && (kv.second.host == pid || kv.second.participants.count(pid))) return false;
-  return true;
 }
 
 static const char* const kLevels[] = {"easy", "normal", "hard"};

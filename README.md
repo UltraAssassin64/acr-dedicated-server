@@ -155,8 +155,10 @@ idle players are removed, and the XP and credits a match gives. ALL BACK TO STAN
 goes back. They are kept in `<data_dir>/server-settings.txt`.
 
 The server writes the rules into the game settings file it sends out; your own copy of the file stays as it is. XP and credits count at once
-and bots follow new cooldowns at once. The rest counts from the next match: each player's game loads the new settings in the menus, once it is
-in no lobby or match. That needs this repository's client (`LiveRules` in its ini); other players get the rules at their next login.
+and bots follow new cooldowns at once. This repository's client (`LiveRules` in its ini) puts the other rules into the running game within a
+few seconds, also in the middle of a match: a cooldown counts from the next use of the ability, the wait from the next new target, and a new
+match length makes the round that is running longer or shorter. A new number of rounds counts when the next round is due, and the numbers of
+players once the match is over. Without that client a player gets the rules at the next login.
 
 Every bot gets a level, and some a prestige, the first time the server starts with it; the same command changes
 it (`profile <bot> level 30`) and the bot carries the new one the next time it joins.

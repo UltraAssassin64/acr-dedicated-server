@@ -210,6 +210,45 @@ std::vector<uint8_t> apply_rules(const std::vector<uint8_t>& gs, const GameRules
   return head;
 }
 
+std::string rule_values(const std::vector<uint8_t>& gs) {
+  std::string out, xml;
+  // The number in attr="..." of the first <tag ...> from `at` on; "-1" without one.
+  auto value = [&](const std::string& tag, const std::string& attr, size_t at = 0) -> std::string {
+    size_t p = xml.find("<" + tag + " ", at);
+    if (p == std::string::npos) return "-1";
+    size_t end = xml.find('>', p), v = xml.find(" " + attr + "=\"", p);
+    if (v == std::string::npos || v > end) return "-1";
+    char text[32];
+    std::snprintf(text, sizeof text, "%g", std::strtod(xml.c_str() + v + attr.size() + 3, nullptr));
+    return text;
+  };
+  for (auto& e : read_bundle(gs)) {
+    if (e.name.compare(0, 9, "gamemode_") == 0 && unpack_entry(e, xml)) {
+      out += "mode";
+      for (const char* a : {"idGameMode", "MinPlayers", "PrivateMinPlayers", "MaxPlayers", "MaxPlayersPerTeam", "PlayerThresholdForEndSession"})
+        out += " " + value("GameMode", a);
+      for (const char* a : {"GameDuration", "Duration3Teams", "Duration4Teams"}) out += " " + value("GBrick_Timer", a);
+      out += " " + value("GBrick_Round", "NumberOfRounds");
+      for (const char* a : {"MinWaitTime", "MaxWaitTime"}) out += " " + value("GBrick_LessFrustratingTarget", a);
+      out += "\n";
+    } else if (e.name == "globalparams" && unpack_entry(e, xml)) {
+      out += "global";
+      for (const char* a : {"MaxTimeNotMoving", "ActiveTimeForFinishKillContracts", "FinishKillWindowOfOpportunityLength"}) out += " " + value(a, "value");
+      out += "\n";
+    } else if (e.name == "warehouse" && unpack_entry(e, xml)) {
+      const std::string list = "<m_CooldownDuration ";
+      for (size_t p = xml.find(list); p != std::string::npos; p = xml.find(list, p + 1)) {
+        size_t index = xml.rfind("<Index ", p), end = xml.find("</m_CooldownDuration>", p);
+        if (index == std::string::npos || end == std::string::npos) continue;
+        out += "cooldown " + value("Index", "value", index);
+        for (size_t c = xml.find("<CooldownDuration ", p); c < end; c = xml.find("<CooldownDuration ", c + 1)) out += " " + value("CooldownDuration", "value", c);
+        out += "\n";
+      }
+    }
+  }
+  return out;
+}
+
 std::string rules_name(const std::string& base, const std::vector<uint8_t>& gs) {
   char mark[16];
   std::snprintf(mark, sizeof mark, "_r%08x", (unsigned)crc32(0, gs.data(), (uInt)gs.size()));

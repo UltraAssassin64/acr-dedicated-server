@@ -876,6 +876,10 @@ static void test_rules() {
                            "NumberOfRounds=\"4\" InterroundDuration=\"15.f\"", "<GBrick_Timer GameDuration=\"450\" Duration3Teams=\"360\"",
                            "<GBrick_TimerX GameDuration=\"300\"", "MinWaitTime=\"4.0f\" MaxWaitTime=\"7.5f\""})
     CHECK(m.find(want) != std::string::npos);
+  // The same as numbers, for a game that is running
+  CHECK(rule_values(changed).find("mode -1 2 2 6 3 2 450 360 -1 4 4 7.5\n") != std::string::npos);
+  CHECK(rule_values(changed).find("global 600 -1 10\n") != std::string::npos);
+  CHECK(rule_values(gs).find("mode -1 4 4 8 4 3 300 240 -1 2 8 15\n") != std::string::npos);
   // Saved with its length in front: that is kept right too
   std::vector<uint8_t> prefixed(4);
   for (int i = 0; i < 4; i++) prefixed[i] = uint8_t(gs.size() >> 8 * i);

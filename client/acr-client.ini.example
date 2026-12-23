@@ -34,7 +34,8 @@ ProfileSync=true
 ; Add "LEVELS AND CREDITS" to the game's Data Hub (F2) > Templar Profile, to change your own.
 ; Needs ProfileSync. The page is added in memory; the game's files stay as they are.
 MenuPage=true
-; When a server's game rules change (SERVER SETTINGS), load them in the menus. false = they count after the next start.
+; When a server's game rules change (SERVER SETTINGS), put them into the running game, also during a match.
+; false = they count after the next start.
 LiveRules=true
 
 [Fixes]

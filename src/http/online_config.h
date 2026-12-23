@@ -17,6 +17,8 @@ namespace acr {
 //   GET /acr/maps?name=<player>&folder=<the game's multi folder>
 //   GET /acr/match?name=<player>...
 //   GET /acr/profile?name=<player>...
+//   GET /acr/rules?name=<player>
+//     the game's rules on this server as numbers, for the client to put into the running game (services/rules.h).
 //     a player's own level, prestige, XP and credits (services/profile.h).
 class OnlineConfigServer {
  public:
@@ -38,6 +40,8 @@ class OnlineConfigServer {
   std::function<std::string(const std::string&, uint32_t, bool, int&)> on_breakers;
   // Answers /acr/maps: a game on this same PC says where its map files are.
   std::function<std::string(const std::string&, uint32_t, bool, int&)> on_maps;
+  // Answers /acr/rules.
+  std::function<std::string(const std::string&, uint32_t, bool, int&)> on_rules;
   // Answers /acr/match, the match settings page of the game's menu.
   std::function<std::string(const std::string&, uint32_t, bool, int&)> on_match;
  private:

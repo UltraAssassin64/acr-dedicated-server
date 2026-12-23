@@ -152,6 +152,8 @@ def team_tick(el):
         team_step[2]=True; print("HOST picks 42"); rsend(skins_used((0x42,0x05c00001),*[(0x3a,p) for t,p in TEAMS[1:]],left=3))
     if step==4 and now-at>5: gi("8a01e020000000"); rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("893fff000000")); to(5)
     if step==5 and now-at>1.5: gi("b01b00d4a50140000000002c04"); gi("9014"); to(6)
+    # The host changes the match length in the middle of a round: no new round.
+    if step==6 and el>22 and team_step[2]!="longer": team_step[2]="longer"; gi("9eb520400000000002c080")
     if step==6 and el>28: gi("9c0000000000000002c0b800000000"); to(7)
     if step==7 and el>31: gi("9db520400000000002c080"); to(8)
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]

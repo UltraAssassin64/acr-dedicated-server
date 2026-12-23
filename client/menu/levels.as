@@ -590,7 +590,7 @@ P.OnConfirm = function() {
 };
 
 // GAME RULES: rule_fields in src/services/rules.cpp, and what a match gives. The server puts the rules into the game
-// settings it sends, which every player's game loads again in the main menu.
+// settings it sends, and every player's client puts them into the running game (client/injector/rules.cpp).
 _global.Menu.GamePages.feAcrRules = function(container, asset, params) {
   super(container, asset, params);
 };
@@ -641,7 +641,7 @@ P.Ask = function() {
   this.m_PopupOpened = true;
   var L = Common.Localization.LocalizationManagerBase;
   Popups.PopupController.__get__Instance().AddPopup("ACR_RULES", "GAME RULES",
-      "Change the rules for everyone on this server? They count from the next match: each player's game loads them in the main menu, after leaving the lobby.",
+      "Change the rules for everyone on this server? Cooldowns and times change within seconds, also in a running match. Rounds change by the next round, player numbers after the match.",
       L.OK.text, L.CANCEL.text, this, this.OnConfirm, this.OnRefuse);
 };
 

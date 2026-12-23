@@ -1,4 +1,5 @@
 #include "profile.h"
+#include "rules.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -23,11 +24,6 @@ const HookSite kShopUpdate = {"Shop.Update", 0x00ba2380, 6, {0x55, 0x8b, 0xec, 0
 // as login does. The answer replaces the local record and raises the event that reloads level,
 // prestige and unlocks; the delegate then redraws the player's panel. False = a request is running.
 const HookSite kFetchProfile = {"Profile.Fetch", 0x007dd0a0, 10, {0x55, 0x8b, 0xec, 0x83, 0xb9, 0x00, 0xee, 0x00, 0x00, 0x01}, -1};
-// thiscall(settings manager): downloads the game settings bundle from the server and applies it, as login does. The
-// answer comes a few frames later. The game only does this once per run, so a server's new rules need a second call.
-const HookSite kLoadSettings = {"Settings.Load", 0x008d3b40, 6, {0x55, 0x8b, 0xec, 0x83, 0xec, 0x0c}, -1};
-const uint32_t kSettingsDone = 0x124, kSettingsBusy = 0x125;  // u8
-const uint32_t kSettingsFiles = 0x1dd;  // u8, files that arrived: only the first one is applied
 const uint32_t kProfileFetched = 0x00780fb0;  // what login passes: cdecl(state, record index)
 const uint32_t kCallPlain = 0x007f4c30;       // how a delegate calls a plain function
 const uint32_t kShopCredits = 0x40;            // u32 balance
@@ -48,9 +44,6 @@ const DWORD kWatchMs = 800;        // the same while a page shows the match sett
 const DWORD kAfterMatchMs = 3000;  // the match's own XP has to reach the server first
 const DWORD kAnswerMs = 8000;      // how long to wait for the profile before asking again
 const int kMaxTries = 3;
-const DWORD kRulesWaitMs = 4000;   // changes come one after the other
-const DWORD kRulesAnswerMs = 30000;
-const int kMaxRulesTries = 2;
 
 struct Delegate {
   uint32_t function, unused, object, call;
@@ -88,9 +81,7 @@ std::atomic<uint32_t> g_applied{0};      // revision the game has loaded
 std::atomic<uint32_t> g_wanted{0};
 std::atomic<bool> g_in_match{false}, g_signed_in{false}, g_gave_up{false};
 std::atomic<DWORD> g_match_seen{0}, g_watched{0};
-std::atomic<DWORD> g_rules_due{0};  // since when the server has rules this game hasn't loaded, 0 = none
-std::atomic<bool> g_rules_fine{false};  // the server said this game has its rules, or is in a match
-uint32_t g_settings = 0;            // the game's settings manager, seen at login; only used on the game's thread
+std::string g_rules_mark;                // of the rules this game has; only used under g_lock
 bool g_installed = false;
 
 uint32_t rd(uint32_t a) { return readable_bytes(reinterpret_cast<const void*>(a)) >= 4 ? *reinterpret_cast<const uint32_t*>(a) : 0; }
@@ -126,43 +117,6 @@ bool fetch_profile() {
   return reinterpret_cast<Fn>(game_addr(kFetchProfile.addr))(reinterpret_cast<void*>(online + kProfileService), done);
 }
 
-void on_load_settings(void*, const uint32_t* regs) { g_settings = regs[7]; }
-
-// Loads the server's changed rules while in the menus.
-void update_rules(DWORD now) {
-  static int tries = 0;
-  static DWORD started = 0;  // 0 = not loading
-  static bool unlocks = false;
-  if (unlocks && fetch_profile()) unlocks = false;  // the bundle resets what the player's level has unlocked
-  if (!g_settings || readable_bytes(reinterpret_cast<const void*>(g_settings)) < 0x200) return;
-  uint8_t* settings = reinterpret_cast<uint8_t*>(g_settings);
-  if (started) {
-    if (settings[kSettingsBusy]) {
-      if (now - started < kRulesAnswerMs) return;
-      CLOG_W("rules: the game is still loading the server's settings; they count after the next start");
-      tries = kMaxRulesTries;
-      g_rules_due = 0;
-    } else {
-      CLOG_I("rules: the game finished loading the server's settings (%u file, done %u)", settings[kSettingsFiles], settings[kSettingsDone]);
-      unlocks = true;
-      g_rules_due = 0;  // the next answer says whether that was enough
-    }
-    started = 0;
-    return;
-  }
-  if (g_rules_fine.exchange(false)) tries = 0;
-  DWORD due = g_rules_due;
-  if (!due) return;
-  if (now - due < kRulesWaitMs || settings[kSettingsBusy]) return;
-  if (tries >= kMaxRulesTries) return;
-  ++tries;
-  started = now ? now : 1;
-  CLOG_I("rules: loading the server's new game settings");
-  settings[kSettingsFiles] = 0;
-  using Fn = void(__thiscall*)(void*);
-  reinterpret_cast<Fn>(game_addr(kLoadSettings.addr))(settings);
-}
-
 void on_shop_update(void*, const uint32_t* regs) {
   static uint32_t asked = 0;  // revision last asked for, how often and when
   static int tries = 0;
@@ -175,7 +129,7 @@ void on_shop_update(void*, const uint32_t* regs) {
   bool match = in_match();
   g_in_match = match;
   if (match) g_match_seen = now;
-  else if (g_cfg.live_rules) update_rules(now);
+  rules_tick(match);
   if (g_wanted == g_applied || match) return;
   EnterCriticalSection(&g_lock);
   Profile p = g_latest;
@@ -284,7 +238,8 @@ int update(const std::string& change, std::string& text) {
   if (code != 200) return code;
   Match m = read_match(text, p.at);
   std::istringstream in(text);
-  bool seen = false, rules = false;
+  bool seen = false;
+  std::string rules;
   for (std::string line; std::getline(in, line);) {
     size_t sp = line.find(' ');
     if (sp == std::string::npos) continue;
@@ -295,7 +250,7 @@ int update(const std::string& change, std::string& text) {
     else if (k == "level") p.level = atoi(v.c_str());
     else if (k == "credits") p.credits = strtoul(v.c_str(), nullptr, 10);
     else if (k == "text") p.text = v;
-    else if (k == "rules_due") rules = v == "1";
+    else if (k == "rules") rules = v;
   }
   if (!seen) return 0;
   text = p.text;
@@ -307,9 +262,15 @@ int update(const std::string& change, std::string& text) {
     else g_applied = 0, g_wanted = 0;  // no edits, or the server restarted
   }
   keep_match(m);
+  bool new_rules = rules != g_rules_mark;
   LeaveCriticalSection(&g_lock);
-  if (!rules) g_rules_due = 0, g_rules_fine = true;
-  else if (!g_rules_due) g_rules_due = p.at ? p.at : 1;
+  std::string values;
+  if (new_rules && !rules.empty() && ask("/acr/rules", "", values) == 200) {
+    rules_set(values);
+    EnterCriticalSection(&g_lock);
+    g_rules_mark = rules;
+    LeaveCriticalSection(&g_lock);
+  }
   return code;
 }
 
@@ -394,8 +355,7 @@ void profile_install() {
     return;
   }
   g_installed = true;
-  if (g_cfg.live_rules && !hook_add(kLoadSettings, &on_load_settings, nullptr))
-    CLOG_W("rules: unknown game version, a server's new rules count after the next start");
+  if (g_cfg.live_rules) rules_install();
   HANDLE t = CreateThread(nullptr, 0, poller, nullptr, 0, nullptr);
   if (t) CloseHandle(t);
 }

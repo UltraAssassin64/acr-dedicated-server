@@ -44,6 +44,12 @@ bool rule_allows(const RuleField& f, int v);
 // gs with these rules in it; entries the rules leave alone keep their bytes. Empty with a reason in `error` when gs
 // can't be read.
 std::vector<uint8_t> apply_rules(const std::vector<uint8_t>& gs, const GameRules& rules, std::string* error);
+// The values behind the rules, for the client to write into a running game, -1 where a mode has none:
+//   mode <idGameMode> <MinPlayers> <PrivateMinPlayers> <MaxPlayers> <MaxPlayersPerTeam> <PlayerThresholdForEndSession>
+//        <GameDuration> <Duration3Teams> <Duration4Teams> <NumberOfRounds> <MinWaitTime> <MaxWaitTime>
+//   global <MaxTimeNotMoving> <ActiveTimeForFinishKillContracts> <FinishKillWindowOfOpportunityLength>
+//   cooldown <the ability's Index> <uncrafted> <crafted> <crafted further>
+std::string rule_values(const std::vector<uint8_t>& gs);
 // Games keep each bundle under its name, so every set of rules needs its own.
 std::string rules_name(const std::string& base, const std::vector<uint8_t>& gs);
 

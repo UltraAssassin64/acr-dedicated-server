@@ -66,6 +66,7 @@ add_library(acr_injector SHARED
   injector/menu_movie.cpp
   injector/menu_page.cpp
   injector/profile.cpp
+  injector/rules.cpp
   injector/pb_bots.cpp
   injector/orbit_api.cpp
   injector/uplay_r1.cpp

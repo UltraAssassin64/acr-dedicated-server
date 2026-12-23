@@ -139,6 +139,7 @@ void OnlineConfigServer::respond(Client& c) {
   const std::function<std::string(const std::string&, uint32_t, bool, int&)>* answer = nullptr;
   if (what == "/acr/profile") answer = &on_profile;
   if (what == "/acr/breakers") answer = &on_breakers;
+  if (what == "/acr/rules") answer = &on_rules;
   if (what == "/acr/match") answer = &on_match;
   if (what == "/acr/maps") answer = &on_maps;
   const bool from_game = question != std::string::npos && answer && *answer;

@@ -1194,7 +1194,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (game_phase_ == 6) break_ = true;  // the match is over: stand still
         if (d[0] == 0x89 && read_teams(d, teams_)) on_teams();
         // Teams swap sides after a round. b0 1b starts the first one.
-        if (int64_t start = read_round_start(d); team_mode_ && (start >= 0 || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
+        // The host also changes the time a round ends while it runs (sudden death, new rules): nothing starts then.
+        if (int64_t start = read_round_start(d); team_mode_ && ((start >= 0 && (start == 0 || break_)) || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
           break_ = start == 0;
           round_at_ = break_ ? 0 : now_ + 90;
           LOGI("[bot %s] %s", cfg_.name.c_str(), break_ ? "the round is over" : "a round starts");

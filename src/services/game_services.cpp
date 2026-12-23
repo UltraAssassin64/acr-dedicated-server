@@ -172,7 +172,6 @@ void register_game_services(Dispatcher& d) {
   });
   d.add(113, 7, [](Call& c) {  // FindSettings(?, ?, pattern) -> (found, name, size)
     bool have = !c.ctx.gamesettings.empty();
-    if (have) c.ctx.gamesettings_of[c.conn->pid] = c.ctx.gamesettings_name;
     c.out.u32(have ? 1 : 0).string(have ? c.ctx.gamesettings_name : "").u32((uint32_t)c.ctx.gamesettings.size());
   });
 

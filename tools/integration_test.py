@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Starts acr-dedicated on high ports and drives two scripted players through login, friends,
 matchmaking, end-of-match writes and the store. Usage: integration_test.py path/to/acr-dedicated"""
-import os, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import os, re, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gamesettings
 from acr_client import Player, R, s_str, u32, RmcError
@@ -260,21 +260,25 @@ def main():
         assert match("bots=1", console=False)[0] == 403 and profile("name=Nobody&bots=1", what="match")[0] == 403
         assert match("bot=Alice&notice=1")[0] == 400 and match("bot=Nobody&remove=1")[0] == 400
         assert match("difficulty=1&attack=1&near=0&set=0&xp=100&credits=100") == (200, settings())
-        # SERVER SETTINGS: the rules go into the game settings under a new name. A game that has the old ones is told
-        # once it is in no match, and the old ones stay available to a game that is just loading them.
-        assert "rules_due 0\n" in profile("name=Alice")[1]
+        # SERVER SETTINGS: the rules go into the game settings under a new name, and the old ones stay available to a
+        # game that is just loading them. Games that run get the values, and a mark that says when to ask for them.
+        def mark(): return re.search(r"^rules (\w+)$", profile("name=Alice")[1], re.M).group(1)
+        def values(): return profile("name=Alice", what="rules")[1]
+        standard, was = mark(), values()
+        assert re.search(r"^global 600 ", was, re.M) is None and "\nglobal " in "\n" + was, was
+        assert profile("name=Nobody", what="rules")[0] == 403
         assert match("idle=10&cooldowns=50&xp=200") == (200, settings(idle=10, cooldowns=50, xp=200))
         assert match("cooldowns=0")[0] == 400 and match("most=1")[0] == 400 and match("rounds=7")[0] == 400
-        assert "rules_due 1\n" in profile("name=Alice")[1] and "rules_due 0\n" in profile("name=Bob")[1]
+        assert mark() != standard and re.search(r"^global 600 ", values(), re.M), values()
         assert R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb"))).buf() == gs
         r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb"))); r.u32(); name = r.str()
-        assert name.startswith("gamesettings_c16233_r") and "rules_due 0\n" in profile("name=Alice")[1], name
+        assert name.startswith("gamesettings_c16233_r"), name
         r = R(a.call(24, 4, u32(0) + s_str(name)))
         got = dict(gamesettings.read_bundle(r.buf())[0])
         assert b'<MaxTimeNotMoving value="600.0" />' in gamesettings.decode_entry(got["globalparams"]) and r.u8() == 1
         assert got["levelxpmanager"] == dict(entries)["levelxpmanager"]
         r = R(a.call(42, 1, u32(1, 0))); r.u32(); mine = r.u32()
-        assert match("reset=1") == (200, settings(bots=0)) and "rules_due 0\n" in profile("name=Alice")[1]
+        assert match("reset=1") == (200, settings(bots=0)) and mark() == standard and values() == was
         assert match("idle=20&credits=50") == (200, settings(bots=0, idle=20, credits=50))
         assert open(os.path.join(work, "data", "server-settings.txt")).read() == "idle 20\ncredits 50\n"
         srv.stdin.write(b"rule reset idle 5 length 200\nbonus credits 1\n"); srv.stdin.flush()
