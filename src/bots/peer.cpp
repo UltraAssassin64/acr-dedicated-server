@@ -3060,6 +3060,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   if (top <= 0) pace_ = 0;
   pace_ = std::min(top, change_speed(pace_, want, dt));
   float left = pace_ * dt;
+  const std::vector<NavShut> shut = shut_places();
   while (left > 1e-4f && route_i_ * 3 < route_.size()) {
     const float* w = &route_[route_i_ * 3];
     float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
@@ -3080,6 +3081,11 @@ void Peer::nav_step(uint64_t now, float dt) {
     // Short sub-steps, each put on the ground: ramps and stairs are not straight between corners.
     float s = std::min({left, d, 0.2f});
     face(dx, dy, s / std::max(0.5f, pace_));
+    float me[3] = {body_.x, body_.y, body_.z}, on[3] = {me[0] + dx / d * (s + 0.3f), me[1] + dy / d * (s + 0.3f), me[2]};
+    if (std::any_of(shut.begin(), shut.end(), [&](const NavShut& g) { return nav_through(g, me, on); })) {
+      stand();  // up against a closed gate; shut_ahead looks for another way
+      return;
+    }
     body_.x += dx / d * s, body_.y += dy / d * s;
     float z = body_.z + (w[2] - body_.z) * s / d;
     float h;
@@ -3343,11 +3349,31 @@ void Peer::send_trigger(uint32_t obj, uint32_t step) {
   LOGI("[bot %s] closed the chase breaker at %.1f, %.1f behind it", cfg_.name.c_str(), b->x, b->y);
 }
 
+// How far a point is from a breaker's passage: from the gate's line when that is known.
+static float breaker_away(const Breaker& b, float x, float y) {
+  if (b.h <= 0) return std::hypot(b.x - x, b.y - y);
+  float wx = b.wall[2] - b.wall[0], wy = b.wall[3] - b.wall[1];
+  float f = ((x - b.wall[0]) * wx + (y - b.wall[1]) * wy) / (wx * wx + wy * wy);
+  f = std::max(0.0f, std::min(1.0f, f));
+  return std::hypot(b.wall[0] + wx * f - x, b.wall[1] + wy * f - y);
+}
+
+static bool breaker_side(const Breaker& b, float x, float y) {
+  return (x - b.wall[0]) * (b.wall[3] - b.wall[1]) > (y - b.wall[1]) * (b.wall[2] - b.wall[0]);
+}
+
+static NavShut shut_place(const Breaker& b) {
+  NavShut s{b.x, b.y, b.z, 1.0f};
+  std::copy(b.wall, b.wall + 4, s.wall);
+  s.h = b.h;
+  return s;
+}
+
 void Peer::pass_breakers(uint64_t now, bool run) {
   auto away = [&](uint32_t obj) {
     auto it = breakers_.find(obj);
     Breaker* b = it == breakers_.end() ? nullptr : find_breaker(it->second);
-    return b && b->world && std::fabs(b->z - body_.z) < 2.5f ? float(std::hypot(b->x - body_.x, b->y - body_.y)) : 1e9f;
+    return b && b->world && std::fabs(b->z - body_.z) < 2.5f ? breaker_away(*b, body_.x, body_.y) : 1e9f;
   };
   if (passed_ && away(passed_) > 2) passed_ = 0;
   if (passing_) {
@@ -3357,13 +3383,17 @@ void Peer::pass_breakers(uint64_t now, bool run) {
     // Players were in the passage for 60 to 170 ms running, 310 to 410 ms walking.
     if (d < passing_d_ + 0.3f || now - passing_at_ < 60) return;
     send_trigger(passing_, 2);
-    if (passing_run_) send_trigger(passing_, 3);
+    const Breaker* b = find_breaker(breakers_[passing_]);  // it closes behind who went through, not who turned back
+    if (passing_run_ && b && (b->h <= 0 || breaker_side(*b, body_.x, body_.y) != passing_side_)) send_trigger(passing_, 3);
     passed_ = passing_;
     passing_ = 0;
     return;
   }
   for (auto& e : breakers_) {
     if (e.first == passed_ || away(e.first) > 0.6f) continue;
+    const Breaker* b = find_breaker(e.second);
+    if (b->h > 0 && b->closed_at && now - b->closed_at <= kShutMs) continue;  // up against the closed gate
+    passing_side_ = breaker_side(*b, body_.x, body_.y);
     passing_ = e.first;
     passing_run_ = run;
     passing_d_ = away(e.first);
@@ -3377,7 +3407,7 @@ std::vector<NavShut> Peer::shut_places() const {
   std::vector<NavShut> shut;
   for (auto& e : breakers_) {
     const Breaker* b = find_breaker(e.second);
-    if (b && b->closed_at && now_ - b->closed_at <= kShutMs && e.first != passing_) shut.push_back({b->x, b->y, b->z, 1.0f});
+    if (b && b->closed_at && now_ - b->closed_at <= kShutMs && (b->h > 0 || e.first != passing_)) shut.push_back(shut_place(*b));
   }
   return shut;
 }
@@ -3385,7 +3415,13 @@ std::vector<NavShut> Peer::shut_places() const {
 bool Peer::shut_ahead(uint64_t now) const {
   for (auto& e : breakers_) {
     const Breaker* b = find_breaker(e.second);
-    if (!b || !b->closed_at || now - b->closed_at > kShutMs || e.first == passing_) continue;
+    if (!b || !b->closed_at || now - b->closed_at > kShutMs) continue;
+    if (b->h > 0) {
+      float me[3] = {body_.x, body_.y, body_.z}, on[3] = {body_.x + body_.fx * 0.9f, body_.y + body_.fy * 0.9f, body_.z};
+      if (nav_through(shut_place(*b), me, on)) return true;
+      continue;
+    }
+    if (e.first == passing_) continue;
     float dx = b->x - body_.x, dy = b->y - body_.y, d = std::hypot(dx, dy);
     if (d < 1.5f && d > 0.3f && std::fabs(b->z - body_.z) < 2.5f && (dx * body_.fx + dy * body_.fy) / d > 0.6f) return true;
   }
@@ -3819,6 +3855,8 @@ bool Peer::grab_kill(uint64_t now) {
   for (const Peer* o : all_peers())
     if (o->player_ == t && (o->stun_step_ || o->hide_step_ || !o->spawned_)) return false;
   float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy), up = at[2] - body_.z;
+  float me[3] = {body_.x, body_.y, body_.z};
+  if (nav_gate_between(shut_places(), me, at)) return false;
   if (d < 0.5f || d > 1.8f || up < -0.8f || up > 1.2f || nav_map().height(at[0], at[1], at[2], 0.6f, &h)) return false;
   const auto& steps = climbing_->steps;
   size_t on = climb_i_;

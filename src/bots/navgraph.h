@@ -488,10 +488,26 @@ inline bool nav_walkable(const NavGraph* g, const float* a, const float* b, floa
 // A place routes have to keep out of for now (a closed gate).
 struct NavShut {
   float x, y, z, r;
+  float wall[4] = {}, h = 0;  // the closed gate itself: its two ends and its height, when the map file told (h > 0)
 };
+// Whether the way from a to b goes through the closed gate.
+inline bool nav_through(const NavShut& s, const float* a, const float* b) {
+  float wx = s.wall[2] - s.wall[0], wy = s.wall[3] - s.wall[1], w = std::hypot(wx, wy);
+  if (s.h <= 0 || w < 0.1f) return false;
+  wx /= w, wy /= w;
+  float da = (a[0] - s.wall[0]) * wy - (a[1] - s.wall[1]) * wx, db = (b[0] - s.wall[0]) * wy - (b[1] - s.wall[1]) * wx;
+  if ((da > 0) == (db > 0)) return false;
+  float f = da / (da - db), z = a[2] + (b[2] - a[2]) * f - s.z;
+  float along = (a[0] + (b[0] - a[0]) * f - s.wall[0]) * wx + (a[1] + (b[1] - a[1]) * f - s.wall[1]) * wy;
+  return along > -0.4f && along < w + 0.4f && z > -1.5f && z < s.h;
+}
 inline bool nav_shut(const std::vector<NavShut>* shut, const float* a, const float* b) {
   if (!shut) return false;
   for (auto& s : *shut) {
+    if (s.h > 0) {
+      if (nav_through(s, a, b)) return true;
+      continue;
+    }
     float dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
     float f = l > 0 ? ((s.x - a[0]) * dx + (s.y - a[1]) * dy) / l : 0;
     f = std::max(0.0f, std::min(1.0f, f));
@@ -505,10 +521,14 @@ inline bool nav_shut(const std::vector<NavShut>* shut, const float* a, const flo
 
 // A closed gate stands between a and b, so nobody reaches through. Someone with their back to it is still in reach.
 inline bool nav_gate_between(const std::vector<NavShut>& shut, const float* a, const float* b) {
-  constexpr float kHalf = 1.5f;  // half a gate's width, on the generous side: the map data has no width
+  constexpr float kHalf = 1.5f;  // half a gate's width, on the generous side, when only its place is known
   float dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
   if (l < 1e-4f) return false;
   for (auto& s : shut) {
+    if (s.h > 0) {
+      if (nav_through(s, a, b)) return true;
+      continue;
+    }
     float f = ((s.x - a[0]) * dx + (s.y - a[1]) * dy) / l;
     if (f <= 0 || f >= 1) continue;
     if (std::hypot(a[0] + dx * f - s.x, a[1] + dy * f - s.y) < kHalf && fabsf(a[2] + (b[2] - a[2]) * f - s.z) < 2.5f) return true;
@@ -749,8 +769,8 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
   auto walk_to = [&](const float* p) {
     float from[3] = {leg[0], leg[1], leg[2]};
     nav_pull(g, from, p, via, leg);
-    via.clear();
     nav_smooth(g, leg, shut);
+    via.clear();
     out.insert(out.end(), leg.begin() + 3, leg.end());
     if (jump) jump->resize(out.size() / 3, 0);
     leg.assign(p, p + 3);

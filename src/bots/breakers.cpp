@@ -57,6 +57,7 @@ Breaker* find_breaker(uint32_t id) {
 void learn_breaker(const Breaker& b) {
   if (Breaker* old = find_breaker(b.id)) {
     if (b.world) old->world = b.world;
+    if (b.h > 0) old->x = b.x, old->y = b.y, old->z = b.z, old->h = b.h, std::copy(b.wall, b.wall + 4, old->wall);
     return;
   }
   known().push_back(b);
@@ -76,7 +77,7 @@ int learn_breakers(uint32_t world, const std::string& list) {
     read.push_back(b);
   }
   for (auto& b : read) {
-    if (Breaker* old = find_breaker(b.id)) old->x = b.x, old->y = b.y, old->z = b.z;  // better than what we learned
+    if (Breaker* old = find_breaker(b.id); old && old->h <= 0) old->x = b.x, old->y = b.y, old->z = b.z;  // better than what we learned
     learn_breaker(b);
   }
   return int(read.size());

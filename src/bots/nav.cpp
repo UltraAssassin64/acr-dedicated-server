@@ -239,6 +239,10 @@ bool NavMap::load(const std::string& path) {
       std::string name;
       if (!(s >> std::hex >> b.id >> b.x >> b.y >> b.z >> name)) continue;
       b.world = world_;
+      if (s >> b.wall[0] >> b.wall[1] >> b.wall[2] >> b.wall[3] >> b.h && b.h > 0)
+        b.x = (b.wall[0] + b.wall[2]) / 2, b.y = (b.wall[1] + b.wall[3]) / 2;  // the middle of the passage
+      else
+        b.h = 0;
       things_++;
       if (w == "breaker") learn_breaker(b);
       else if (name.find("Store") == std::string::npos) hay_.push_back({b.id, b.x, b.y, b.z});

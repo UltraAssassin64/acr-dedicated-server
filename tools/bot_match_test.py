@@ -4,6 +4,7 @@ what real players sent in the recordings (match_messages.py, match_profile.json)
 
   bot_match_test.py <acr-dedicated>      about 45 s; exit code 1 when a bot does something a real player didn't
 """
+import math
 import os
 import re
 import struct
@@ -45,6 +46,8 @@ RUNS = {
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers the host closed": ({"FIGHT": "kill", "BREAKERS": "shut", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "stops at closed gates whose width the map tells": ({"FIGHT": "kill", "BREAKERS": "shut", "GATES": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "closes gates whose width the map tells": ({"CHASE": "1", "BREAKERS": "run", "GATES": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "shuts chase breakers with an ability": ({"FIGHT": "kill", "RUNNER": "1", "BREAKERS": "run", "SET": "gatekeeper", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers shut with an ability": ({"FIGHT": "kill", "BREAKERS": "shut", "CLOSURE": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target on a ledge from the wall": ({"FIGHT": "kill", "LEDGE": "1", "SAVED": "ledge", "HOST_AT": "8,5,3", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -79,6 +82,16 @@ def flat_map(path, size=30, step=4.0):
         f.write("mesh 1 verts 4 tris 2\nv 20 0 4 0\nv 28 0 4 0\nv 28 8 4 0\nv 20 8 4 0\nt 0\nt 0\ni 0 1 2 0 2 3\n")
         ground = 2 * (int(size / 2 - 4 / step) * size + int(size / 2 + 24 / step))
         f.write("link 0 0 e8 " + struct.pack("<6H", ground, 0, 1, 0, 1, 1).hex() + "\n")
+
+
+def add_gates(path, kind):
+    """The rings of chase breakers of bot_peer_fakehost.py, each a gate 3 m wide across the way to the middle."""
+    places = [(r, 6.2832 * i / n) for r, n in (((24, 12), (40, 16)) if kind == "run" else ((6, 18),)) for i in range(n)]
+    with open(path, "a") as f:
+        f.write("world 84a82604 test\n")
+        for i, (r, a) in enumerate(places):
+            x, y, dx, dy = r * math.cos(a), r * math.sin(a), -1.5 * math.sin(a), 1.5 * math.cos(a)
+            f.write("breaker %x %.2f %.2f 0 gate %.2f %.2f %.2f %.2f 3.6\n" % (0x68d78f51 + i * 0x101, x, y, x - dx, y - dy, x + dx, y + dy))
 
 
 def attacks(log):
@@ -127,6 +140,8 @@ def run(server, tmp, n, env, out):
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
                 100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50))
             flat_map(os.path.join(folder, "flat.txt"))
+            if "GATES" in env:
+                add_gates(os.path.join(folder, "flat.txt"), env["BREAKERS"])
         else:
             f.write("bot_attack = off\n")
         if "CLIMB" in env:

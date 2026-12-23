@@ -12,8 +12,9 @@ namespace acr::bots {
 
 struct ForgeMap {
   std::string world;  // the World object's name; empty = this file is no map
-  int triangles = 0, meshes = 0, links = 0, breakers = 0, hay = 0;
-  std::string dump;   // what `nav dump` writes, plus "world", "breaker" and "hay" lines with id, x y z and name
+  int triangles = 0, meshes = 0, links = 0, breakers = 0, walls = 0, hay = 0;
+  std::string dump;   // what `nav dump` writes, plus "world", "breaker" and "hay" lines with id, x y z and name;
+                     // breakers also with the closed gate: x y of both ends and its height
 };
 
 // False when the file can't be read or isn't a forge file.

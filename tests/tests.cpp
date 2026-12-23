@@ -1121,6 +1121,14 @@ static void test_gate_between() {
   CHECK(nav_gate_between(gate, a, b) && nav_gate_between(gate, b, a));  // one on each side
   CHECK(!nav_gate_between(gate, a, c));                                // both on this side, one with its back to it
   CHECK(!nav_gate_between(gate, low, up) && !nav_gate_between({}, a, b));
+  // A railing 3 m wide and what a bot killed a player through, 1.3 m from the place the map gives for the breaker.
+  NavShut s{-17.54f, 97.75f, 4.2f, 1, {-16.04f, 97.74f, -19.04f, 97.74f}, 3.6f};
+  std::vector<NavShut> rail{s};
+  float bot[3] = {-18.3f, 97.95f, 4.24f}, prey[3] = {-18.29f, 97.08f, 4.24f}, same[3] = {-16.5f, 98.1f, 4.2f};
+  float roof[3] = {-18.3f, 98.5f, 12}, past[3] = {-20.3f, 97.08f, 4.2f}, round[3] = {-20.3f, 98.2f, 4.2f};
+  CHECK(nav_gate_between(rail, bot, prey) && nav_gate_between(rail, prey, bot) && nav_shut(&rail, bot, prey));
+  CHECK(!nav_gate_between(rail, bot, same) && !nav_shut(&rail, bot, same) && !nav_shut(&rail, past, round));
+  CHECK(!nav_shut(&rail, roof, prey));
 }
 
 int main() {

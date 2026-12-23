@@ -475,6 +475,7 @@ class Peer {
   std::map<uint32_t, uint32_t> breakers_;  // object -> breaker id, in this match
   void on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args);
   void pass_breakers(uint64_t now, bool run);        // sends what a player passing one does
+  bool passing_side_ = false;                        // which side of the gate we came from
   bool shut_ahead(uint64_t now) const;               // one that was just closed
   std::vector<NavShut> shut_places() const;          // all of those, for the route planner
   uint64_t shut_try_ = 0;

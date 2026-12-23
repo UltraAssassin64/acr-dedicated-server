@@ -15,6 +15,7 @@ constexpr uint16_t kOnTrigger = 148;
 struct Breaker {
   uint32_t id = 0, world = 0;  // both from the map file, the same in every match
   float x = 0, y = 0, z = 0;
+  float wall[4] = {}, h = 0;   // the closed gate: x y of both ends, height; h = 0 when the map file didn't tell
   uint64_t closed_at = 0;      // when somebody closed it last
   uint32_t closed_by = 0;      // player handle
 };

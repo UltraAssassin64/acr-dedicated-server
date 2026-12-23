@@ -185,6 +185,31 @@ bool read_manager(const std::string& name, uint32_t id, const std::string& b, Fo
   return true;
 }
 
+// The part of a chase breaker that stops people while it is closed: a plane 3 m wide and 3.6 m high, in its own object.
+// That object's matrix (its place in the world) comes 0x108 bytes before the box around the plane; the plane runs along
+// the matrix's first axis, and the box is already turned with it.
+bool read_wall(const std::string& b, float* wall, float* height) {
+  auto f32 = [&](size_t at) {
+    float v;
+    std::memcpy(&v, b.data() + at, 4);
+    return std::isfinite(v) ? v : 1e9f;
+  };
+  for (size_t at = 0x108; at + 24 <= b.size(); at++) {
+    float z0 = f32(at + 8), z1 = f32(at + 20), dx = f32(at + 12) - f32(at), dy = f32(at + 16) - f32(at + 4), l = std::hypot(dx, dy);
+    if (!(std::fabs(z0) < 0.1f && z1 > 2 && z1 < 8 && dx >= 0 && dy >= 0 && l > 1 && l < 8)) continue;
+    size_t m = at - 0x108;
+    float ux = f32(m), uy = f32(m + 4), x = f32(m + 48), y = f32(m + 52);
+    if (std::fabs(ux * ux + uy * uy - 1) > 0.01f || f32(m + 60) != 1 || std::fabs(x) > 5000 || std::fabs(y) > 5000 ||
+        std::fabs(std::fabs(ux) * l - dx) > 0.05f || std::fabs(std::fabs(uy) * l - dy) > 0.05f)
+      continue;
+    x += (f32(at) + f32(at + 12)) / 2, y += (f32(at + 4) + f32(at + 16)) / 2, l /= 2;
+    wall[0] = x - ux * l, wall[1] = y - uy * l, wall[2] = x + ux * l, wall[3] = y + uy * l;
+    *height = z1;
+    return true;
+  }
+  return false;
+}
+
 void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
   char hex[16];
   std::snprintf(hex, sizeof hex, "%08x", id);
@@ -193,7 +218,7 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
     m.dump += std::string("world ") + hex + " " + name + "\n";
   } else if (cls == kNavManager) {
     size_t before = m.dump.size();
-    ForgeMap keep = {m.world, m.triangles, m.meshes, m.links, m.breakers, m.hay, ""};
+    ForgeMap keep = {m.world, m.triangles, m.meshes, m.links, m.breakers, m.walls, m.hay, ""};
     if (!read_manager(name, id, b, m)) {
       LOGW("[nav] can't read %s", name.c_str());
       m.dump.resize(before);
@@ -210,7 +235,15 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
     if (!r.ok || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
     m.dump += std::string(breaker ? "breaker " : "hay ") + hex;
     put(m.dump, " %.2f %.2f %.2f ", x, y, z);
-    m.dump += name + "\n";
+    m.dump += name;
+    float wall[4], height;
+    if (breaker && read_wall(b, wall, &height) && std::hypot((wall[0] + wall[2]) / 2 - x, (wall[1] + wall[3]) / 2 - y) < 3) {
+      char gate[96];
+      std::snprintf(gate, sizeof gate, " %.2f %.2f %.2f %.2f %.2f", double(wall[0]), double(wall[1]), double(wall[2]), double(wall[3]), double(height));
+      m.dump += gate;
+      m.walls++;
+    }
+    m.dump += "\n";
     (breaker ? m.breakers : m.hay)++;
   }
 }
@@ -222,7 +255,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v1 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v2 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   while (next_chunk(f, index) && next_chunk(f, data)) {
     Reader e{index}, r{data};
@@ -272,8 +305,10 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   std::error_code ec;
   if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
   std::ifstream f(dump, std::ios::binary);
-  // Older servers could put a single player map there; those have neither breakers nor hay.
-  for (std::string l; std::getline(f, l);)
+  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates.
+  std::string l;
+  if (!std::getline(f, l) || l.find("dump v1 from") != std::string::npos) return false;
+  while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;
   return false;
 }
@@ -318,8 +353,8 @@ int forge_import(const std::string& path, const std::string& dir, const std::fun
       LOGW("[nav] can't write %s in %s", name.c_str(), dir.c_str());
       continue;
     }
-    LOGI("[nav] %s: %d triangles, %d links, %d chase breakers, %d hay spots", name.c_str(), m.triangles, m.links,
-         m.breakers, m.hay);
+    LOGI("[nav] %s: %d triangles, %d links, %d chase breakers (%d with their gate), %d hay spots", name.c_str(), m.triangles, m.links,
+         m.breakers, m.walls, m.hay);
     n++;
     if (wrote && !wrote(to.string())) break;
   }
