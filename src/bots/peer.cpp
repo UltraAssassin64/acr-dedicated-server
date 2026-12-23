@@ -1646,7 +1646,7 @@ void Peer::lobby_step(uint64_t now) {
   }
   if (round_step_ == 2 && now - respawned_at_ >= 250) {
     round_step_ = 0;
-    post_respawn_step_ = 1, respawned_at_ = now;
+    post_respawn_step_ = 2, respawned_at_ = now;
     send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
                rmc_call(0x207, player_, 17, unhex("01"))});
   }
@@ -1701,14 +1701,11 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
                update(player_, 2, unhex("b000"))});
     return;
   }
-  // The Deck's order: TellServerSpawnIsDone, S2C_PostRespawn, bit field 0x80; then
+  // The Deck's order: TellServerSpawnIsDone, S2C_PostRespawn, bit field 0x80; 0.2 s later (post_respawn_step_)
   // WantsNotifyGameplayInfo, S2C_Transition (0x13), PerformBehindLook, SetMoveReplicationMode.
   send_msgs({rmc_call(0x587, spawn_mgr_, 123, t),
              rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms)),
              update(player_, 2, unhex("b800"))});
-  send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
-             transition(1, float(ms) / 1000.0f, unhex("060a0e08000000000000000000")),
-             rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
   bits_ = 0x80;  // cleared 3 s later unless we run (bit_field)
   ran_at_ = now_;
   respawns_++;
@@ -1896,30 +1893,32 @@ void Peer::timers(uint64_t now) {
       send_msgs({update(player_, 2, unhex("b00a0680"))});
       LOGI("[bot %s] in game (ready state 6)", cfg_.name.c_str());
     }
-    // Death and respawn, as the Deck did when it was killed (capture 2): WantsNotifyGameplayInfo
-    // 010001 at +0.2 s, S2C_NotifyDamageKill at +1 s, bit field 84 then 80 at +8.2 s, then a
-    // respawn request (reason 5) at +9 s.
+    // Death and respawn, as recorded players did when they were killed: S2C_NotifyDamageKill at +1 s, bit field
+    // 84 then 80 at +8.2 s. Then the player lets go of the body (WantsNotifyGameplayInfo 010001, and its movement
+    // frames no longer say it is in an animation but how the body sinks): the other games fade the body out from here. The respawn
+    // request (reason 5) follows 0.6 s later, so the fade has time to show.
     if (dead_) {
       uint64_t a = now - died_at_;
-      if (death_step_ == 0 && a >= 200) {
+      if (death_step_ == 0 && a >= 1000) {
         death_step_ = 1;
-        send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))});
-      }
-      if (death_step_ == 1 && a >= 1000) {
-        death_step_ = 2;
         send_msgs({rmc_call(0x607, player_, 28, damage_kill_args(killer_, player_))});
         if (bits_) send_msgs({update(player_, 2, bit_field_update(0))});  // no longer running or chased
         bits_ = 0;
       }
-      if (death_step_ == 2 && a >= 8200) {
-        death_step_ = 3;
+      if (death_step_ == 1 && a >= 8200) {
+        death_step_ = 2;
         send_msgs({update(player_, 2, unhex("b840"))});
       }
-      if (death_step_ == 3 && a >= 8300) {
-        death_step_ = 4;
+      if (death_step_ == 2 && a >= 8300) {
+        death_step_ = 3;
         send_msgs({update(player_, 2, unhex("b800"))});
       }
-      if (death_step_ == 4 && a >= 9100 && spawn_mgr_ && !break_) {
+      if (death_step_ == 3 && a >= 8500) {
+        death_step_ = kBodyLeft;
+        body_left_at_ = now;
+        send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))});
+      }
+      if (death_step_ == kBodyLeft && a >= 9100 && spawn_mgr_ && !break_) {
         death_step_ = 5;
         respawn_asked_ = true;
         respawn_at_ = now;
@@ -1949,8 +1948,14 @@ void Peer::timers(uint64_t now) {
                  transition(2, session_time(now), unhex("04bb01"))});
       LOGI("[bot %s] up again after the stun%s", cfg_.name.c_str(), helped ? ", with a teammate's help" : "");
     }
-    if (post_respawn_step_ == 1 && now - respawned_at_ >= 80) {
+    if (post_respawn_step_ == 1 && now - respawned_at_ >= 200) {
       post_respawn_step_ = 2;
+      send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
+                 transition(1, session_time(now), unhex("060a0e08000000000000000000")),
+                 rmc_call(0x207, player_, 58, unhex("01")), rmc_call(0x207, player_, 17, unhex("01"))});
+    }
+    if (post_respawn_step_ == 2 && now - respawned_at_ >= 280) {
+      post_respawn_step_ = 3;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
     chase_timer(now);
@@ -2365,9 +2370,11 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   // Real players send only their position from inside a hiding spot or on a wall.
   body_.ground = !hide_step_ && !(climbing_ && !climb_ground_) &&
                  !(hit_motion_.drop && busy_hitting(now) && now - hit_at_ < hit_motion_.reach_ms);
-  // As real victims do: from the hit until 2.2 s into a stun, or until the respawn.
-  body_.acting = (dead_ && now - died_at_ >= 200) || stun_step_ == 1 ||
+  // As real victims do: from the hit until 2.2 s into a stun, or until they let go of the body.
+  body_.acting = (dead_ && now - died_at_ >= 200 && death_step_ < kBodyLeft) || stun_step_ == 1 ||
                  (busy_hitting(now) && now - hit_at_ >= 100);
+  body_.falling = false;
+  if (dead_ && death_step_ >= kBodyLeft) fall_down(body_, now - body_left_at_);
   // The camera, 4 m behind and looking slightly down: real players add it to about every third frame.
   body_.camera = ++frames_ % 3 == 0;
   body_.cam_x = body_.x - 4 * body_.fx;

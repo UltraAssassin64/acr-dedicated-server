@@ -516,6 +516,15 @@ static void test_bot_move() {
   CHECK(act.has_pos && act.acting && std::fabs(act.t - 220.494f) < 0.01f);
   a.acting = true;
   CHECK(read_player_ds1(player_ds1(a)).acting);
+  // Dead, once its player has let go of the body (team match, the Deck killed by the host).
+  BodyFrame lies;
+  lies.x = 162.17f; lies.y = 86.37f; lies.z = -0.01f; lies.t = tf(0x4424f906u);
+  fall_down(lies, 0);
+  CHECK(lies.falling && std::fabs(lies.fall_z[0] - 1.49f) < 0.001f && std::fabs(lies.hips_x - 162.17f) < 0.001f);
+  const float parts[5] = {1.47f, 0.92f, 0.87f, 0.09f, 0.09f};
+  std::copy(parts, parts + 5, lies.fall_z);
+  lies.hips_x = 162.13f; lies.hips_y = 86.43f; lies.hips_z = 0.88f;
+  CHECK(player_ds1(lies) == H("d64fef48400001be4911172600b800ae0012001200aa7f8642b0016622140000000000"));
   // With the camera (capture 2, the Deck walking).
   BodyFrame c;
   c.x = -45.42f; c.y = 28.98f; c.z = 0; c.t = tf(1107773096u); c.fx = 0.640625f; c.fy = 0.7578125f; c.speed = 0.2f;

@@ -15,6 +15,7 @@ namespace acr::bots {
 //           clock, s), [camera: s16 x, s16 y, u8 yaw = (180 - degrees) * 256/360, s8 pitch], 1 bit extra (+ payload)
 //   Ground: u8 speed*127, u8 speed2*127, u8 flags (low 2 bits mode), 3x s8 facing*128,
 //           [mode 1: 3x s8] [mode 3: 3x s16 pos], f32 time
+//   Ragdoll: s16 z*100 of the head, two hands and two feet, s16 x*100, y*100, z*100 of the hips, u32 time (session clock, ms), u32 0
 // (exe: member writers in vtables @224c908.., dataset loop @16de6a0, skip code @14cffb0).
 
 struct BodyFrame {
@@ -26,6 +27,10 @@ struct BodyFrame {
   bool ground = true;         // false = position only (what a not yet spawned player sends)
   // In a kill / stun animation: the game sets the sign bit of NetPos' time (not Ground's).
   bool acting = false;
+  // The body sinks to the ground by itself (HumanRagdollData, in place of the ground data).
+  bool falling = false;
+  float fall_z[5] = {};                 // head, hands, feet
+  float hips_x = 0, hips_y = 0, hips_z = 0;
   // The player's camera, looking from there at the body.
   bool camera = false;
   float cam_x = 0, cam_y = 0;
@@ -37,6 +42,8 @@ struct BodyFrame {
 };
 
 std::vector<uint8_t> player_ds1(const BodyFrame& f);
+// How a dead body sinks once its player has let go of it, `ms` ago, as recorded: fills in the falling part of `f`.
+void fall_down(BodyFrame& f, uint64_t ms);
 
 struct NetPosRead {
   bool has_pos = false;

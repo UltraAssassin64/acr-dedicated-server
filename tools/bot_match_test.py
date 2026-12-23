@@ -217,6 +217,38 @@ def check_rematch(log):
     return out
 
 
+def check_deaths(log):
+    """The dead bot lies there in the kill's animation, then lets go of its body so that the others fade it out,
+    and only then asks for a new spot, as recorded players do."""
+    out = {}
+    calls = [(ms, mm.u16(m, 15), m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and len(m) > 17]
+    frames = []  # (ms, in an animation, the kind of data after the position: "11" ground, "1011" a falling body)
+    for ms, who, m in log:
+        if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1 and m[6] >> 6 == 3:
+            bits = "".join(format(b, "08b") for b in m[6:])
+            frames.append((ms, bits[74] == "1", bits[131 if bits[42] == "1" else 83:][:4]))
+    for asked in [ms for ms, method, a in calls if method == 122 and a[12] == 5]:
+        died = max((ms for ms, method, _ in calls if method == 28 and ms < asked), default=None)
+        if died is None or asked - died > 12000:
+            continue
+        left = [ms for ms, method, a in calls if method == 41 and a[:3] == b"\1\0\1" and died < ms < asked]
+        if len(left) != 1 or not 450 <= asked - left[0] <= 1500:
+            out["let go of its body %s ms before the respawn request" % [asked - ms for ms in left]] = 1
+            continue
+        lying = [f for f in frames if died <= f[0] < left[0] - 150]
+        fading = [f for f in frames if left[0] + 150 < f[0] < asked]
+        if not any(f[2][0] == "1" for f in lying):
+            continue  # killed before it had a body
+        if len(lying) < 20 or not all(f[1] and f[2][:2] == "11" for f in lying):
+            out["didn't lie still in the kill's animation"] = 1
+        if len(fading) < 2 or any(f[1] or f[2] != "1011" for f in fading):
+            out["its body can't fade: %s" % fading] = 1
+        up = [ms - asked for ms, method, a in calls if method in (27, 41) and asked <= ms < asked + 3000]
+        if len(up) < 2 or not 150 <= up[1] - up[0] <= 400:
+            out["stood up at %s ms after the respawn request" % up] = 1
+    return out
+
+
 def check_slowed(log):
     """Hit by knives (RMC 30) it stands for 2 s, then limps at up to 1.5 m/s."""
     out = {}
@@ -504,6 +536,7 @@ def main():
                 problems["didn't save the hiding spot"] = 1
             problems.update(check_abilities(log, env))
             problems.update(check_strides(log))
+            problems.update(check_deaths(log))
             problems.update(check_new_moves(log, env))
             if "TEAM" in env:
                 # The team opposite the host's, a character, then a spawn point, one at the start of each round.

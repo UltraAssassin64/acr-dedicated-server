@@ -126,7 +126,17 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
     w.f32(f.event_hit);
     for (uint8_t b : f.event) w.u8(b);
   }
-  if (f.ground) {
+  if (f.falling) {
+    // member 3: HumanRagdollData
+    w.bit(true);
+    w.skip(2);
+    for (float v : {f.fall_z[0], f.fall_z[1], f.fall_z[2], f.fall_z[3], f.fall_z[4], f.hips_x, f.hips_y, f.hips_z})
+      w.u16(uint16_t(clamp16(double(v) * 100.0)));
+    uint32_t ms = uint32_t(std::lround(double(f.t) * 1000.0));
+    w.bytes(&ms, 4);
+    ms = 0;
+    w.bytes(&ms, 4);
+  } else if (f.ground) {
     // member 1: HumanGroundData, right after NetPos (skip 0)
     w.bit(true);
     w.skip(0);
@@ -141,6 +151,21 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
   }
   w.bit(false);  // end of members
   return w.b;
+}
+
+void fall_down(BodyFrame& f, uint64_t ms) {
+  // Heights above the ground every 0.2 s: head, hands, feet, hips (the average of six recorded deaths).
+  static const float kFall[][6] = {{1.50f, 0.95f, 0.89f, 0.11f, 0.11f, 0.91f}, {1.50f, 0.93f, 0.89f, 0.11f, 0.11f, 0.90f},
+                                   {1.48f, 0.91f, 0.87f, 0.11f, 0.11f, 0.87f}, {1.43f, 0.86f, 0.83f, 0.12f, 0.14f, 0.79f},
+                                   {1.36f, 0.75f, 0.78f, 0.14f, 0.15f, 0.69f}, {1.18f, 0.60f, 0.64f, 0.15f, 0.14f, 0.52f},
+                                   {1.00f, 0.47f, 0.50f, 0.14f, 0.12f, 0.38f}};
+  const size_t last = sizeof kFall / sizeof *kFall - 1;
+  size_t i = std::min(size_t(ms / 200), last), j = std::min(i + 1, last);
+  float part = float(ms % 200) / 200;
+  auto at = [&](int k) { return f.z + kFall[i][k] + (kFall[j][k] - kFall[i][k]) * part; };
+  f.falling = true;
+  for (int k = 0; k < 5; k++) f.fall_z[k] = at(k);
+  f.hips_x = f.x, f.hips_y = f.y, f.hips_z = at(5);
 }
 
 NetPosRead read_player_ds1(const std::vector<uint8_t>& d) {
