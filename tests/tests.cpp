@@ -717,6 +717,7 @@ static void test_spots_and_skill() {
 
 // A port the system picks is never shared with another socket (a bot would go deaf).
 static void test_own_ports() {
+  CHECK(acr::net::net_init());
   std::vector<std::unique_ptr<acr::net::UdpSocket>> all;
   std::set<uint16_t> ports;
   for (int i = 0; i < 500; i++) {
