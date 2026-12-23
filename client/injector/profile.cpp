@@ -55,8 +55,15 @@ struct Profile {
   DWORD at = 0;  // when it was asked for
 };
 
+const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "xp", "credits"};
+struct Match {
+  int v[kMatchFields] = {};
+  bool known = false;
+};
+
 CRITICAL_SECTION g_lock;
 Profile g_latest;                        // guarded by g_lock
+Match g_match;                           // guarded by g_lock
 std::atomic<uint32_t> g_applied{0};      // revision the game has loaded
 std::atomic<uint32_t> g_wanted{0};
 std::atomic<bool> g_in_match{false}, g_signed_in{false}, g_gave_up{false};
@@ -180,11 +187,24 @@ int ask(const char* path, const std::string& change, std::string& text) {
   return sp == std::string::npos ? 0 : atoi(reply.c_str() + sp + 1);
 }
 
+// The "match_<name> <n>" lines of an answer; none = this player may not change the match settings.
+Match read_match(const std::string& text) {
+  Match m;
+  std::istringstream in(text);
+  int found = 0;
+  for (std::string k, v; in >> k && std::getline(in, v);)
+    for (int i = 0; i < kMatchFields; ++i)
+      if (k == std::string("match_") + kMatchNames[i]) m.v[i] = atoi(v.c_str()), ++found;
+  m.known = found == kMatchFields;
+  return m;
+}
+
 int update(const std::string& change, std::string& text) {
   Profile p;
   p.at = GetTickCount();
   int code = ask("/acr/profile", change, text);
   if (code != 200) return code;
+  Match m = read_match(text);
   std::istringstream in(text);
   bool seen = false;
   for (std::string line; std::getline(in, line);) {
@@ -204,6 +224,7 @@ int update(const std::string& change, std::string& text) {
   // The console and the poller ask at the same time: keep the later answer.
   if (static_cast<int32_t>(p.at - g_latest.at) >= 0) {
     g_latest = p;
+    g_match = m;
     if (p.revision) g_wanted = p.revision;
     else g_applied = 0, g_wanted = 0;  // no edits, or the server restarted
   }
@@ -217,6 +238,23 @@ DWORD WINAPI send_change(void* arg) {
   int code = update(*change, text);
   if (code == 200) CLOG_I("profile: changed in the menu: %s", text.c_str());
   else CLOG_W("profile: the server did not take the menu's change (%d) %s", code, text.c_str());
+  delete change;
+  return 0;
+}
+
+DWORD WINAPI send_match(void* arg) {
+  std::string* change = static_cast<std::string*>(arg);
+  std::string text;
+  int code = ask("/acr/match", *change, text);
+  Match m = read_match(text);
+  if (code == 200 && m.known) {
+    CLOG_I("menu: match settings sent:%s", change->c_str());
+    EnterCriticalSection(&g_lock);
+    g_match = m;
+    LeaveCriticalSection(&g_lock);
+  } else {
+    CLOG_W("menu: the server did not take the match settings (%d) %s", code, text.c_str());
+  }
   delete change;
   return 0;
 }
@@ -274,6 +312,26 @@ void profile_change(int level, int prestige, int credits) {
   std::string* change = new std::string("&level=" + std::to_string(level) + "&prestige=" + std::to_string(prestige) +
                                         "&credits=" + std::to_string(credits));
   HANDLE t = CreateThread(nullptr, 0, send_change, change, 0, nullptr);
+  if (t) CloseHandle(t);
+  else delete change;
+}
+
+bool match_now(int out[kMatchFields]) {
+  if (!g_installed || !g_signed_in) return false;
+  EnterCriticalSection(&g_lock);
+  Match m = g_match;
+  LeaveCriticalSection(&g_lock);
+  if (m.known) memcpy(out, m.v, sizeof m.v);
+  return m.known;
+}
+
+void match_change(const int want[kMatchFields]) {
+  int now[kMatchFields];
+  if (!match_now(now)) return;
+  std::string* change = new std::string;
+  for (int i = 0; i < kMatchFields; ++i)  // only what differs: a value the page can't name stays as it is
+    if (want[i] >= 0 && want[i] != now[i]) *change += std::string("&") + kMatchNames[i] + "=" + std::to_string(want[i]);
+  HANDLE t = change->empty() ? nullptr : CreateThread(nullptr, 0, send_match, change, 0, nullptr);
   if (t) CloseHandle(t);
   else delete change;
 }
