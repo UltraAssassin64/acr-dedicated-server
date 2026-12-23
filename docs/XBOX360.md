@@ -122,6 +122,22 @@ patch loader, or baked into a rebuilt XEX by the user from their own files. Not 
 * XNADDR ↔ IP mapping for `XNetXnAddrToInAddr` / `XNetServerToInAddr`, and loopback reaching the
   embedded `acr_core` server.
 
+## Session directory (stands in for Xbox Live matchmaking)
+
+The server answers `GET /xlive/session/<verb>?...` on the online config port. An emulator or runtime
+turns the game's XSession calls into these requests. Fields are hex or decimal text.
+
+| Verb | Fields | Meaning |
+|---|---|---|
+| `create` | `id` (XNKID, 16 hex), `info` (XSESSION_INFO, 120 hex), `nonce`, `flags`, `pub`, `priv`, `filled`, `ctx`, `props` | host opens a session |
+| `update` | `id` and any field, also `qos` (the host's QoS data) | host changes it; an empty update is the heartbeat (60 s) |
+| `delete` | `id` | host closes it |
+| `get` | `id` | one `key=value&...` line |
+| `search` | `max`, `ctx` (`id:value,...`) | sessions with a free public slot whose contexts match, one per line |
+
+Only the address that created a session can change it. The property rules of the game's search
+aren't applied yet. Tried with two copies of the 360 build: the second found and joined the first.
+
 ## Open items
 
 * In-game "Offline Server" menu. Menus are Scaleform (Flash) movies stored in the forge files

@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include "core/config.h"
+#include "http/session_directory.h"
 #include "net/socket.h"
 
 namespace acr {
@@ -26,6 +27,7 @@ class OnlineConfigServer {
   const Config& cfg_;
   net::TcpListener listener_;
   std::map<intptr_t, Client> clients_;
+  SessionDirectory sessions_;
 };
 
 }  // namespace acr

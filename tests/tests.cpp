@@ -6,6 +6,7 @@
 #include <vector>
 #include "crypto/kerberos.h"
 #include "crypto/md5.h"
+#include "http/session_directory.h"
 #include "prudp/packet.h"
 #include "rmc/message.h"
 #include "rmc/stream.h"
@@ -115,7 +116,32 @@ static void test_stats() {
   CHECK(s.by_pid(*pid)->stats[1][38].value == 24);
 }
 
+static void test_session_directory() {
+  acr::SessionDirectory d;
+  const acr::net::Endpoint host{0x7F000001, 1000}, other{0x7F000002, 1000};
+  const std::string id = "ae00000000000001", base = "/xlive/session/";
+  auto ask = [&](const std::string& what, const acr::net::Endpoint& from, std::string* out = nullptr) {
+    std::string body;
+    const bool ok = d.handle(base + what, from, body);
+    if (out) *out = body;
+    return ok;
+  };
+  std::string body;
+  CHECK(!ask("create?id=short&info=00", host));
+  CHECK(ask("create?id=" + id + "&info=" + std::string(120, '0') + "&pub=2&filled=1&ctx=1:5,2:7", host));
+  CHECK(ask("search?max=20&ctx=2:7", other, &body) && body.find("id=" + id) != std::string::npos);
+  CHECK(ask("search?max=20&ctx=2:8", other, &body) && body.empty());
+  CHECK(!ask("update?id=" + id + "&filled=2", other));  // only the host may change it
+  CHECK(ask("update?id=" + id + "&filled=2", host));
+  CHECK(ask("search?max=20&ctx=2:7", other, &body) && body.empty());  // full
+  CHECK(ask("get?id=" + id, other, &body) && body.find("filled=2") != std::string::npos);
+  CHECK(!ask("delete?id=" + id, other));
+  CHECK(ask("delete?id=" + id, host));
+  CHECK(!ask("get?id=" + id, other));
+}
+
 int main() {
+  test_session_directory();
   test_md5();
   test_checksum();
   test_payload_roundtrip();

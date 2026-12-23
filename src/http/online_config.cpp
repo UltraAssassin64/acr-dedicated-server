@@ -44,6 +44,8 @@ void OnlineConfigServer::respond(intptr_t fd, const Client& c) {
   if (path.find("GetOnlineConfig") != std::string::npos) {
     body = config_json();
     LOGI("[http] %s requested online config (%s)", c.from.str().c_str(), path.c_str());
+  } else if (sessions_.handle(path, c.from, body)) {
+    type = "text/plain";
   } else {
     status = "404 Not Found";
     body = "not found";

@@ -29,6 +29,7 @@ add_library(acr_core STATIC
   src/services/game_services.cpp
   src/services/game_session.cpp
   src/http/online_config.cpp
+  src/http/session_directory.cpp
   src/nat/nat_check.cpp
   src/nat/relay.cpp
   src/app.cpp
