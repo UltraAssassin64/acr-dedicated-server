@@ -2324,6 +2324,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 
 float Peer::near_ = 40;
 bool Peer::attack_ = false;
+bool Peer::focus_ = false;
 bool Peer::climb_ = false;
 bool Peer::learn_climbs_ = true;
 std::string Peer::spot_dir_;
@@ -2633,7 +2634,8 @@ void Peer::nav_step(uint64_t now, float dt) {
     // Bots after the same player stop in a row, not inside each other.
     float stop = attack_ && !come ? 1.2f : 2.5f;
     for (const Peer* o : all_peers())
-      if (o != this && o->placed_ && !o->dead_ && o->chasing_ && o->cfg_.pid < cfg_.pid &&
+      if (o != this && o->placed_ && !o->dead_ && o->chasing_ &&
+          (focus_ ? std::hypot(o->body_.x - q[0], o->body_.y - q[1]) + 0.3f < d : o->cfg_.pid < cfg_.pid) &&
           std::hypot(o->goal_[0] - q[0], o->goal_[1] - q[1]) < 6)
         stop += 1.3f;
     if (d < stop && std::fabs(q[2] - body_.z) < 3) {  // there: stand and face them
@@ -2644,7 +2646,8 @@ void Peer::nav_step(uint64_t now, float dt) {
       stand();
       return;
     }
-    run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f) || (attack_ && d > 3 && runs(contract_target_) && in_view(q));
+    run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f) || (attack_ && d > 3 && runs(contract_target_) && in_view(q)) ||
+          (focus_ && attack_ && d > 3 && real_player(contract_target_));
     // Plan again when the target has moved off the end of the route, at most once a second.
     float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]);
     bool done = route_i_ * 3 >= route_.size();
@@ -3286,6 +3289,12 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
 }
 
 // Which of our contracts to go after (choose_target).
+bool Peer::real_player(uint32_t player) {
+  for (const Peer* o : all_peers())
+    if (o->player_ == player) return false;
+  return player != 0;
+}
+
 void Peer::pick_target(uint64_t now) {
   target_picked_at_ = now;
   std::vector<TargetView> all;
@@ -3298,15 +3307,29 @@ void Peer::pick_target(uint64_t now) {
       if (player_pos(t.player, q)) t.metres = std::hypot(q[0] - body_.x, q[1] - body_.y);
       auto it = down_until_.find(t.player);
       t.down = it != down_until_.end() && now < it->second;
-      t.real = true;
+      t.real = real_player(t.player);
       for (const Peer* o : all_peers()) {
-        if (o->player_ == t.player) t.real = false;
         t.hunters += o != this && o->spawned_ && o->contract_target_ == t.player;
       }
       all.push_back(t);
     }
   bool acting = now < poison_until_ || strike_at_ != 0;
-  uint32_t pick = choose_target(all, contract_target_, acting, now, &target_until_, &seed_);
+  uint32_t pick = 0;
+  if (focus_) {
+    float near = 1e9f;
+    for (auto& t : all)
+      if (t.real && !t.down && t.metres < near) near = t.metres, pick = t.player;
+    // Nobody to kill: up to the real player who hunts us, for a stun.
+    if (!pick && contracts_ok_)
+      for (auto& c : contracts_) {
+        float q[3];
+        auto it = down_until_.find(c.first);
+        if (c.second != player_ || !real_player(c.first) || (it != down_until_.end() && now < it->second) || !player_pos(c.first, q)) continue;
+        float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
+        if (d < near) near = d, pick = c.first;
+      }
+  }
+  if (!pick) pick = choose_target(all, contract_target_, acting, now, &target_until_, &seed_);
   if (pick == contract_target_) return;
   contract_target_ = pick;
   strike_at_ = 0;
@@ -3361,7 +3384,7 @@ void Peer::fight(uint64_t now) {
     }
     Suspicion& su = suspects_[c.first];
     su.see(s, me, dt * float(skill_.notice) / 50.0f);
-    if (c.first == chaser_) su.chased();
+    if (c.first == chaser_ || (focus_ && s.in_view && real_player(c.first))) su.chased();
     bool sure = su.level() >= 0.6f;
     if (sure != noticed_[c.first]) {
       noticed_[c.first] = sure;
@@ -3398,7 +3421,7 @@ void Peer::fight(uint64_t now) {
   if (!strike_at_ || strike_victim_ != victim) {
     seed_ = seed_ * 1103515245u + 12345u;
     strike_victim_ = victim;
-    strike_at_ = now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * skill_.delay());
+    strike_at_ = focus_ && real_player(victim) ? now + 100 : now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * skill_.delay());
     return;
   }
   if (now < strike_at_) return;
@@ -3457,7 +3480,7 @@ void Peer::use_abilities(uint64_t now) {
   }
   bool hunting = contract_target_ && contract_target_ != hunter && usable(contract_target_, t);
   if (hunting) td = std::hypot(t[0] - me[0], t[1] - me[1]);
-  bool flees = runs(contract_target_);
+  bool flees = runs(contract_target_) || (focus_ && real_player(contract_target_));
   for (auto& a : abilities_) {
     if (!a.info || a.info->id == kAbilityPoison || now < a.ready_at || now < declined_[a.info->id]) continue;  // poison: in fight
     uint32_t at = 0;

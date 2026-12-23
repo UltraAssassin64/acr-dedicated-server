@@ -132,6 +132,8 @@ class Peer {
   // Bots kill their target and stun a pursuer they have noticed (off: they only walk up to it).
   static void set_attack(bool on) { attack_ = on; }
   static bool attack() { return attack_; }
+  // For tests: every bot that may goes after a real player at once, with all it has.
+  static void set_focus(bool on) { focus_ = on; }
   // Bots repeat the climbs they saw players do (learned), or also take the map's freerun links without the
   // right animations (on), or stay where they can walk (off).
   static void set_climb(const std::string& mode) { climb_ = mode == "on", learn_climbs_ = mode != "off"; }
@@ -341,7 +343,8 @@ class Peer {
   float goal_[2] = {0, 0};
   bool chasing_ = false, running_ = false;
   // attacking
-  static bool attack_;
+  static bool attack_, focus_;
+  static bool real_player(uint32_t player);
   void fight(uint64_t now);
   bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;
   bool in_view(const float* p) const;

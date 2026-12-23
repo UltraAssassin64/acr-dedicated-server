@@ -47,6 +47,8 @@ RUNS = {
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "focus: at once after the real player among several": ({"FIGHT": "kill", "MANY": "1", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "focus: stuns even a well hidden pursuer": ({"FIGHT": "calm", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
 
@@ -121,7 +123,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot join 1"), (36 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (36 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -316,7 +318,7 @@ def main():
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
             hits = attacks(log)
-            wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"))
+            wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"), True if "FOCUS" in env else None)
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
             elif wanted_stun is not None and "RUNNER" not in env and "KEEP" not in env and (not hits or any(

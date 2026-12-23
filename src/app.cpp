@@ -545,7 +545,7 @@ void App::Impl::run_command(const std::string& line) {
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  bot nav import <the game's multi folder>  "
-         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot climb learned|on|off");
+         "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot focus on|off  bot climb learned|on|off");
     LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|abilities|reaction <0-100>] ...");
     LOGI("          bot set random|<name>: the ability set of the bots that join from now on (%s)", bots::loadout_names().c_str());
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
@@ -649,6 +649,9 @@ void App::Impl::run_command(const std::string& line) {
     }
     bot_set = set;
     LOGI("[bot] bots that join from now on play with %s", set ? set->name : "a random set their level allows");
+  } else if (sub == "focus") {
+    if (!args.empty()) bots::Peer::set_focus(args[0] == "on");
+    LOGI("[bot] bots %s", !args.empty() && args[0] == "on" ? "go after real players first, at once (for tests)" : "share out their targets");
   } else if (sub == "attack") {
     if (!args.empty()) bots::Peer::set_attack(args[0] == "on");
     LOGI("[bot] attacks %s", bots::Peer::attack() ? "on: bots kill their target and stun a pursuer they notice"
