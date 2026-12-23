@@ -838,13 +838,23 @@ static void test_rules() {
   CHECK(packed.size() < 200 && lzo2a(reinterpret_cast<const uint8_t*>(packed.data()), packed.size(), runs.size(), back) && back == runs);
 
   auto pad = [](const std::string& body) { return body + "<!--" + std::string(400, ' ') + "-->"; };
+  auto item = [](const std::string& cls, int index, const std::string& body) {
+    return "<Reference propertyName=\"UnlockableReferenceList\" objID=\"9" + std::to_string(index) + "\"><" + cls + " memberName=\"UnlockableReferenceList\"><Icon value=\"3\" /><Index value=\"" +
+           std::to_string(index) + "\" />" + body + "</" + cls + "></Reference>";
+  };
   const std::pair<const char*, std::string> files[] = {
-      {"levelxpmanager", pad("<XP value=\"0\" /><XP value=\"1000\" />")},
-      {"warehouse", xml},
-      {"globalparams", pad("<MaxTimeNotMoving value=\"360.0\" /><FinishKillWindowOfOpportunityLength value=\"5.0\" />")},
+      {"levelxpmanager", pad("<XP value=\"0\" /><XP value=\"1000\" /><XP value=\"3000\" />")},
+      {"warehouse", xml + item("AbilityPoison", 642, "<Price value=\"60\" /><m_CooldownDuration Array_Size=\"3\"><CooldownDuration value=\"90.0\" /><CooldownDuration value=\"80.0\" />"
+                                                     "<CooldownDuration value=\"75.0\" /></m_CooldownDuration><Delay value=\"6.5\" /><Range value=\"1.5\" />") +
+                       item("CharacterWeapon", 1, "<Price value=\"25\" />")},
+      {"globalparams", pad("<MaxTimeNotMoving value=\"360.0\" /><FinishKillWindowOfOpportunityLength value=\"5.0\" /><KickKills value=\"true\" />"
+                           "<ThreatmeterNeutralSpeed value=\"-0.067\" /><ThreatmeterNeutralSpeed value=\"-0.101\" />")},
+      {"scorebonusmanager", pad("<Reference propertyName=\"ScoreBonusList\" objID=\"777\"><ScoreBonusData><Index value=\"16\" /><Value value=\"350\" /><ADBFinalValue value=\"450\" />")},
+      {"unlockablemanager", pad("<UnlockConditionLevel memberName=\"UnlockCondition\"><Level value=\"10\" /><UnlockConditionCode memberName=\"UnlockCondition\"><Level value=\"10\" />")},
       {"gamemode_catsmice", pad("<GameMode Name=\"X\" MinPlayers=\"4\" MaxPlayers=\"8\" MaxPlayersPerTeam=\"4\" PrivateMinPlayers=\"4\" "
                                 "PlayerThresholdForEndSession=\"3\"><GBrick_Round NumberOfRounds=\"2\" InterroundDuration=\"15.f\" />"
                                 "<GBrick_Timer GameDuration=\"300\" Duration3Teams=\"240\" /><GBrick_TimerX GameDuration=\"300\" />"
+                                "<GBrick_Respawn RespawnTime=\"0\" /><GBrick_Respawn RespawnTime=\"0\" UseDeathRespawnRule=\"true\" />"
                                 "<GBrick_LessFrustratingTarget MinWaitTime=\"8.f\" MaxWaitTime=\"15.0f\" /></GameMode>")},
       {"gamemode_tuto1", pad("<GameMode MinPlayers=\"1\" MaxPlayers=\"1\"><GBrick_Timer GameDuration=\"300\" />")}};
   std::string dir, body;
@@ -857,40 +867,91 @@ static void test_rules() {
   std::vector<uint8_t> gs(all.begin(), all.end());
   std::string wrong;
   GameRules r;
-  CHECK(r.standard() && apply_rules(gs, r, &wrong) == gs);
+  CHECK(r.load(gs, &wrong) && r.changed().empty() && r.bundle(&wrong) == gs);
   auto entry = [&](const std::vector<uint8_t>& from, const std::string& name) {
     std::string text;
     for (auto& e : read_bundle(from))
       if (e.name == name) CHECK(unpack_entry(e, text));
     return text;
   };
-  r.cooldowns = 50, r.length = 150, r.rounds = 4, r.players = 2, r.most = 6, r.wait = 50, r.finish = 200, r.idle = 10;
-  std::vector<uint8_t> changed = apply_rules(gs, r, &wrong);
+  auto has = [&](const std::string& text, std::initializer_list<const char*> parts) {
+    for (const char* p : parts)
+      if (text.find(p) == std::string::npos) return std::printf("missing: %s\n", p), false;
+    return true;
+  };
+  // What there is a place for, and in which numbers
+  CHECK(r.find("ability.poison.cooldown2") && !r.find("ability.poison.radius") && !r.find("ability.decoy.cooldown") && !r.find("mode.wanted.length"));
+  CHECK(r.value("ability.poison.cooldown") == 900 && r.value("ability.poison.delay") == 650 && r.value("idle") == 6 && r.value("mode.manhunt.length") == 300);
+  CHECK(r.value("xp") == 100 && r.value("bonus.16") == 450 && r.value("level.3") == 3000 && r.value("nonsense") == -1 && r.value("global.kick_kills") == 1);
+  CHECK(r.find(rule_id("level.3")) == r.find("level.3") && r.find("level.3")->title == "LEVEL 3" && !r.find("level.4"));
+  int v = 0;
+  CHECK(GameRules::read(*r.find("ability.poison.cooldown"), "22.5", v) && v == 225 && !GameRules::read(*r.find("idle"), "2x", v) && !GameRules::read(*r.find("idle"), "-1", v));
+  for (auto& [key, n] : {std::pair<const char*, int>{"cooldowns", 50}, {"length", 150}, {"rounds", 4}, {"players", 2}, {"most", 6}, {"wait", 50}, {"finish", 200}, {"idle", 10}}) {
+    CHECK(r.allows(*r.find(key), n));
+    r.set(key, n);
+  }
+  CHECK(!r.allows(*r.find("cooldowns"), 0) && r.allows(*r.find("rounds"), 0) && !r.allows(*r.find("most"), 1));
+  std::vector<uint8_t> changed = r.bundle(&wrong);
   CHECK(wrong.empty() && std::string(changed.end() - 4, changed.end()) == "rest");
-  CHECK(entry(changed, "levelxpmanager") == files[0].second && entry(changed, "gamemode_tuto1") == files[4].second);
-  CHECK(read_level_table(changed) == (std::vector<uint32_t>{0, 1000}));
-  CHECK(entry(changed, "warehouse").find("<CooldownDuration value=\"15.0\" /><Other0 /><CooldownDuration value=\"20.0\" />") == 6);
-  std::string g = entry(changed, "globalparams"), m = entry(changed, "gamemode_catsmice");
-  CHECK(g.find("value=\"600.0\"") != std::string::npos && g.find("value=\"10.0\"") != std::string::npos);
-  for (const char* want : {" MinPlayers=\"2\" MaxPlayers=\"6\" MaxPlayersPerTeam=\"3\" PrivateMinPlayers=\"2\" PlayerThresholdForEndSession=\"2\"",
-                           "NumberOfRounds=\"4\" InterroundDuration=\"15.f\"", "<GBrick_Timer GameDuration=\"450\" Duration3Teams=\"360\"",
-                           "<GBrick_TimerX GameDuration=\"300\"", "MinWaitTime=\"4.0f\" MaxWaitTime=\"7.5f\""})
-    CHECK(m.find(want) != std::string::npos);
-  // The same as numbers, for a game that is running
-  CHECK(rule_values(changed).find("mode -1 2 2 6 3 2 450 360 -1 4 4 7.5\n") != std::string::npos);
-  CHECK(rule_values(changed).find("global 600 -1 10\n") != std::string::npos);
-  CHECK(rule_values(gs).find("mode -1 4 4 8 4 3 300 240 -1 2 8 15\n") != std::string::npos);
+  CHECK(entry(changed, "levelxpmanager") == files[0].second && entry(changed, "gamemode_tuto1") == files[6].second);
+  CHECK(read_level_table(changed) == (std::vector<uint32_t>{0, 1000, 3000}));
+  CHECK(has(entry(changed, "warehouse"), {"<CooldownDuration value=\"45.0\" /><CooldownDuration value=\"40.0\" /><CooldownDuration value=\"37.5\" />"}));
+  CHECK(has(entry(changed, "globalparams"), {"NotMoving value=\"600.0\"", "Length value=\"10.0\""}));
+  CHECK(has(entry(changed, "gamemode_catsmice"),
+            {" MinPlayers=\"2\" MaxPlayers=\"6\" MaxPlayersPerTeam=\"3\" PrivateMinPlayers=\"2\" PlayerThresholdForEndSession=\"2\"",
+             "NumberOfRounds=\"4\" InterroundDuration=\"15.f\"", "<GBrick_Timer GameDuration=\"450\" Duration3Teams=\"360\"",
+             "<GBrick_TimerX GameDuration=\"300\"", "MinWaitTime=\"4.0f\" MaxWaitTime=\"7.5f\""}));
+  // The same for the client: the menu's numbers, and those for a game that is running
+  CHECK(has("\n" + r.text(), {("\nrule " + std::to_string(rule_id("cooldowns")) + " 50 100\n").c_str(), "\nmode 12 GameMode.MaxPlayers 6\n", "\nmode 12 GBrick_Timer.GameDuration 450\n",
+                              "\nmode 12 Death.RespawnTime 0\n", "\nglobal 0 MaxTimeNotMoving 600\n", "\nitem 642 CooldownDuration 45 40 37.5\n", "\nbonus 16 Value 350\n",
+                              "\nxp 0 XP 0 1000 3000\n", "\nunlock 0 Level 10\n", "\nprice -1 25 -1 "}));
+  // One for a single ability or mode counts on top of those for all, in whatever order they are set
+  r.set("ability.poison.cooldown", 300), r.set("cooldowns", 200);
+  CHECK(r.value("ability.poison.cooldown") == 300 && r.value("ability.poison.cooldown2") == 1600 && r.changed().size() == 9);
+  r.set("ability.poison.cooldown", 1800);  // what it is anyway
+  CHECK(r.changed().size() == 8);
+  r.set("mode.manhunt.most", 4), r.set("mode.manhunt.respawn", 5), r.set("mode.manhunt.wait_min", 90), r.set("level.2", 5000), r.set("unlocks", 0), r.set("global.kick_kills", 0);
+  r.set("bonus.16", 500), r.set("prices", 50), r.set("prices.weapons", 0), r.set("global.meter_down", 200), r.set("ability.poison.delay", 25);
+  CHECK(r.value("mode.manhunt.wait_max") == 90 && r.value("ability.poison.price") == 30);
+  changed = r.bundle(&wrong);
+  CHECK(has(entry(changed, "gamemode_catsmice"), {" MinPlayers=\"2\" MaxPlayers=\"4\" MaxPlayersPerTeam=\"2\"", "MinWaitTime=\"9.0f\" MaxWaitTime=\"9.0f\"",
+                                                  "<GBrick_Respawn RespawnTime=\"0\" /><GBrick_Respawn RespawnTime=\"5\""}));
+  CHECK(has(entry(changed, "levelxpmanager"), {"<XP value=\"0\" /><XP value=\"5000\" /><XP value=\"5000\" />"}));
+  CHECK(has(entry(changed, "unlockablemanager"), {"<Level value=\"1\" /><UnlockConditionCode memberName=\"UnlockCondition\"><Level value=\"10\" />"}));
+  CHECK(has(entry(changed, "scorebonusmanager"), {"<Value value=\"400\" /><ADBFinalValue value=\"500\" />"}));
+  CHECK(has(entry(changed, "globalparams"), {"<KickKills value=\"false\" />", "value=\"-0.134\" /><ThreatmeterNeutralSpeed value=\"-0.202\" />"}));
+  CHECK(has(entry(changed, "warehouse"), {"<Delay value=\"0.25\" />", "<Index value=\"1\" /><Price value=\"0\" />"}));
+  // A server that starts from those settings has the same numbers
+  GameRules again;
+  CHECK(again.load(changed, &wrong) && again.value("bonus.16") == 500 && again.value("mode.manhunt.wait_max") == 90 && again.value("ability.poison.delay") == 25);
+  r.clear();
+  CHECK(r.bundle(&wrong) == gs);
   // Saved with its length in front: that is kept right too
   std::vector<uint8_t> prefixed(4);
   for (int i = 0; i < 4; i++) prefixed[i] = uint8_t(gs.size() >> 8 * i);
   prefixed.insert(prefixed.end(), gs.begin(), gs.end());
-  std::vector<uint8_t> p = apply_rules(prefixed, r, &wrong);
+  CHECK(again.load(prefixed, &wrong));
+  r.set("prices", 50), again.set("prices", 50);
+  changed = r.bundle(&wrong);
+  std::vector<uint8_t> p = again.bundle(&wrong);
   CHECK(p.size() == changed.size() + 4 && std::equal(changed.begin(), changed.end(), p.begin() + 4));
   CHECK((p[0] | p[1] << 8 | p[2] << 16) == (int)changed.size());
   std::string name = rules_name("gamesettings_c16233.cxb", changed);
   CHECK(name.size() == 33 && name.find("gamesettings_c16233_r") == 0 && name.substr(29) == ".cxb" && name != rules_name("gamesettings_c16233.cxb", gs));
+  // Without readable settings only the server's own rules are left
   gs.resize(gs.size() / 2);
-  CHECK(apply_rules(gs, r, &wrong).empty() && !wrong.empty());
+  CHECK(!r.load(gs, &wrong) && !wrong.empty() && r.all().size() == 2 && r.find("xp") && r.bundle(&wrong).empty());
+}
+
+static void test_ability_rules() {
+  using namespace acr::bots;
+  const AbilityInfo* smoke = ability_info(kAbilitySmoke, 1);
+  const AbilityInfo was = *smoke;
+  ability_rule(kAbilitySmoke, 1, 10, 5.5f, -1);
+  CHECK(smoke->cooldown == 10 && smoke->seconds == 5.5f && smoke->strength == was.strength && smoke->cloud_ms == was.cloud_ms + 2000 && smoke->on_ms == was.on_ms);
+  ability_rule(kAbilitySmoke, 1, -1, -1, -1);
+  CHECK(smoke->cooldown == was.cooldown && smoke->seconds == was.seconds && smoke->cloud_ms == was.cloud_ms);
+  CHECK(ability_info(kAbilitySmoke, 0)->cooldown == 60);
 }
 
 static void test_body_speeds() {
@@ -1146,6 +1207,7 @@ int main() {
   test_climbs();
   test_tidy_climb();
   test_rules();
+  test_ability_rules();
   test_crowd();
   test_friend_requests();
   test_internet_addresses();

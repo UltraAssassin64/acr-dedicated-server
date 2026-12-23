@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 namespace acr::bots {
 
@@ -70,41 +71,62 @@ std::vector<uint8_t> two(uint32_t a, uint32_t b) {
   return w.out;
 }
 
-}  // namespace
+const AbilityInfo kStandard[][3] = {
+    {{kAbilityKnives, "throwing knives", 17, 50, 2.8f, 80, 2800, 0},
+     {kAbilityKnives, "throwing knives", 17, 45, 3.2f, 75, 3200, 0},
+     {kAbilityKnives, "throwing knives", 17, 40, 3.5f, 70, 3500, 0}},
+    {{kAbilitySmoke, "a smoke bomb", 20, 60, 3.0f, 3.2f, 530, 4750},
+     {kAbilitySmoke, "a smoke bomb", 20, 55, 3.5f, 3.4f, 530, 5250},
+     {kAbilitySmoke, "a smoke bomb", 20, 45, 3.8f, 3.6f, 530, 5550}},
+    {{kAbilityFirecrackers, "firecrackers", 11, 75, 4.0f, 5.0f, 4030, 4080},
+     {kAbilityFirecrackers, "firecrackers", 11, 70, 4.5f, 5.5f, 4530, 4580},
+     {kAbilityFirecrackers, "firecrackers", 11, 60, 5.0f, 6.0f, 5030, 5080}},
+    {{kAbilityDisguise, "a disguise", 5, 60, 15, 0, 15000, 0},
+     {kAbilityDisguise, "a disguise", 5, 55, 18, 0, 18000, 0},
+     {kAbilityDisguise, "a disguise", 5, 45, 20, 0, 20000, 0}},
+    {{kAbilityTripwire, "a tripwire bomb", 9, 90, 2.5f, 2.0f, 500, 4070},
+     {kAbilityTripwire, "a tripwire bomb", 9, 80, 2.5f, 2.1f, 500, 4070},
+     {kAbilityTripwire, "a tripwire bomb", 9, 75, 2.5f, 2.2f, 500, 4070}},
+    {{kAbilityClosure, "closure", 9, 50, 5.0f, 20, 5000, 0},
+     {kAbilityClosure, "closure", 9, 45, 5.8f, 25, 5800, 0},
+     {kAbilityClosure, "closure", 9, 40, 6.5f, 30, 6500, 0}},
+    {{kAbilityMorph, "morph", 15, 60, 0, 3.2f, 480, 0},
+     {kAbilityMorph, "morph", 15, 55, 0, 3.6f, 480, 0},
+     {kAbilityMorph, "morph", 15, 45, 0, 4.0f, 480, 0}},
+    {{kAbilityTeleport, "teleport", 22, 90, 2.5f, 35, 21640, 0},
+     {kAbilityTeleport, "teleport", 22, 80, 2.0f, 40, 21640, 0},
+     {kAbilityTeleport, "teleport", 22, 75, 1.5f, 45, 21640, 0}},
+    {{kAbilityPoison, "poison", 22, 90, 6.5f, 1.5f, 6470, 0},
+     {kAbilityPoison, "poison", 22, 80, 5.0f, 1.5f, 4970, 0},
+     {kAbilityPoison, "poison", 22, 75, 3.5f, 1.5f, 3470, 0}},
+};
+// What the server's rules make of it.
+AbilityInfo g_abilities[std::size(kStandard)][3];
+bool g_abilities_set = false;
 
-const AbilityInfo* ability_info(uint32_t id, int craft) {
-  static const AbilityInfo all[][3] = {
-      {{kAbilityKnives, "throwing knives", 17, 50, 2.8f, 80, 2800, 0},
-       {kAbilityKnives, "throwing knives", 17, 45, 3.2f, 75, 3200, 0},
-       {kAbilityKnives, "throwing knives", 17, 40, 3.5f, 70, 3500, 0}},
-      {{kAbilitySmoke, "a smoke bomb", 20, 60, 3.0f, 3.2f, 530, 4750},
-       {kAbilitySmoke, "a smoke bomb", 20, 55, 3.5f, 3.4f, 530, 5250},
-       {kAbilitySmoke, "a smoke bomb", 20, 45, 3.8f, 3.6f, 530, 5550}},
-      {{kAbilityFirecrackers, "firecrackers", 11, 75, 4.0f, 5.0f, 4030, 4080},
-       {kAbilityFirecrackers, "firecrackers", 11, 70, 4.5f, 5.5f, 4530, 4580},
-       {kAbilityFirecrackers, "firecrackers", 11, 60, 5.0f, 6.0f, 5030, 5080}},
-      {{kAbilityDisguise, "a disguise", 5, 60, 15, 0, 15000, 0},
-       {kAbilityDisguise, "a disguise", 5, 55, 18, 0, 18000, 0},
-       {kAbilityDisguise, "a disguise", 5, 45, 20, 0, 20000, 0}},
-      {{kAbilityTripwire, "a tripwire bomb", 9, 90, 2.5f, 2.0f, 500, 4070},
-       {kAbilityTripwire, "a tripwire bomb", 9, 80, 2.5f, 2.1f, 500, 4070},
-       {kAbilityTripwire, "a tripwire bomb", 9, 75, 2.5f, 2.2f, 500, 4070}},
-      {{kAbilityClosure, "closure", 9, 50, 5.0f, 20, 5000, 0},
-       {kAbilityClosure, "closure", 9, 45, 5.8f, 25, 5800, 0},
-       {kAbilityClosure, "closure", 9, 40, 6.5f, 30, 6500, 0}},
-      {{kAbilityMorph, "morph", 15, 60, 0, 3.2f, 480, 0},
-       {kAbilityMorph, "morph", 15, 55, 0, 3.6f, 480, 0},
-       {kAbilityMorph, "morph", 15, 45, 0, 4.0f, 480, 0}},
-      {{kAbilityTeleport, "teleport", 22, 90, 2.5f, 35, 21640, 0},
-       {kAbilityTeleport, "teleport", 22, 80, 2.0f, 40, 21640, 0},
-       {kAbilityTeleport, "teleport", 22, 75, 1.5f, 45, 21640, 0}},
-      {{kAbilityPoison, "poison", 22, 90, 6.5f, 1.5f, 6470, 0},
-       {kAbilityPoison, "poison", 22, 80, 5.0f, 1.5f, 4970, 0},
-       {kAbilityPoison, "poison", 22, 75, 3.5f, 1.5f, 3470, 0}},
-  };
-  for (auto& a : all)
+AbilityInfo* find_ability(uint32_t id, int craft) {
+  if (!g_abilities_set) std::copy(&kStandard[0][0], &kStandard[0][0] + std::size(kStandard) * 3, &g_abilities[0][0]), g_abilities_set = true;
+  for (auto& a : g_abilities)
     if (a[0].id == id) return &a[std::max(0, std::min(2, craft))];
   return nullptr;
+}
+
+}  // namespace
+
+const AbilityInfo* ability_info(uint32_t id, int craft) { return find_ability(id, craft); }
+
+void ability_rule(uint32_t id, int craft, float cooldown, float seconds, float strength) {
+  AbilityInfo* a = find_ability(id, craft);
+  if (!a) return;
+  *a = (&kStandard[0][0])[a - &g_abilities[0][0]];
+  if (cooldown >= 0) a->cooldown = cooldown;
+  if (strength >= 0) a->strength = strength;
+  if (seconds < 0) return;
+  // What is timed by it moves along: all but the "off" message of what is thrown or cast.
+  int64_t more = std::llround((double(seconds) - a->seconds) * 1000);
+  a->seconds = seconds;
+  if (a->cloud_ms) a->cloud_ms = uint64_t(std::max<int64_t>(500, int64_t(a->cloud_ms) + more));
+  if (a->on_ms > 600 && id != kAbilityTeleport) a->on_ms = uint64_t(std::max<int64_t>(500, int64_t(a->on_ms) + more));
 }
 
 // Only abilities bots can use; more sets follow with more abilities.

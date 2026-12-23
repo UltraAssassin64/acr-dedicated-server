@@ -150,8 +150,6 @@ class Peer {
   static float near_host() { return near_; }
   // Bots kill their target and stun a pursuer they have noticed (off: they only walk up to it).
   static void set_attack(bool on) { attack_ = on; }
-  // Percent of the abilities' own cooldowns, as the server's rules have it for the players.
-  static void set_cooldowns(int percent) { cooldowns_ = percent; }
   static bool attack() { return attack_; }
   // For tests: every bot that may goes after a real player at once, with all it has.
   static void set_focus(bool on) { focus_ = on; }
@@ -385,7 +383,6 @@ class Peer {
   bool chasing_ = false, running_ = false;
   // attacking
   static bool attack_, focus_;
-  static int cooldowns_;
   static bool real_player(uint32_t player);
   void fight(uint64_t now);
   bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;

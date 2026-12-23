@@ -143,22 +143,35 @@ In the game console, for your own account while you are connected to the server:
 name (`profile`, `profile level 50 credits 5000`). The client also adds a "LEVELS AND CREDITS" page to the game's
 Data Hub (F2) > Templar Profile for your own account: pick a preset, use left and right, or type a number under "Custom...". `profile_edit` in the ini says who may do that (by
 default players on the same PC or network). The game loads the change within a few seconds, with no
-restart; during a match it waits until you are back in the menus. The server has a menu there too, also from the pause menu: Data Hub (F2) > Options > SERVER SETTINGS. BOTS in it shows what the server has right now and sets the number of bots, their difficulty and every single dial, whether they attack, how near they stay and their ability set; GAME RULES is described below. In the list of players (pause menu and lobby) a bot also has BOT OPTIONS, with the same settings for that one bot, and REMOVE BOT, and a free slot has ADD BOT; `match_edit` in the ini says who may use it (by default only players on your own network). Players without this repository's
+restart; during a match it waits until you are back in the menus. The server has a menu there too, also from the pause menu: Data Hub (F2) > Options > SERVER SETTINGS. BOTS in it shows what the server has right now and sets the number of bots, their difficulty and every single dial, whether they attack, how near they stay and their ability set; the other pages are described below. In the list of players (pause menu and lobby) a bot also has BOT OPTIONS, with the same settings for that one bot, and REMOVE BOT, and a free slot has ADD BOT; `match_edit` in the ini says who may use it (by default only players on your own network). Players without this repository's
 `dinput8.dll` get it at their next login.
 
 ### Game rules
 
-Data Hub (F2) > Options > SERVER SETTINGS > GAME RULES changes the rules for everyone on the server: ability cooldowns, match length, rounds
-per match, players a match needs to start and the most it takes, the wait for a new target, the time to finish off a target on the ground, when
-idle players are removed, and the XP and credits a match gives. ALL BACK TO STANDARD undoes it all. In the server window: `rules` shows them,
-`rule cooldowns 50 length 150` changes them (percent; `rounds`, `players`, `most` and `idle` are numbers with 0 for the standard), `rule reset`
-goes back. They are kept in `<data_dir>/server-settings.txt`.
+Data Hub (F2) > Options > SERVER SETTINGS changes the game's rules for everyone on the server:
 
-The server writes the rules into the game settings file it sends out; your own copy of the file stays as it is. XP and credits count at once
-and bots follow new cooldowns at once. This repository's client (`LiveRules` in its ini) puts the other rules into the running game within a
-few seconds, also in the middle of a match: a cooldown counts from the next use of the ability, the wait from the next new target, and a new
-match length makes the round that is running longer or shorter. A new number of rounds counts when the next round is due, and the numbers of
-players once the match is over. Without that client a player gets the rules at the next login.
+- MATCH: length, rounds, players, waits and the idle limit for all modes at once.
+- GLOBAL: kills and stuns, targeting and chases, the threat meter.
+- GAME MODES: for each mode its length and players, targets, spawns, goals and score.
+- ABILITIES: cooldowns, durations, ranges and streaks of all abilities; EACH ABILITY, EACH PERK, EACH KILL STREAK and
+  EACH LOSS STREAK at the bottom lead to everything about a single one.
+- SCORING: every bonus. PROGRESSION: XP and credits, the XP for each level, unlocks and challenges. SHOP: prices.
+
+A page only shows what the game settings file has. Each list marks the game's own value as STANDARD, and most end with
+CUSTOM..., where you type a value (a time as 9:30). THIS PAGE BACK TO STANDARD and ALL RULES BACK TO STANDARD undo it.
+A rule for one mode or ability counts before the one for all of them.
+
+In the server window, `rules` shows what was changed, `rules poison` the rules with that word in their name,
+`rule ability.poison.cooldown 30` changes one, `rule ability.poison.cooldown standard` takes it back and `rule reset` all.
+The list is `src/services/rules.txt`. Rules and the BOTS settings are kept in `<data_dir>/server-settings.txt` and
+survive a restart.
+
+The server writes the rules into the game settings it sends out; your own copy of the file stays as it is. XP, credits
+and what bots do follow at once. This repository's client (`LiveRules` in its ini) puts the other rules into the running
+game within a few seconds, also in the middle of a match: a cooldown counts from the next use of the ability, a wait from
+the next new target, and a new match length makes the round that is running longer or shorter. A new number of rounds
+counts when the next round is due, the numbers of players once the match is over, and levels and unlocks back in the
+menus. Without that client a player gets the rules at the next login.
 
 Every bot gets a level, and some a prestige, the first time the server starts with it; the same command changes
 it (`profile <bot> level 30`) and the bot carries the new one the next time it joins.

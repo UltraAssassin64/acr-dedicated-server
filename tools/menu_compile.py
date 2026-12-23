@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Compiles client/menu/levels.as (a small part of ActionScript 2) to Flash bytecode and writes it as
-client/injector/menu_page.inc. Usage: menu_compile.py [--check] [source] [output]"""
+"""Compiles client/menu/levels.as (a small part of ActionScript 2) and the list of game rules (tools/rules_gen.py) to
+Flash bytecode and writes it as client/injector/menu_page.inc. Usage: menu_compile.py [--check] [source] [output]"""
 import os
 import re
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rules_gen  # noqa: E402
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKEN = re.compile(r'\s+|//[^\n]*|(?P<num>\d+)|(?P<str>"[^"\\\n]*")|(?P<name>[A-Za-z_$][\w$]*)'
-                   r'|(?P<op>==|!=|<=|>=|&&|\|\||[-+*<>=!(){}\[\];,.])')
+                   r'|(?P<op>==|!=|<=|>=|&&|\|\||[-+*/%<>=!(){}\[\];,.])')
 KEYWORDS = {"var", "function", "if", "else", "while", "return", "new", "instanceof", "this", "super", "true",
             "false", "null", "undefined", "extends", "trace"}
 # preload this = register 1; no arguments object; super = register 2 in constructors
@@ -201,8 +204,9 @@ class Compiler:
 
     def product(self):
         left = self.unary()
-        while self.accept("*"):
-            left += self.unary() + b"\x0c"
+        while self.peek("*") or self.peek("/") or self.peek("%"):
+            op = self.take()
+            left += self.unary() + {"*": b"\x0c", "/": b"\x0d", "%": b"\x3f"}[op]
         return left
 
     def unary(self):
@@ -245,7 +249,9 @@ class Compiler:
                 path.append(self.name())
             args, n = self.arguments()
             code = args + push(("int", n))
-            if len(path) == 1:
+            if len(path) == 1 and path[0] in self.scopes[-1]["regs"]:  # a class in a variable: no method name
+                code += self.read(path[0]) + push(("undefined", 0)) + b"\x53"
+            elif len(path) == 1:
                 code += push(("str", path[0])) + b"\x40"
             else:
                 code += self.read(path[0])
@@ -331,7 +337,19 @@ class Compiler:
         return b"\x8e" + struct.pack("<H", len(head)) + head + body
 
 
+def rule_lists():
+    """The rules as texts in _global.acrText: rows end with ~, their fields with |."""
+    modes, abilities, pages = rules_gen.read()
+    lists = {"mode names": [(m[0], m[3]) for m in modes], "ability ids": [(a[0], a[2]) for a in abilities]}
+    lists.update({name: [(key, unit[0] if unit != "on" else "b", unit[1:2] if unit != "on" else "", low, high, title)
+                         for key, unit, low, high, title in rows] for name, rows in pages.items()})
+    return "_global.acrText = new Object();\n" + "".join(
+        '_global.acrText["%s"] = "%s";\n' % (name, "~".join("|".join(map(str, row)) for row in rows))
+        for name, rows in lists.items())
+
+
 def compile_page(src):
+    src = rule_lists() + src
     # Functions can't see the registers of the code around them, so W and Tree get copies in _global.
     c = Compiler(src)
     code = c.program()

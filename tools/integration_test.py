@@ -4,6 +4,7 @@ matchmaking, end-of-match writes and the store. Usage: integration_test.py path/
 import os, re, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gamesettings
+import rules_gen
 from acr_client import Player, R, s_str, u32, RmcError
 
 def main():
@@ -246,30 +247,36 @@ def main():
         t = profile("name=Alice")[1]
         def settings(**want):
             dials = dict(notice=50, stealth=50, reaction=50, abilities=50, breakers=50, climbs=50, hide=30, check=50)
-            v = dict(dict(bots=-1, difficulty=1, attack=1, near=0, set=0), **dials, xp=100, credits=100, cooldowns=100, length=100, rounds=0,
-                     players=0, most=0, wait=100, finish=100, idle=0)
+            v = dict(dict(bots=-1, difficulty=1, attack=1, near=0, set=0), **dials)
             v.update(want)
             return "".join("match_%s %d\n" % kv for kv in v.items())
         hard = dict(notice=80, stealth=80, reaction=85, abilities=90, breakers=90, climbs=90, hide=60, check=85)
         match = lambda q, **kw: profile("name=Alice&" + q, what="match", **kw)
         assert settings() in t, t
-        code, t = match("bots=0&difficulty=2&attack=0&near=40&set=10&xp=205&credits=50")
-        assert code == 200 and t == settings(difficulty=2, attack=0, near=40, set=10, **hard, xp=205, credits=50), t
-        assert match("notice=10")[1] == settings(difficulty=3, attack=0, near=40, set=10, **dict(hard, notice=10), xp=205, credits=50)
-        assert match("bots=8")[0] == 400 and match("xp=x")[0] == 400 and match("set=12")[0] == 400 and match("stealth=101")[0] == 400
+        def mark(): return "rules %s\n" % re.search(r"^rules (\w+)$", profile("name=Alice")[1], re.M).group(1)
+        code, t = match("bots=0&difficulty=2&attack=0&near=40&set=10")
+        assert code == 200 and t == settings(difficulty=2, attack=0, near=40, set=10, **hard) + mark(), t
+        assert match("notice=10")[1] == settings(difficulty=3, attack=0, near=40, set=10, **dict(hard, notice=10)) + mark()
+        assert match("bots=8")[0] == 400 and match("near=x")[0] == 400 and match("set=12")[0] == 400 and match("stealth=101")[0] == 400
         assert match("bots=1", console=False)[0] == 403 and profile("name=Nobody&bots=1", what="match")[0] == 403
         assert match("bot=Alice&notice=1")[0] == 400 and match("bot=Nobody&remove=1")[0] == 400
-        assert match("difficulty=1&attack=1&near=0&set=0&xp=100&credits=100") == (200, settings())
+        # What bots were set to is kept, as the server window takes it
+        def saved(): return open(os.path.join(work, "data", "server-settings.txt")).read()
+        assert saved() == "bot difficulty breakers=90 climbs=90 hide=60 check=85 notice=10 abilities=90 stealth=80 reaction=85\n" \
+                          "bot attack off\nbot near 40\nbot set Disruptor\n", saved()
+        assert match("difficulty=1&attack=1&near=0&set=0") == (200, settings() + mark()) and saved() == ""
         # SERVER SETTINGS: the rules go into the game settings under a new name, and the old ones stay available to a
         # game that is just loading them. Games that run get the values, and a mark that says when to ask for them.
-        def mark(): return re.search(r"^rules (\w+)$", profile("name=Alice")[1], re.M).group(1)
         def values(): return profile("name=Alice", what="rules")[1]
+        def rule(key, v): return "rule.%d=%s" % (rules_gen.rule_id(key), v)
+        def now(key): return re.search(r"^rule %d (\d+) (\d+)$" % rules_gen.rule_id(key), values(), re.M).groups()
         standard, was = mark(), values()
-        assert re.search(r"^global 600 ", was, re.M) is None and "\nglobal " in "\n" + was, was
+        assert re.search(r"^global 0 MaxTimeNotMoving 600$", was, re.M) is None and "\nglobal " in "\n" + was, was
         assert profile("name=Nobody", what="rules")[0] == 403
-        assert match("idle=10&cooldowns=50&xp=200") == (200, settings(idle=10, cooldowns=50, xp=200))
-        assert match("cooldowns=0")[0] == 400 and match("most=1")[0] == 400 and match("rounds=7")[0] == 400
-        assert mark() != standard and re.search(r"^global 600 ", values(), re.M), values()
+        t = match("&".join([rule("idle", 10), rule("xp", 205), rule("credits", 50)]))
+        assert t == (200, settings() + mark()) and now("idle")[0] == "10" and now("xp") == ("205", "100") and now("credits")[0] == "50"
+        assert match(rule("idle", 0))[0] == 400 and match(rule("most", 1))[0] == 400 and match(rule("idle", "x"))[0] == 400 and match("rule.5=1")[0] == 400
+        assert mark() != standard and re.search(r"^global 0 MaxTimeNotMoving 600$", values(), re.M), values()
         assert R(a.call(24, 4, u32(0) + s_str("gamesettings_c16233.cxb"))).buf() == gs
         r = R(a.call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb"))); r.u32(); name = r.str()
         assert name.startswith("gamesettings_c16233_r"), name
@@ -278,22 +285,21 @@ def main():
         assert b'<MaxTimeNotMoving value="600.0" />' in gamesettings.decode_entry(got["globalparams"]) and r.u8() == 1
         assert got["levelxpmanager"] == dict(entries)["levelxpmanager"]
         r = R(a.call(42, 1, u32(1, 0))); r.u32(); mine = r.u32()
-        assert match("reset=1") == (200, settings(bots=0)) and mark() == standard and values() == was
-        assert match("idle=20&credits=50") == (200, settings(bots=0, idle=20, credits=50))
-        assert open(os.path.join(work, "data", "server-settings.txt")).read() == "idle 20\ncredits 50\n"
-        srv.stdin.write(b"rule reset idle 5 length 200\nbonus credits 1\n"); srv.stdin.flush()
+        assert match("reset=1") == (200, settings(bots=0) + standard) and mark() == standard and values() == was and saved() == ""
+        assert match(rule("idle", 20) + "&" + rule("credits", 50))[0] == 200 and saved() == "idle 20\ncredits 50\n", saved()
+        srv.stdin.write(b"rule reset idle 5\nbonus credits 1.5\nrules idle\nrule idle\nrule nonsense 5\nrule idle 9999\n"); srv.stdin.flush()
         for _ in range(50):
-            if settings(bots=0, idle=5, length=200) in profile("name=Alice")[1]: break
+            if saved() == "idle 5\ncredits 150\n": break
             time.sleep(0.1)
-        assert match("credits=100") == (200, settings(bots=0, idle=5, length=200))
+        assert match(rule("credits", "std")) == (200, settings(bots=0) + mark()) and saved() == "idle 5\n" and now("idle")[0] == "5"
         for n in (2, 1):
             t = match("bots=%d" % n)[1]
             assert "match_bots %d\n" % n in t and t.count("bot_options ") == n, t
         # One bot's own settings, one more bot, and one less
-        bot = t.split("bot_options ")[1].split()
+        bot = t.split("bot_options ")[1].split("\n")[0].split()
         assert bot[1:4] == ["0", "1", "1"] and bot[5:] == "50 50 50 50 50 50 30 50".split(), t
         t = match("bot=%s&stealth=5&attack=0&set=2" % bot[0])[1]
-        assert "bot_options %s 1 3 0 2 50 5 50 50 50 50 30 50\n" % bot[0] in t and settings(bots=1, idle=5, length=200) in t, t
+        assert "bot_options %s 1 3 0 2 50 5 50 50 50 50 30 50\n" % bot[0] in t and settings(bots=1) in t, t
         assert "bot_options %s 1 3 0 2 90 5 50 50 50 50 30 50\n" % bot[0] in match("bot=%s&notice=90" % bot[0])[1]
         assert "bot_options %s 0 1 1 2 50 50 50 50 50 50 30 50\n" % bot[0] in match("bot=%s&own=0" % bot[0])[1]
         t = match("add=1")[1]
@@ -330,12 +336,15 @@ def main():
         t = profile("name=Alice&level=2&prestige=0&credits=700")[1]
         assert "level 2\nprestige -1\ncredits 700\n" in t, t
         assert profile("name=Alice&level=5")[0] == 400 and profile("name=Alice&prestige=100")[0] == 400
-        # The rules outlast the server
+        # The rules and the bots' settings outlast the server
+        assert match("difficulty=2&attack=0&near=40")[0] == 200 and "bot options %s set Trapper\n" % bot[0] in saved(), saved()
         srv.terminate(); srv.communicate(timeout=5)
         srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=work)
         time.sleep(0.5)
         r = R(Player("127.0.0.1", "Alice", "pw1", 18080).call(113, 7, u32(0, 50) + s_str("gamesettings_c18634_V*.cxb"))); r.u32()
         assert r.str().startswith("gamesettings_c16233_r")
+        t = profile("name=Alice")[1]
+        assert settings(difficulty=2, attack=0, near=40, **hard) in t and now("idle")[0] == "5", t
         ok = True
         print("integration test passed")
     finally:

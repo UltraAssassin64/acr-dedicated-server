@@ -36,6 +36,9 @@ struct AbilityInfo {
 };
 const AbilityInfo* ability_info(uint32_t id, int craft = 0);  // null = one bots can't use
 
+// The server's rules for it, as the players' games have them; -1 = as standard.
+void ability_rule(uint32_t id, int craft, float cooldown, float seconds, float strength);
+
 // A bot's ability set for one match, as a player would build it in the menus.
 struct Loadout {
   const char* name;

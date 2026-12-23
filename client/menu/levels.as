@@ -1,41 +1,108 @@
 // Our pages in the game's Data Hub (F2): "LEVELS AND CREDITS" under Templar Profile, "SERVER SETTINGS" under Options
-// with "BOTS" and "GAME RULES" in it, and "BOT OPTIONS" for one bot, which only opens from a list of players (pause menu, lobby). They borrow the graphics
-// options' layout, keep some of its rows (the last one is CONFIRM) and hide the rest; settings that find no row are
-// scrolled to. The other pages are the first one with other settings (Setup). tools/menu_compile.py turns this into
-// client/injector/menu_page.inc, which the client adds to the game's menu while it loads.
+// with "BOTS" and the game's rules in it, and "BOT OPTIONS" for one bot, which only opens from a list of players (pause
+// menu, lobby). They borrow the graphics options' layout, keep some of its rows (the last one is CONFIRM) and hide the
+// rest; settings that find no row are scrolled to. The other pages are the first one with other settings (Setup).
+// tools/menu_compile.py turns this, with the list of rules in src/services/rules.txt, into client/injector/menu_page.inc,
+// which the client adds to the game's menu while it loads.
 
 var W = Common.Framework.Widgets;
 var Tree = Common.Framework.Pages.PagesTree;
 
-// A new entry at the bottom of a menu.
+// Which rules a page shows, by the page's name in the tree.
+_global.acrPages = new Object();
+
+// New entries at the bottom of the game's menus.
 Tree.PagesTree.prototype.acrLoadTree = Tree.PagesTree.prototype.LoadTree;
 Tree.PagesTree.prototype.LoadTree = function(xml) {
   this.acrLoadTree(xml);
-  this.acrAddPage("TemplarProfile", "AcrLevels", "LEVELS AND CREDITS");
-  this.acrAddPage("GameOptions", "AcrServer", "SERVER SETTINGS");
-  this.acrAddPage("AcrServer", "AcrBots", "BOTS");
-  this.acrAddPage("AcrServer", "AcrRules", "GAME RULES");
-  if (this.GetPageNode("GameOptions") != undefined) {  // the other trees have a Root too
-    this.acrAddPage("Root", "AcrBot", "BOT OPTIONS");
-    this.GetPageNode("AcrBot").__set__State("HIDDEN");
+  this.acrAddPage("TemplarProfile", "AcrLevels", "LEVELS AND CREDITS", "feAcrLevels");
+  if (this.GetPageNode("GameOptions") == undefined) { return; }  // another tree
+  this.acrAddPage("Root", "AcrBot", "BOT OPTIONS", "feAcrBot");
+  this.GetPageNode("AcrBot").__set__State("HIDDEN");
+  this.acrAddMenu("GameOptions", "AcrServer", "SERVER SETTINGS");
+  this.acrAddPage("AcrServer", "AcrBots", "BOTS", "feAcrBots");
+  this.acrAddRules("AcrServer", "AcrMatch", "MATCH", "match");
+  this.acrAddMenu("AcrServer", "AcrGlobal", "GLOBAL");
+  this.acrAddRules("AcrGlobal", "AcrKills", "KILLS AND STUNS", "global.kills");
+  this.acrAddRules("AcrGlobal", "AcrTargeting", "TARGETING AND CHASES", "global.targeting");
+  this.acrAddRules("AcrGlobal", "AcrMeter", "THREAT METER", "global.meter");
+  this.acrAddMenu("AcrServer", "AcrModes", "GAME MODES");
+  var modes = _global.acrRows("mode names");
+  var i = 0;
+  while (i < modes.length) {
+    var name = "AcrMode" + i;
+    var prefix = "mode." + modes[i][0] + ".";
+    this.acrAddMenu("AcrModes", name, modes[i][1]);
+    this.acrAddRules(name, name + "Time", "LENGTH AND PLAYERS", "mode.time", prefix);
+    this.acrAddRules(name, name + "Targets", "TARGETS", "mode.targets", prefix);
+    this.acrAddRules(name, name + "Spawns", "SPAWNS", "mode.spawns", prefix);
+    this.acrAddRules(name, name + "Goals", "GOALS AND SCORE", "mode.goals", prefix);
+    i = i + 1;
   }
+  // What counts for all abilities, and at the bottom the way to each one: picked as for an ability set.
+  this.acrAddRules("AcrServer", "AcrAbilities", "ABILITIES", "abilities");
+  var picks = ["EACH ABILITY", "EACH PERK", "EACH KILL STREAK", "EACH LOSS STREAK"];
+  var links = [];
+  i = 0;
+  while (i < picks.length) {
+    this.acrAddPage("AcrAbilities", "AcrPick" + i, picks[i], "feAcrPick");
+    this.GetPageNode("AcrPick" + i).__set__Asset("feCustomizeAbilitySet_AbilitySelection");
+    _global.acrPages["AcrPick" + i] = i;
+    this.acrAddRules("AcrPick" + i, "AcrAbility" + i, "ABILITY", "ability");
+    links.push(["AcrPick" + i, picks[i] + "..."]);
+    i = i + 1;
+  }
+  _global.acrPages["AcrAbilities"].links = links;
+  this.acrAddMenu("AcrServer", "AcrScoring", "SCORING");
+  this.acrAddRules("AcrScoring", "AcrBonuses", "ALL BONUSES", "scoring");
+  var kinds = ["KILL BONUSES", "ACTION BONUSES", "TEAM BONUSES", "MATCH BONUSES"];  // Bonuses.BONUS_TYPE_KILL...
+  i = 0;
+  while (i < kinds.length) {
+    this.acrAddRules("AcrScoring", "AcrBonuses" + i, kinds[i], "", "");
+    _global.acrPages["AcrBonuses" + i].bonuses = i;
+    i = i + 1;
+  }
+  this.acrAddMenu("AcrServer", "AcrProgression", "PROGRESSION");
+  this.acrAddRules("AcrProgression", "AcrRewards", "XP AND CREDITS", "progression.rewards");
+  this.acrAddRules("AcrProgression", "AcrXp", "XP FOR EACH LEVEL", "progression.levels");
+  this.acrAddRules("AcrProgression", "AcrUnlocks", "UNLOCKS AND CHALLENGES", "progression.unlocks");
+  this.acrAddRules("AcrServer", "AcrShop", "SHOP", "shop");
+  this.acrAddPage("AcrServer", "AcrReset", "ALL RULES BACK TO STANDARD", "feAcrReset");
 };
-Tree.PagesTree.prototype.acrAddPage = function(under, name, title) {
+Tree.PagesTree.prototype.acrAddPage = function(under, name, title, type) {
   var menu = this.GetPageNode(under);
   if (menu == undefined || this.GetPageNode(name) != undefined) { return; }
   var node = new Tree.PageNode("PageNode");
   node.__set__PageName(name);
-  if (name == "AcrServer") {  // a menu of its own
-    node.__set__ClassName("Menu.Others.TreeNav");
-    node.__set__Asset("TreeNav");
-  } else {
-    node.__set__ClassName("Menu.GamePages.fe" + name);
-    node.__set__Asset("feGraphicsOptions");
-  }
+  node.__set__ClassName("Menu.GamePages." + type);
+  node.__set__Asset("feGraphicsOptions");
   node.__set__State("ENABLED");
   node.__set__LocalizedName(title);
   menu.AddChild(node);
   this.m_Tree[name] = node;
+};
+Tree.PagesTree.prototype.acrAddMenu = function(under, name, title) {
+  this.acrAddPage(under, name, title, "");
+  this.GetPageNode(name).__set__ClassName("Menu.Others.TreeNav");
+  this.GetPageNode(name).__set__Asset("TreeNav");
+};
+Tree.PagesTree.prototype.acrAddRules = function(under, name, title, rows, prefix) {
+  this.acrAddPage(under, name, title, "feAcrRules");
+  var page = new Object();
+  page.title = title;
+  page.rows = rows;
+  page.prefix = prefix;
+  _global.acrPages[name] = page;
+};
+// A list that tools/menu_compile.py made from the rules: rows of fields.
+_global.acrRows = function(name) {
+  var rows = _global.acrText[name].split("~");
+  var i = 0;
+  while (i < rows.length) {
+    rows[i] = rows[i].split("|");
+    i = i + 1;
+  }
+  return rows;
 };
 
 // The popup that renames an ability set also takes our custom values. Ours opens with the cursor in the field.
@@ -87,63 +154,87 @@ P.OnInit = function(params) {
   this.m_AcrLevels = true;
   this.m_Custom = -1;
   this.m_CustomText = "CUSTOM...";
-  this.Setup();
-  this.m_Rows = [];     // the rows that show settings...
-  this.m_RowAt = [];    // ...and their places in the list
-  this.m_Choices = [];  // per row: the value behind each choice
-  this.m_Values = [];   // per setting
-  this.m_Edited = [];
-  this.m_Shift = 0;     // the setting in the first row
+  this.m_Node = params.nodeName;
   this.m_List = this.m_View.cp_OptionList;
-  // The layout has at least four rows we can use, eight in the community's edit of the game's menu file.
+  this.m_AllRows = [];  // the layout has at least five rows we can use, nine in the community's edit of the game's menu file
+  this.m_AllAt = [];    // their places in the list
   var i = 0;
-  var fit = -1;
-  while (i < this.m_List.GetListLength()) {
-    if (this.m_List.GetItem(i) instanceof W.MultiChoiceButton) { fit = fit + 1; }
-    i = i + 1;
-  }
-  if (fit > this.m_Titles.length) { fit = this.m_Titles.length; }
-  i = 0;
   while (i < this.m_List.GetListLength()) {
     var row = this.m_List.GetItem(i);
-    if (this.m_Rows.length < fit && row instanceof W.MultiChoiceButton) {
-      row._y = this.m_Rows.length * 36;
-      row.AddEventListener(E.KEY_UNLOCK_INPUTS, this.OnChosen, this);
-      // The lists of the lower rows open higher up, or they would leave the screen.
-      if (this.m_Rows.length > 3) { row.m_OptionList._y = row.m_OptionList._y - (this.m_Rows.length - 3) * 36; }
-      this.m_Rows.push(row);
-      this.m_RowAt.push(i);
-    } else if (this.m_Confirm == undefined && row instanceof W.MultiChoiceButton) {
-      // CONFIRM: a row without its box for a value, which goes back instead of opening its list.
-      row._y = fit * 36;
-      row.__set__text("CONFIRM");
-      row.m_ChoiceArray = [""];
-      row.m_CurrentIndex = 0;
-      row.m_Label.__set__text("");
-      row.m_Label._visible = false;
-      row.m_Page = this;
-      row.DisplayList = function() {
-        this.DispatchEvent(Common.Utils.Event.KEY_UNLOCK_INPUTS);
-        this.m_Page.goBackPage();
-      };
-      this.m_Confirm = row;
+    if (row instanceof W.MultiChoiceButton) {
+      this.m_AllRows.push(row);
+      this.m_AllAt.push(i);
     } else {
-      row.__set__focusable(false);
-      row.Hide();
-      row._y = -10000;
+      this.HideRow(row);
     }
     i = i + 1;
   }
-  this.m_Hidden = this.m_Titles.length - fit;  // how far the settings scroll
-  // The community's edit also has a scroll bar.
-  this.m_View.cp_ScrollHolder._visible = this.m_Hidden > 0;
-  this.m_Scroll = this.m_View.cp_ScrollHolder.cp_Scroll;
+  // CONFIRM: a row without its box for a value, which goes back instead of opening its list.
+  this.m_Confirm = this.m_AllRows.pop();
+  this.m_AllAt.pop();
+  this.m_Confirm.__set__text("CONFIRM");
+  this.m_Confirm.m_ChoiceArray = [""];
+  this.m_Confirm.m_CurrentIndex = 0;
+  this.m_Confirm.m_Label.__set__text("");
+  this.m_Confirm.m_Label._visible = false;
+  this.m_Confirm.m_Page = this;
+  this.m_Confirm.DisplayList = function() {
+    this.DispatchEvent(Common.Utils.Event.KEY_UNLOCK_INPUTS);
+    this.m_Page.goBackPage();
+  };
+  i = 0;
+  while (i < this.m_AllRows.length) {
+    var one = this.m_AllRows[i];
+    one.m_Page = this;
+    one.acrDisplayList = one.DisplayList;
+    one.AddEventListener(E.KEY_UNLOCK_INPUTS, this.OnChosen, this);
+    // The lists of the lower rows open higher up, or they would leave the screen.
+    if (i > 3) { one.m_OptionList._y = one.m_OptionList._y - (i - 3) * 36; }
+    i = i + 1;
+  }
+  this.m_Scroll = this.m_View.cp_ScrollHolder.cp_Scroll;  // the community's edit also has a scroll bar
+  this.Setup();
+  this.Arrange();
   this.m_List.SelectFirstFocusable();
   this.m_List.AddEventListener(E.CANCEL, this.goBackPage, this);
   this.m_List.AddEventListener(E.KEY_PRESS, this.OnKey, this);
   this.ReadValues();
   this.m_Alive = true;
   this.Tick();
+};
+
+P.HideRow = function(row) {
+  row.__set__focusable(false);
+  row.Hide();
+  row._y = -10000;
+};
+// Gives the settings their rows, with CONFIRM right below.
+P.Arrange = function() {
+  this.m_Rows = [];     // the rows that show settings...
+  this.m_RowAt = [];    // ...and their places in the list
+  this.m_Choices = [];  // per row: the value behind each choice
+  this.m_Values = [];   // per setting
+  this.m_Edited = [];
+  this.m_Seen = [];
+  this.m_Shift = 0;     // the setting in the first row
+  var i = 0;
+  while (i < this.m_AllRows.length) {
+    var row = this.m_AllRows[i];
+    if (i < this.m_Titles.length) {
+      row.__set__focusable(true);
+      row.Show();
+      row._y = i * 36;
+      this.m_Rows.push(row);
+      this.m_RowAt.push(this.m_AllAt[i]);
+    } else {
+      this.HideRow(row);
+    }
+    i = i + 1;
+  }
+  this.m_Confirm._y = this.m_Rows.length * 36;
+  this.m_Hidden = this.m_Titles.length - this.m_Rows.length;  // how far the settings scroll
+  this.m_View.cp_ScrollHolder._visible = this.m_Hidden > 0;
+  this.m_Confirm.__set__text("CONFIRM");
 };
 
 // While the page is open it follows what the server has, until the player changes something.
@@ -238,7 +329,7 @@ P.Draw = function(r) {
     choices.push(this.Label(i, v));
     values.push(v);
   }
-  if (this.m_Labels[i] == undefined) { choices.push(this.m_CustomText); }
+  if (this.HasCustom(i)) { choices.push(this.m_CustomText); }
   if (!this.m_Ready || !(v >= 0)) {
     choices = ["-"];
     values = [v];
@@ -253,6 +344,8 @@ P.Draw = function(r) {
   row.m_CurrentIndex = at;
   row.m_Label.__set__text(choices[at]);
 };
+
+P.HasCustom = function(i) { return this.m_Labels[i] == undefined; };
 
 // Shows the settings from this one on.
 P.ScrollTo = function(shift) {
@@ -333,13 +426,16 @@ P.AskCustom = function(i) {
   var extra = new Object();
   extra.SlotSelectionPage = this;
   C.__get__Instance().AddPopupOfType(C.POPUP_RENAME_ABILITY_SLOT, "ACR_LEVELS_CUSTOM",
-      this.m_Titles[i] + " (" + this.m_Min[i] + " TO " + this.m_Max[i] + ")", "" + this.m_Values[i],
+      this.m_Titles[i] + " (" + this.Number(i, this.m_Min[i]) + " TO " + this.Number(i, this.m_Max[i]) + ")",
+      this.Number(i, this.m_Values[i]),
       L.OK.text, L.CANCEL.text, null, null, null, null, null, null, null, extra);
 };
 
+P.Number = function(i, v) { return "" + v; };  // as it is typed
+
 P.RenameAbilitySet = function(text) {
-  var v = this.ReadNumber(text);
   var i = this.m_Custom;
+  var v = this.ReadNumber(text);
   if (i < 0 || v < 0) { return; }
   if (v > this.m_Max[i]) { v = this.m_Max[i]; }
   if (v < this.m_Min[i]) { v = this.m_Min[i]; }
@@ -390,7 +486,7 @@ P.OnKey = function(type, key) {
   var v = this.m_Values[i];
   if (!(v >= 0)) { return; }
   v = v + d * this.m_Step[i];
-  if (this.m_Labels[i] != undefined) {  // the next word of the list
+  if (this.m_Labels[i] != undefined || this.m_ByList) {  // the next one in the list
     var at = 0;
     while (this.m_Choices[r][at] != this.m_Values[i]) { at = at + 1; }
     v = this.m_Choices[r][at + d];
@@ -441,8 +537,8 @@ P.OnDestroy = function() {
   this.m_List.RemoveEventListener(E.CANCEL, this.goBackPage, this);
   this.m_List.RemoveEventListener(E.KEY_PRESS, this.OnKey, this);
   var r = 0;
-  while (r < this.m_Rows.length) {
-    this.m_Rows[r].RemoveEventListener(E.KEY_UNLOCK_INPUTS, this.OnChosen, this);
+  while (r < this.m_AllRows.length) {
+    this.m_AllRows[r].RemoveEventListener(E.KEY_UNLOCK_INPUTS, this.OnChosen, this);
     r = r + 1;
   }
 };
@@ -589,8 +685,8 @@ P.OnConfirm = function() {
   this.OnRefuse();
 };
 
-// GAME RULES: rule_fields in src/services/rules.cpp, and what a match gives. The server puts the rules into the game
-// settings it sends, and every player's client puts them into the running game (client/injector/rules.cpp).
+// The game's rules, a page for each part of src/services/rules.txt. The server puts them into the game settings it sends,
+// and every player's client puts them into the running game (client/injector/rules.cpp).
 _global.Menu.GamePages.feAcrRules = function(container, asset, params) {
   super(container, asset, params);
 };
@@ -598,51 +694,456 @@ extends(Menu.GamePages.feAcrRules, Menu.GamePages.feAcrBots);
 P = Menu.GamePages.feAcrRules.prototype;
 
 P.Setup = function() {
-  this.m_Vars = this.MakeVars("ACR_MATCH_", ["COOLDOWNS", "LENGTH", "ROUNDS", "PLAYERS", "MOST", "WAIT", "FINISH", "IDLE", "XP",
-                                             "CREDITS", "RESET"]);
+  this.MakeVars("ACR_MATCH_", []);
+  this.m_SlotVar = new Common.Data.SimpleDataVar("ACR_RULE_SLOT", 1, 0);
+  this.m_ValueVar = new Common.Data.SimpleDataVar("ACR_RULE_VALUE", 1, 0);
+  this.m_StandardVar = new Common.Data.SimpleDataVar("ACR_RULE_STANDARD", 1, 0);
+  this.m_ApplyVar = new Common.Data.SimpleDataVar("ACR_RULE_APPLY", 1, 0);
+  this.m_ByList = true;
   this.Clear();
-  this.Add("ABILITY COOLDOWNS", [10, 25, 50, 75, 100, 150, 200], ["10%", "25%", "HALF", "75%", "STANDARD", "X1.5", "DOUBLE"], 500);
-  this.Add("MATCH LENGTH", [50, 75, 100, 150, 200, 300], ["HALF", "75%", "STANDARD", "X1.5", "DOUBLE", "TRIPLE"], 500);
-  this.Add("ROUNDS PER MATCH", [0, 2, 3, 4, 6], ["STANDARD", "2", "3", "4", "6"], 6);
-  this.Words("PLAYERS TO START", ["STANDARD", "1", "2", "3", "4", "5", "6", "7", "8"]);
-  this.Add("MOST PLAYERS", [0, 2, 4, 6, 8], ["STANDARD", "2", "4", "6", "8"], 8);
-  this.Add("WAIT FOR A NEW TARGET", [25, 50, 75, 100, 150, 200], ["25%", "HALF", "75%", "STANDARD", "X1.5", "DOUBLE"], 500);
-  this.Add("GROUND FINISH TIME", [50, 100, 150, 200, 300], ["HALF", "STANDARD", "X1.5", "DOUBLE", "TRIPLE"], 500);
-  this.Add("REMOVE IDLE PLAYERS AFTER", [0, 1, 2, 5, 10, 30, 120],
-           ["STANDARD", "1 MINUTE", "2 MINUTES", "5 MINUTES", "10 MINUTES", "30 MINUTES", "2 HOURS"], 120);
-  var times = ["NONE", "HALF", "STANDARD", "X1.5", "DOUBLE", "TRIPLE", "X5"];
-  this.Add("XP", [0, 50, 100, 150, 200, 300, 500], times, 10000);
-  this.Add("CREDITS", [0, 50, 100, 150, 200, 300, 500], times, 10000);
-  this.Words("ALL BACK TO STANDARD", ["NO", "YES"]);
-  this.m_Standard = [100, 100, 0, 0, 0, 100, 100, 0, 100, 100];
+  this.m_Slots = [];     // per setting: the client's number for the rule, -1 for the rows that are none...
+  this.m_Units = [];     // ...its unit: s seconds, m metres, t time, M minutes, x and % percent, b yes or no, o 0 = standard...
+  this.m_Digits = [];    // ...its decimals...
+  this.m_Standard = [];  // ...what the game itself has...
+  this.m_Back = [];      // ...whether it goes back to that...
+  this.m_Go = [];        // ...and for a row that leads to another page, that page
+  var page = _global.acrPages[this.m_Node];
+  this.m_Name = page.title;
+  var prefix = page.prefix;
+  if (page.rows == "ability") { prefix = "ability." + _global.acrAbility + "."; }
+  if (prefix == undefined) { prefix = ""; }
+  var i = 0;
+  if (page.bonuses != undefined) {
+    var U = Common.Data.Unlockables.Unlockable;
+    var all = Common.Data.ServiceManager.__get__Instance().unlockableService.GetUnlockables(U.TYPE_BONUSES);
+    while (i < all.length) {
+      if (all[i].Get_bonusType() == page.bonuses) {
+        this.AddRule("bonus." + all[i].Get_ID(), "p", 0, 0, 30000, all[i].Get_name().toUpperCase());
+      }
+      i = i + 1;
+    }
+  } else {
+    var rows = _global.acrRows(page.rows);
+    while (i < rows.length) {
+      var f = rows[i];
+      this.AddRule(prefix + f[0], f[1], f[2] * 1, f[3] * 1, f[4] * 1, f[5]);
+      i = i + 1;
+    }
+  }
+  if (page.rows == "progression.levels") {
+    var level = _global.acrRows("level")[0];
+    i = 2;
+    while (i <= 50) {
+      this.AddRule("level." + i, level[1], 0, level[3] * 1, level[4] * 1, level[5] + " " + i);
+      i = i + 1;
+    }
+  }
+  this.m_Found = this.m_Slots.length > 0;
+  i = 0;
+  while (page.links != undefined && i < page.links.length) {
+    this.AddOther(page.links[i][1], page.links[i][0]);
+    i = i + 1;
+  }
+  this.m_BackRow = -1;
+  if (this.m_Found) {
+    this.m_BackRow = this.m_Titles.length;
+    this.AddOther("THIS PAGE BACK TO STANDARD", undefined);
+  } else if (this.m_Titles.length == 0) {
+    this.AddOther("THIS SERVER HAS NO SUCH RULES", undefined);
+  }
 };
-P.Changed = function(i, v) {
-  var last = this.m_Standard.length;
-  if (i != last) { return; }
+
+// The rules this server has: one the game settings don't have has no value.
+P.AddRule = function(key, unit, digits, low, high, title) {
+  var slot = _global.acrRuleSlot(key);
+  this.m_SlotVar.SetVar(slot, 1);
+  if (!(this.m_ValueVar.RefreshAndGetVar() >= 0)) { return; }
+  var standard = this.m_StandardVar.RefreshAndGetVar();
+  this.m_Titles.push(title);
+  this.m_Labels.push(undefined);
+  this.m_Min.push(low);
+  this.m_Max.push(high);
+  this.m_Step.push(1);
+  this.m_Slots.push(slot);
+  this.m_Units.push(unit);
+  this.m_Digits.push(digits);
+  this.m_Standard.push(standard);
+  this.m_Back.push(false);
+  this.m_Go.push(undefined);
+  this.m_Presets.push(this.MakePresets(unit, digits, low, high, standard));
+};
+// A row that is no rule: with a page to go to, or NO and YES.
+P.AddOther = function(title, go) {
+  this.Words(title, ["NO", "YES"]);
+  this.m_Slots.push(-1);
+  this.m_Units.push("");
+  this.m_Digits.push(0);
+  this.m_Standard.push(0);
+  this.m_Back.push(false);
+  this.m_Go.push(go);
+};
+
+// What a list offers. CUSTOM... comes after it where it doesn't already have everything (HasCustom).
+P.MakePresets = function(unit, digits, low, high, standard) {
+  var list = [];
+  var one = 1;
   var k = 0;
-  while (k < last && v == 1) {
-    this.m_Edited[k] = false;
-    this.SetValue(k, this.m_Standard[k]);
+  while (k < digits) {
+    one = one * 10;
+    k = k + 1;
+  }
+  var fixed = [];
+  if (unit == "b") { fixed = [0, 1]; }
+  if (unit == "%") { fixed = [0, 10, 25, 50, 75, 100, 150, 200, 300, 500]; }
+  if (unit == "x") { fixed = [0, 10, 25, 50, 75, 100, 150, 200, 300, 500]; }
+  if (unit == "t") { fixed = [60, 180, 300, 480, 600, 900, 1200, 1800, 3600]; }
+  if (unit == "M") { fixed = [1, 2, 5, 10, 30, 60, 120]; }
+  if (unit == "o" || (unit == "n" && high <= 10)) {
+    k = low;
+    while (k <= high) {
+      fixed.push(k);
+      k = k + 1;
+    }
+  }
+  if (fixed.length == 0) {
+    if (standard > 0) {  // parts and multiples of the game's own
+      var parts = [25, 50, 75, 150, 200, 300, 500];
+      k = 0;
+      while (k < parts.length) {
+        var v = standard * parts[k] / 100;
+        var round = 1;  // no 1.63 S, 22.5 S or 1333: whole ones from 10 on, fives from 50 on...
+        if (one == 100 && v >= 100) { round = 10; }
+        if (v >= 10 * one) { round = one; }
+        if (v >= 50 * one) { round = 5 * one; }
+        if (v >= 1000 * one) { round = 50 * one; }
+        if (v >= 10000 * one) { round = 500 * one; }
+        fixed.push(Math.floor(v / round + 1 / 2) * round);
+        k = k + 1;
+      }
+      fixed.push(0);
+    } else {
+      var steps = [0, 1, 2, 3, 5, 10, 20, 60, 200, 1000];
+      k = 0;
+      while (k < steps.length) {
+        fixed.push(steps[k] * one);
+        k = k + 1;
+      }
+    }
+  }
+  k = 0;
+  while (k < fixed.length) {
+    if (fixed[k] >= low && fixed[k] <= high) { this.PutInto(list, fixed[k]); }
+    k = k + 1;
+  }
+  this.PutInto(list, standard);
+  return list;
+};
+P.PutInto = function(list, v) {
+  var at = list.length;
+  while (at > 0 && list[at - 1] >= v) { at = at - 1; }
+  if (list[at] != v) { list.splice(at, 0, v); }
+};
+P.HasCustom = function(i) {
+  var unit = this.m_Units[i];
+  return this.m_Slots[i] >= 0 && unit != "b" && unit != "o" && !(unit == "n" && this.m_Max[i] <= 10);
+};
+
+P.Number = function(i, v) {
+  var one = 1;
+  var k = 0;
+  var unit = this.m_Units[i];
+  if (unit == "t") {
+    var seconds = v % 60;
+    var zero = "";
+    if (seconds < 10) { zero = "0"; }
+    return Math.floor(v / 60) + ":" + zero + seconds;
+  }
+  if (unit == "x") { return "" + v; }  // two decimals, so it already is percent
+  while (k < this.m_Digits[i]) {
+    one = one * 10;
+    k = k + 1;
+  }
+  var part = v % one;
+  if (part == 0) { return "" + Math.floor(v / one); }
+  if (one == 100 && part % 10 == 0) {
+    part = part / 10;
+  } else if (one == 100 && part < 10) {
+    part = "0" + part;
+  }
+  return Math.floor(v / one) + "." + part;
+};
+P.acrLabel = P.Label;
+P.Label = function(i, v) {
+  if (this.m_Slots[i] < 0) { return this.acrLabel(i, v); }
+  var unit = this.m_Units[i];
+  var standard = v == this.m_Standard[i];
+  if (standard && (unit == "%" || unit == "o")) { return "STANDARD"; }
+  var text = this.Number(i, v);
+  if (unit == "b") {
+    text = "OFF";
+    if (v == 1) { text = "ON"; }
+  }
+  if (unit == "s") { text = text + " S"; }
+  if (unit == "m") { text = text + " M"; }
+  if (unit == "M") { text = text + " MIN"; }
+  if (unit == "x" || unit == "%") { text = text + "%"; }
+  if (standard && text.length < 8) { text = text + " (STANDARD)"; }  // more would run into the open list
+  return text;
+};
+// Typed numbers: decimals where the rule has them, and 9:30 or 9 for a time.
+P.acrReadNumber = P.ReadNumber;
+P.ReadNumber = function(text) {
+  var i = this.m_Custom;
+  var unit = this.m_Units[i];
+  var digits = this.m_Digits[i];
+  if (unit == "x") { digits = 0; }
+  if (unit != "t" && digits == 0) { return this.acrReadNumber(text.split("%")[0]); }
+  var parts = text.split(",").join(".").split(":").join(".").split(".");
+  if (parts.length > 2) { return -1; }
+  var whole = this.acrReadNumber(parts[0]);
+  if (whole < 0 && (parts[0] != "" || parts.length < 2)) { return -1; }
+  if (whole < 0) { whole = 0; }
+  var part = 0;
+  if (unit == "t") {
+    if (parts.length == 2) { part = this.acrReadNumber(parts[1]); }
+    if (part < 0) { return -1; }
+    return whole * 60 + part;
+  }
+  var k = 0;
+  while (k < digits) {
+    var c = 48;
+    if (parts.length == 2 && k < parts[1].length) { c = parts[1].charCodeAt(k); }
+    if (c < 48 || c > 57) { return -1; }
+    whole = whole * 10 + c - 48;
+    k = k + 1;
+  }
+  return whole;
+};
+
+P.Get = function(i) {
+  if (this.m_Slots[i] < 0) {
+    if (i == this.m_BackRow) { return 0; }
+    return -1;
+  }
+  this.m_SlotVar.SetVar(this.m_Slots[i], 1);
+  return this.m_ValueVar.RefreshAndGetVar();
+};
+P.ReadValues = function() {
+  this.m_Ready = this.m_ReadyVar.RefreshAndGetVar() == 1;
+  this.m_Changed = false;
+  if (!this.m_Found) {  // the client may only have got them now
+    this.Setup();
+    if (this.m_Found) {
+      this.Arrange();
+      this.m_List.SelectFirstFocusable();
+    }
+  }
+  var i = 0;
+  while (i < this.m_Titles.length) {
+    this.m_Back[i] = false;
+    this.m_Edited[i] = false;
+    this.m_Seen[i] = this.Get(i);
+    this.SetValue(i, this.m_Seen[i]);
+    i = i + 1;
+  }
+};
+P.Follow = function() {
+  if (!this.m_Found || (this.m_ReadyVar.RefreshAndGetVar() == 1) != this.m_Ready) {
+    this.ReadValues();
+    return;
+  }
+  var i = 0;
+  while (i < this.m_Values.length) {
+    var v = this.Get(i);
+    if (v != this.m_Seen[i]) {
+      this.m_Seen[i] = v;
+      this.SetValue(i, v);
+    }
+    i = i + 1;
+  }
+};
+P.acrSetValue = P.SetValue;
+P.SetValue = function(i, v) {
+  if (v == this.m_Standard[i] || v == this.m_Seen[i]) {  // may lie outside of what can be chosen
+    this.m_Values[i] = v;
+    var r = i - this.m_Shift;
+    if (r >= 0 && r < this.m_Rows.length) { this.Draw(r); }
+    return;
+  }
+  this.acrSetValue(i, v);
+};
+
+// A row that leads to another page has no box for a value.
+P.acrDraw = P.Draw;
+P.Draw = function(r) {
+  this.acrDraw(r);
+  var row = this.m_Rows[r];
+  var go = this.m_Go[this.m_Shift + r];
+  row.m_Label._visible = go == undefined;
+  row.m_Go = go;
+  row.DisplayList = row.acrDisplayList;
+  if (go != undefined) {
+    row.DisplayList = function() {
+      this.DispatchEvent(Common.Utils.Event.KEY_UNLOCK_INPUTS);
+      this.m_Page.GoOn(this.m_Go);
+    };
+  }
+};
+P.GoOn = function(page) {
+  if (this.m_PopupOpened) { return; }
+  this.m_Next = page;
+  this.goBackPage();  // asks first if something was changed
+};
+P.Leave = function() {
+  var next = this.m_Next;
+  this.m_Next = undefined;
+  if (next == undefined) { this.m_Tree.PopPage(); } else { this.m_Tree.GotoPage(next); }
+};
+
+P.Changed = function(i, v) {
+  var k = 0;
+  if (i != this.m_BackRow) {
+    this.m_Back[i] = false;
+    if (this.m_BackRow >= 0) { this.SetValue(this.m_BackRow, 0); }
+    return;
+  }
+  while (k < this.m_Slots.length) {
+    if (this.m_Slots[k] >= 0) {
+      this.m_Back[k] = v == 1;
+      this.m_Edited[k] = false;
+      if (v == 1) { this.SetValue(k, this.m_Standard[k]); } else { this.SetValue(k, this.m_Seen[k]); }
+    }
     k = k + 1;
   }
 };
-// XP and credits count at once, the rest needs a word.
+P.IsEdited = function(i) {
+  if (this.m_Slots[i] < 0) { return false; }
+  return (this.m_Back[i] && this.m_Seen[i] != this.m_Standard[i]) || (this.m_Edited[i] && this.m_Values[i] != this.m_Seen[i]);
+};
 P.Ask = function() {
-  var rules = false;
+  var any = false;
   var i = 0;
-  while (i < this.m_Edited.length) {
-    if (this.m_Edited[i] && i != 8 && i != 9) { rules = true; }
+  while (i < this.m_Slots.length) {
+    if (this.IsEdited(i)) { any = true; }
     i = i + 1;
   }
-  if (!rules) {
-    this.OnConfirm();
+  if (!any) {
+    this.OnRefuse();
     return;
   }
+  this.AskFor(this.m_Name);
+};
+P.AskFor = function(title) {
   this.m_PopupOpened = true;
   var L = Common.Localization.LocalizationManagerBase;
-  Popups.PopupController.__get__Instance().AddPopup("ACR_RULES", "GAME RULES",
-      "Change the rules for everyone on this server? Cooldowns and times change within seconds, also in a running match. Rounds change by the next round, player numbers after the match.",
+  Popups.PopupController.__get__Instance().AddPopup("ACR_RULES", title,
+      "Change the rules for everyone on this server? Most of them count within seconds, also in a running match. Rounds count from the next one, player numbers after the match.",
       L.OK.text, L.CANCEL.text, this, this.OnConfirm, this.OnRefuse);
+};
+P.OnConfirm = function() {
+  var i = 0;
+  while (i < this.m_Slots.length) {
+    if (this.IsEdited(i)) {
+      this.m_SlotVar.SetVar(this.m_Slots[i], 1);
+      if (this.m_Back[i]) { this.m_ValueVar.SetVar(-1, 1); } else { this.m_ValueVar.SetVar(this.m_Values[i], 1); }
+    }
+    i = i + 1;
+  }
+  this.m_ApplyVar.SetVar(1, 1);
+  this.OnRefuse();
+};
+
+// The client's number for a rule. Its key goes over letter by letter, once.
+_global.acrSlots = new Object();
+_global.acrRuleSlot = function(key) {
+  var slot = _global.acrSlots[key];
+  if (slot != undefined) { return slot; }
+  var letters = new Common.Data.SimpleDataVar("ACR_RULE_KEY", 1, 0);
+  var i = 0;
+  while (i < key.length) {
+    letters.SetVar(i * 65536 + key.charCodeAt(i), 1);
+    i = i + 1;
+  }
+  slot = _global.acrValue("ACR_RULE_SLOT");
+  _global.acrSlots[key] = slot;
+  return slot;
+};
+
+// ALL RULES BACK TO STANDARD.
+_global.Menu.GamePages.feAcrReset = function(container, asset, params) {
+  super(container, asset, params);
+};
+extends(Menu.GamePages.feAcrReset, Menu.GamePages.feAcrBots);
+P = Menu.GamePages.feAcrReset.prototype;
+P.Setup = function() {
+  this.m_Vars = this.MakeVars("ACR_MATCH_", ["RESET"]);
+  this.Clear();
+  this.Words("ALL RULES BACK TO STANDARD", ["NO", "YES"]);
+};
+P.Changed = function(i, v) { };
+P.AskFor = Menu.GamePages.feAcrRules.prototype.AskFor;
+P.Ask = function() {
+  if (this.m_Values[0] == 1) { this.AskFor("ALL RULES BACK TO STANDARD"); } else { this.OnRefuse(); }
+};
+
+// EACH ABILITY and so on: the page the game picks an ability with for a set. Here it leads to that ability's rules.
+_global.Menu.GamePages.feAcrPick = function(container, asset, params) {
+  super(container, asset, params);
+};
+extends(Menu.GamePages.feAcrPick, Menu.Main.Customize.feCustomizeAbilitySet_AbilitySelection);
+P = Menu.GamePages.feAcrPick.prototype;
+
+P.OnInit = function(params) {
+  var E = Common.Utils.Event;
+  this.myTree = params.pageTree;
+  this.m_Kind = _global.acrPages[params.nodeName];
+  this.m_Pannel = this.m_View.AbilityContainer;
+  this.myAbilityList = this.m_View.AbilityList;
+  // Everything can be picked here, also what this player hasn't unlocked or bought.
+  var all = Common.Data.ServiceManager.__get__Instance().abilityService.GetAbilitiesByType(this.m_Kind);
+  var shown = [];
+  var i = 0;
+  while (i < all.length) {
+    var Copy = function() { };
+    Copy.prototype = all[i];
+    var copy = new Copy();
+    copy.isLocked = "0";
+    copy.usable = "1";
+    copy.canBePurchased = "0";
+    copy.isNew = "0";
+    if (_global.acrAbilityKey(copy) != undefined) { shown.push(copy); }
+    i = i + 1;
+  }
+  this.myAbilityList.SetCanBeAssigned(true);
+  this.myAbilityList.SetUnlockableArray(shown);
+  this.myAbilityList.SelectUnlockable("");
+  this.myAbilityList.AddEventListener(E.VALIDATE, this.ValidateAbility, this);
+  this.myAbilityList.AddEventListener(E.CANCEL, this.GoBack, this);
+  this.myAbilityList.AddEventListener(E.INDEX_CHANGED, this.UpdateAbility, this);
+  this.myAbilityList.AddEventListener(E.WALL_ALPHA_UPDATE, this.UpdateAlpha, this);
+  this.SetFocus(this.myAbilityList);
+  this.UpdateAbility();
+};
+P.UpdateAbility = function() { this.m_Pannel.__set__ability(this.myAbilityList.GetFocusedUnlockable()); };
+P.ValidateAbility = function() {
+  var ability = this.myAbilityList.GetFocusedUnlockable();
+  var key = _global.acrAbilityKey(ability);
+  if (key == undefined) { return; }
+  _global.acrAbility = key;
+  var params = new Object();
+  params.LocalizedName = ability.Get_name().toUpperCase();
+  _global.acrPages["AcrAbility" + this.m_Kind].title = params.LocalizedName;
+  this.myTree.GotoPage("AcrAbility" + this.m_Kind, params);
+};
+_global.acrAbilityKey = function(ability) {
+  var rows = _global.acrRows("ability ids");
+  var id = ability.Get_ID();
+  var i = 0;
+  while (i < rows.length) {
+    if (rows[i][1] == id) { return rows[i][0]; }
+    i = i + 1;
+  }
+  return undefined;
 };
 
 // BOT OPTIONS: the same for the one bot picked in a list of players.

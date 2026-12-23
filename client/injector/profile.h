@@ -1,4 +1,6 @@
 #pragma once
+#include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -15,16 +17,17 @@ int server_ask(const char* path, const std::string& args, std::string& text);
 bool profile_now(int out[3]);
 // Sends a change from the game's menu to the server without waiting; the game then loads it as above.
 void profile_change(int level, int prestige, int credits);
-// The server's settings and those of each bot in the match, as it last gave them, in the order of kMatchNames
+// The settings for all bots and those of each bot in the match, as the server last gave them, in the order of kMatchNames
 // and kBotNames (profile.cpp). False while signed out or if the server doesn't let this player change them. The last
-// ones are the game's own rules, -1 on a server without them, and "reset", which is always 0.
-constexpr int kMatchFields = 24;
-constexpr int kBotSettings = 15;  // the ones before the rules
+// one, "reset", is always 0: 1 puts all game rules back to standard.
+constexpr int kMatchFields = 14;
 constexpr int kBotFields = 12;
 bool match_now(int out[kMatchFields]);
 bool bot_now(const std::string& name, int out[kBotFields]);  // also false if no bot in the match has that name
 // Sends what the menu changed, without waiting; -1 = leave as it is.
 void match_change(const int want[kMatchFields]);
+// The same for the game's rules, by their ids (rules.h); -1 = back to standard.
+void rules_change(const std::map<uint32_t, int>& want);
 void bot_change(const std::string& name, const int want[kBotFields]);
 void bot_remove(const std::string& name);
 void bot_add();

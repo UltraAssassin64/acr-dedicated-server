@@ -59,8 +59,7 @@ struct Profile {
 
 // As the server's match_<name> lines and GET /acr/match name them. The dials: page_dials() in src/bots/skill.cpp.
 #define ACR_DIALS "notice", "stealth", "reaction", "abilities", "breakers", "climbs", "hide", "check"
-const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "set", ACR_DIALS, "xp", "credits",
-    "cooldowns", "length", "rounds", "players", "most", "wait", "finish", "idle", "reset"};
+const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "set", ACR_DIALS, "reset"};
 const char* const kBotNames[kBotFields] = {"own", "difficulty", "attack", "set", ACR_DIALS};
 #undef ACR_DIALS
 struct Bot {
@@ -129,7 +128,9 @@ void on_shop_update(void*, const uint32_t* regs) {
   bool match = in_match();
   g_in_match = match;
   if (match) g_match_seen = now;
-  rules_tick(match);
+  static bool levels_changed = false;  // by the rules: the game works out level and unlocks when it gets the profile
+  if (rules_tick(match)) levels_changed = true;
+  if (levels_changed && !match && fetch_profile()) levels_changed = false;
   if (g_wanted == g_applied || match) return;
   EnterCriticalSection(&g_lock);
   Profile p = g_latest;
@@ -187,9 +188,9 @@ int ask(const char* path, const std::string& change, std::string& text) {
       std::string req = "GET " + std::string(path) + "?name=" + escape(name) + change + " HTTP/1.1\r\nHost: " + host +
                         "\r\nX-ACR-Console: 1\r\nConnection: close\r\n\r\n";
       if (send(s, req.data(), static_cast<int>(req.size()), 0) == static_cast<int>(req.size())) {
-        char buf[1024];
+        char buf[8192];
         int n;
-        while (reply.size() < 8192 && (n = recv(s, buf, sizeof buf, 0)) > 0) reply.append(buf, n);
+        while (reply.size() < 1024 * 1024 && (n = recv(s, buf, sizeof buf, 0)) > 0) reply.append(buf, n);
       }
     }
     closesocket(s);
@@ -209,11 +210,9 @@ Match read_match(const std::string& text, DWORD at) {
   m.at = at;
   std::istringstream in(text);
   int found = 0;
-  for (int i = kBotSettings; i < kMatchFields; ++i) m.v[i] = -1;
-  m.v[kMatchFields - 1] = 0;
   for (std::string k, v; in >> k && std::getline(in, v);) {
     for (int i = 0; i < kMatchFields; ++i)
-      if (k == std::string("match_") + kMatchNames[i]) m.v[i] = atoi(v.c_str()), found += i < kBotSettings;
+      if (k == std::string("match_") + kMatchNames[i]) m.v[i] = atoi(v.c_str()), found++;
     if (k == "bot_options") {
       Bot b;
       std::istringstream line(v);
@@ -222,7 +221,7 @@ Match read_match(const std::string& text, DWORD at) {
       if (line) m.bots.push_back(b);
     }
   }
-  m.known = found == kBotSettings;
+  m.known = found == kMatchFields - 1;
   return m;
 }
 
@@ -231,15 +230,30 @@ void keep_match(const Match& m) {
   if (static_cast<int32_t>(m.at - g_match.at) >= 0) g_match = m;
 }
 
+// The rules changed on the server when the mark in "rules <mark>" isn't the one of those this game has.
+void follow_rules(const std::string& text) {
+  size_t at = ("\n" + text).find("\nrules ");
+  if (at == std::string::npos) return;
+  std::string mark = text.substr(at + 6, text.find('\n', at) - at - 6), values;
+  EnterCriticalSection(&g_lock);
+  bool same = mark == g_rules_mark;
+  LeaveCriticalSection(&g_lock);
+  if (same || ask("/acr/rules", "", values) != 200) return;
+  rules_set(values);
+  EnterCriticalSection(&g_lock);
+  g_rules_mark = mark;
+  LeaveCriticalSection(&g_lock);
+}
+
 int update(const std::string& change, std::string& text) {
   Profile p;
   p.at = GetTickCount();
   int code = ask("/acr/profile", change, text);
   if (code != 200) return code;
   Match m = read_match(text, p.at);
+  const std::string answer = text;
   std::istringstream in(text);
   bool seen = false;
-  std::string rules;
   for (std::string line; std::getline(in, line);) {
     size_t sp = line.find(' ');
     if (sp == std::string::npos) continue;
@@ -250,7 +264,6 @@ int update(const std::string& change, std::string& text) {
     else if (k == "level") p.level = atoi(v.c_str());
     else if (k == "credits") p.credits = strtoul(v.c_str(), nullptr, 10);
     else if (k == "text") p.text = v;
-    else if (k == "rules") rules = v;
   }
   if (!seen) return 0;
   text = p.text;
@@ -262,15 +275,8 @@ int update(const std::string& change, std::string& text) {
     else g_applied = 0, g_wanted = 0;  // no edits, or the server restarted
   }
   keep_match(m);
-  bool new_rules = rules != g_rules_mark;
   LeaveCriticalSection(&g_lock);
-  std::string values;
-  if (new_rules && !rules.empty() && ask("/acr/rules", "", values) == 200) {
-    rules_set(values);
-    EnterCriticalSection(&g_lock);
-    g_rules_mark = rules;
-    LeaveCriticalSection(&g_lock);
-  }
+  follow_rules(answer);
   return code;
 }
 
@@ -297,6 +303,7 @@ DWORD WINAPI send_match(void* arg) {
     EnterCriticalSection(&g_lock);
     keep_match(m);
     LeaveCriticalSection(&g_lock);
+    follow_rules(text);
   } else {
     CLOG_W("menu: the server did not take the match settings (%d) %s", code, text.c_str());
   }
@@ -426,9 +433,13 @@ std::string differences(const char* const* names, const int* want, const int* no
 void match_change(const int want[kMatchFields]) {
   int now[kMatchFields];
   if (!match_now(now)) return;
-  if (want[kMatchFields - 1] == 1)  // everything else counts from the standard then
-    for (int& v : now) v = v < 0 ? v : -2;
   send_later(differences(kMatchNames, want, now, kMatchFields));
+}
+
+void rules_change(const std::map<uint32_t, int>& want) {
+  std::string change;
+  for (auto& [id, v] : want) change += "&rule." + std::to_string(id) + "=" + (v < 0 ? std::string("std") : std::to_string(v));
+  send_later(change);
 }
 
 void bot_change(const std::string& name, const int want[kBotFields]) {
