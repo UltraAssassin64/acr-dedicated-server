@@ -112,7 +112,9 @@ class Compiler:
             test = self.expression()
             self.take(")")
             yes = self.block()
-            no = self.block() if self.accept("else") else b""
+            no = b""
+            if self.accept("else"):
+                no = self.statement() if self.peek("if") else self.block()
             if no:
                 yes += branch(0x99, len(no))
             return test + b"\x12" + branch(0x9D, len(yes)) + yes + no

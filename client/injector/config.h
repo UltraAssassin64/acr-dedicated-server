@@ -19,7 +19,7 @@ struct InjectorConfig {
   unsigned product_id = 40;                                         // Uplay/Orbit product id of ACR
   std::wstring save_dir = L"acr-saves";                             // relative to the game folder
   bool import_animus_saves = true;                                  // copy orbit\saves on first run
-  bool menu_page = true;                                            // "Levels and Credits" in the game's menu (menu_page.cpp)
+  bool menu_page = true;                                            // "LEVELS AND CREDITS" in the game's menu (menu_page.cpp)
   bool profile_sync = true;                                         // load level/credit changes made on the server (profile.cpp)
   // [Fixes]
   bool cpu_affinity = true;                                         // keep the game off CPU 0

@@ -133,8 +133,8 @@ profile <player> xp 12345
 ```
 
 In the game console, for your own account while you are connected to the server: the same without the
-name (`profile`, `profile level 50 credits 5000`). The client also adds a "Levels and Credits" page to the game's
-Data Hub (F2) > Templar Profile for your own account. `profile_edit` in the ini says who may do that (by
+name (`profile`, `profile level 50 credits 5000`). The client also adds a "LEVELS AND CREDITS" page to the game's
+Data Hub (F2) > Templar Profile for your own account: pick a preset, use left and right, or type a number under "Custom...". `profile_edit` in the ini says who may do that (by
 default players on the same PC or network). The game loads the change within a few seconds, with no
 restart; during a match it waits until you are back in the menus. Players without this repository's
 `dinput8.dll` get it at their next login.

@@ -68,14 +68,14 @@ void on_read_movie(void*, const uint32_t* regs) {
   copy.swap(made);
   args[0] = reinterpret_cast<uint32_t>(copy.data());
   args[1] = static_cast<uint32_t>(copy.size());
-  CLOG_I("menu: added Levels and Credits (Data Hub > Templar Profile)");
+  CLOG_I("menu: added LEVELS AND CREDITS (Data Hub > Templar Profile)");
 }
 
 }  // namespace
 
 void menu_page_install() {
   if (!hook_add(kBindValue, &on_bind, nullptr) || !hook_add(kReadMovie, &on_read_movie, nullptr))
-    CLOG_W("menu: unknown game version, no Levels and Credits page");
+    CLOG_W("menu: unknown game version, no LEVELS AND CREDITS page");
 }
 
 }  // namespace acrc
