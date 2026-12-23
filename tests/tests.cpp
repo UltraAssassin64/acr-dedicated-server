@@ -14,6 +14,7 @@
 #include "bots/forge.h"
 #include "bots/hiding.h"
 #include "bots/move.h"
+#include "bots/learned.h"
 #include "bots/nav.h"
 #include "bots/peer.h"
 #include "core/log.h"
@@ -669,6 +670,14 @@ static void test_forge() {
   CHECK(hide_enter(0x9af91e9b) == std::vector<uint8_t>({4, 0x61, 7, 7, 0, 1, 0x24, 0, 0x9b, 0x1e, 0xf9, 0x9a}));
 }
 
+// What comes with the server reads back whole.
+static void test_learned() {
+  using namespace acr::bots;
+  std::string rhodes = learned_before(0x17ab04f4), juderia = learned_before(0xbc7946e7);
+  CHECK(read_climbs(rhodes).size() == 9 && read_climbs(juderia).size() == 11 && read_spots(juderia).size() == 1);
+  CHECK(rhodes.compare(rhodes.size() - 4, 4, "end\n") == 0 && learned_before(0).empty() && learned_before(0x12345678).empty());
+}
+
 // The game goes on to another map after a match, and may still name the one before.
 static void test_match_map() {
   using namespace acr::bots;
@@ -970,6 +979,7 @@ int main() {
   test_match_map();
   test_spots_and_skill();
   test_forge();
+  test_learned();
   test_climbs();
   test_friend_requests();
   test_internet_addresses();

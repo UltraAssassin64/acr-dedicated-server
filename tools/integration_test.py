@@ -26,7 +26,7 @@ def main():
     os.makedirs(os.path.join(work, "data"), exist_ok=True)
     with open(os.path.join(work, "data", "bots.txt"), "w") as f:
         f.write("# test roster\nEzioAuditore min=40 max=60\nMajorNelson look=Alice skill=hard\n")
-    srv = subprocess.Popen([exe, "-c", os.path.join(work, "acr.ini")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    srv = subprocess.Popen([os.path.abspath(exe), "-c", os.path.join(work, "acr.ini")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=work)
     time.sleep(0.5)
     ok = False
     try:

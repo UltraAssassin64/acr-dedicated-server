@@ -12,6 +12,7 @@
 #include <map>
 #include <random>
 #include "core/log.h"
+#include "bots/learned.h"
 #include "bots/nav.h"
 #include "bots/navgraph.h"
 
@@ -2773,14 +2774,26 @@ static std::string climb_file(const std::string& dir) {
   return (std::filesystem::path(dir) / nav_map().name).string();
 }
 
-// Shared by all bots, one list per map. Kept in <data_dir>/climbs, in a file named like the map's navmesh dump.
+static bool same_climb(const std::vector<std::shared_ptr<const LearnedClimb>>& known, const LearnedClimb& c) {
+  for (auto& k : known)
+    if (std::hypot(k->from[0] - c.from[0], k->from[1] - c.from[1]) < 1.5f &&
+        std::hypot(k->to[0] - c.to[0], k->to[1] - c.to[1]) < 1.5f)
+      return true;
+  return false;
+}
+
+// Shared by all bots, one list per map: those that come with the server, and those players here showed them. Kept in <data_dir>/climbs, in a file named like the map's navmesh dump.
 static std::vector<std::shared_ptr<const LearnedClimb>>& learned_climbs(const std::string& dir) {
   static std::map<std::string, std::vector<std::shared_ptr<const LearnedClimb>>> maps;
   auto [it, first] = maps.try_emplace(nav_map().path());
-  if (first && !dir.empty()) {
-    std::ifstream f(climb_file(dir), std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(f)), {});
-    for (auto& c : read_climbs(text)) it->second.push_back(std::make_shared<LearnedClimb>(c));
+  if (first) {
+    std::string text = learned_before(nav_map().world());
+    if (!dir.empty()) {
+      std::ifstream f(climb_file(dir), std::ios::binary);
+      text.append(std::istreambuf_iterator<char>(f), {});
+    }
+    for (auto& c : read_climbs(text))
+      if (!same_climb(it->second, c)) it->second.push_back(std::make_shared<LearnedClimb>(c));
     if (!it->second.empty()) LOGI("[bot] %zu climbs known on this map from before", it->second.size());
   }
   return it->second;
@@ -2791,11 +2804,7 @@ void Peer::watch_climb(uint32_t player, float x, float y, float z) {
   LearnedClimb c;
   if (!watches_[player].on_position(now_, x, y, z, nav_map().on_main(x, y, z), &c)) return;
   auto& known = learned_climbs(climb_dir_);
-  for (auto& k : known)
-    if (std::hypot(k->from[0] - c.from[0], k->from[1] - c.from[1]) < 1.5f &&
-        std::hypot(k->to[0] - c.to[0], k->to[1] - c.to[1]) < 1.5f)
-      return;
-  if (known.size() >= 200) return;
+  if (same_climb(known, c) || known.size() >= 200) return;
   known.push_back(std::make_shared<LearnedClimb>(c));
   if (!climb_dir_.empty()) {
     std::error_code ec;
@@ -3065,6 +3074,7 @@ static std::vector<HidingSpot>& hiding_spots(const std::string& dir) {
     map = nav_map().path(), spots.clear();
     for (auto& h : nav_map().hay()) spots.push_back({h.x, h.y, h.z, hide_enter(h.id)});
     size_t used = 0;
+    for (auto& s : read_spots(learned_before(nav_map().world()))) add_spot(spots, s), used++;
     if (!dir.empty() && !map.empty()) {
       std::ifstream f((std::filesystem::path(dir) / nav_map().name).string(), std::ios::binary);
       for (auto& s : read_spots({std::istreambuf_iterator<char>(f), {}})) add_spot(spots, s), used++;

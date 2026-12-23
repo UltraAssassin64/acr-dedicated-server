@@ -35,9 +35,29 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/bots/breakers.cpp
   ${ACR_ROOT}/src/bots/hiding.cpp
   ${ACR_ROOT}/src/bots/climbs.cpp
+  ${ACR_ROOT}/src/bots/learned.cpp
   ${ACR_ROOT}/src/bots/skill.cpp
   ${ACR_ROOT}/src/bots/link.cpp
   ${ACR_ROOT}/src/bots/nav.cpp
   ${ACR_ROOT}/src/bots/forge.cpp
   ${ACR_ROOT}/src/app.cpp
 )
+
+# What players showed the bots before (src/bots/learned/*.txt), as byte arrays for src/bots/learned.cpp.
+file(GLOB ACR_LEARNED ${ACR_ROOT}/src/bots/learned/*.txt)
+set(learned_arrays "")
+set(learned_list "")
+set(learned_n 0)
+foreach(file ${ACR_LEARNED})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${file})
+  file(READ ${file} bytes HEX)
+  string(REPLACE "0d0a" "0a" bytes "${bytes}")  # a checkout with Windows line ends
+  string(REGEX REPLACE "(................................)" "\\1\n" bytes "${bytes}")
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${bytes}")
+  string(APPEND learned_arrays "const unsigned char kFile${learned_n}[] = {\n${bytes}};\n")
+  string(APPEND learned_list "{kFile${learned_n}, sizeof kFile${learned_n}}, ")
+  math(EXPR learned_n "${learned_n} + 1")
+endforeach()
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/bots_learned.inc.new "${learned_arrays}const File kFiles[] = {${learned_list}};\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/generated/bots_learned.inc.new ${CMAKE_CURRENT_BINARY_DIR}/generated/bots_learned.inc COPYONLY)
+set_source_files_properties(${ACR_ROOT}/src/bots/learned.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_CURRENT_BINARY_DIR}/generated)
