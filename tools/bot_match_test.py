@@ -164,7 +164,8 @@ def check_abilities(log, env):
         if any(sum(1 for _, on, ability in uses if not on and ability == a) < sum(1 for _, x in ons if x == a) for _, a in ons):
             out["didn't say that an ability ended: %s" % uses] = 1
         bombs = [ability for _, ability in ons if ability in (2364408427, 2364408410, 2308572799)]
-        if len(clouds[18]) != len(bombs) or len(clouds[4]) != len(clouds[18]):
+        lying = bombs.count(2308572799)  # a tripwire bomb nobody walked into is still there at the end
+        if len(clouds[18]) != len(bombs) or not len(clouds[18]) - lying <= len(clouds[4]) <= len(clouds[18]):
             out["wrong number of smoke bombs or firecrackers: %s, %s" % (uses, clouds)] = 1
         if env["SET"] == "escape":
             hits = [ms for ms, _ in calls(30)]
