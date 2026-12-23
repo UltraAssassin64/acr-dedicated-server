@@ -106,11 +106,14 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
+        f.write("bot_near = 40\n")
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
                 100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env else 50))
             flat_map(os.path.join(folder, "flat.txt"))
+        else:
+            f.write("bot_attack = off\n")
         if "CLIMB" in env:
             f.write("bot_climb = on\n")
     if "TUCK" in env:

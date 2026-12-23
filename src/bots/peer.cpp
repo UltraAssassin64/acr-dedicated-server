@@ -2345,7 +2345,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 
 // ---- navmesh brain ----
 
-float Peer::near_ = 40;
+float Peer::near_ = 0;
 bool Peer::attack_ = false;
 bool Peer::focus_ = false;
 bool Peer::climb_ = false;

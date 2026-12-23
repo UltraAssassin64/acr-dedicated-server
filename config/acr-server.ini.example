@@ -77,7 +77,10 @@ bots_fill_to = 0
 # Bot roster file; default <data_dir>/bots.txt
 # bots_file = data/bots.txt
 # Bots kill their target and stun a pursuer they notice (server window: bot attack on|off).
-bot_attack = off
+bot_attack = on
+# off: bots use the whole map. A number: they stay within that many metres of the host, handy for tests
+# (server window: bot near <metres>|off).
+bot_near = off
 # learned: bots repeat the climbs, roof jumps and drops they see players do, and remember them per map.
 # on: also climb wherever else the map allows (no climbing animations there yet). off: on foot only.
 # Server window: bot climb learned|on|off
@@ -85,6 +88,7 @@ bot_climb = learned
 # How good and how willing bots are: easy, normal or hard. Single dials (0-100) can follow, e.g. "hard hide=20":
 # breakers, climbs, hide = how often a chased bot uses a chase breaker, a climb, a hiding spot;
 # check = how often it looks into a hiding spot; notice = how fast it notices a pursuer;
+# stealth = how much care it takes not to run in its target's view (low: it rushes, and is easier to stun);
 # abilities = how often it uses the abilities of its set when they help; reaction = how fast it hits.
 # Server window: bot difficulty easy|normal|hard, bot difficulty hide 80
 bot_difficulty = normal

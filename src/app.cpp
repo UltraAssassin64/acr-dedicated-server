@@ -179,6 +179,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
       if (!set_reward(*e, xp ? &d_->ctx.xp_bonus : &d_->ctx.credits_bonus, &wrong)) LOGW("%s: %s", xp ? "xp_bonus" : "credits_bonus", wrong.c_str());
     }
     bots::Peer::set_attack(c.bot_attack == "on");
+    if (float m = (float)std::atof(c.bot_near.c_str()); m > 0) bots::Peer::set_near((std::max)(10.0f, (std::min)(500.0f, m)));
     bots::Peer::set_climb(c.bot_climb);
     bots::Peer::set_spot_dir((std::filesystem::path(c.data_dir) / "spots").string());
     bots::Skill skill;
