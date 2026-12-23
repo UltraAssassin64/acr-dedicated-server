@@ -35,6 +35,9 @@ RUNS = {
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers the host closed": ({"FIGHT": "kill", "BREAKERS": "shut", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "hit by knives and a smoke bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
 
@@ -89,7 +92,7 @@ def run(server, tmp, n, env, out):
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
-            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d\n" % (100 if "TUCK" in env else 0))
+            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d\n" % (100 if "TUCK" in env else 0, 100 if "SET" in env else 0))
             flat_map(os.path.join(folder, "flat.txt"))
         if "CLIMB" in env:
             f.write("bot_climb = on\n")
@@ -109,7 +112,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot join 1"), (36 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot join 1"), (36 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -139,6 +142,41 @@ def check_climb(log):
         out["the climb's numbers don't go up by one"] = 1
     if any(abs((b[0] - said[0][0]) - (a[0] - told[0][0])) > 350 for a, b in zip(told, said)):
         out["the climb's pace is off"] = 1
+    return out
+
+
+def check_abilities(log, env):
+    """What the bot threw, or what it did when somebody threw something at it."""
+    calls = lambda n: [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == n]
+    clouds = {kind: [ms for ms, who, m in log if who == "R" and m[0] == kind and mm.u32(m, 1) >> 22 == 29] for kind in (18, 4)}
+    out = {}
+    if "SET" in env:
+        uses = []
+        for ms, a in calls(129):
+            f = {name: v for name, _, v in mm.parse_args(129, a)}
+            uses.append((ms, f["on"], f["ability"]))
+        ons = [(ms, ability) for ms, on, ability in uses if on]
+        knives = [ms for ms, ability in ons if ability == 2364408432]
+        if any(sum(1 for _, on, ability in uses if not on and ability == a) < sum(1 for _, x in ons if x == a) for _, a in ons):
+            out["didn't say that an ability ended: %s" % uses] = 1
+        if len(clouds[18]) != len(ons) - len(knives) or len(clouds[4]) != len(clouds[18]):
+            out["wrong number of smoke bombs or firecrackers: %s, %s" % (uses, clouds)] = 1
+        if env["SET"] == "escape":
+            hits = [ms for ms, _ in calls(30)]
+            if not knives or len(hits) != len(knives) or not all(300 < h - k < 800 for h, k in zip(hits, knives)):
+                out["should have thrown knives that hit: %s, %s" % (uses, hits)] = 1
+        elif not clouds[18]:
+            out["threw nothing"] = 1
+    if "USED" in env:
+        slowed = calls(31)
+        if [a.hex() for _, a in slowed] != ["341351e70100c005", "00" * 8] or not 4500 < slowed[1][0] - slowed[0][0] < 5300:
+            out["should have been slowed by the knives for 4.8 s: %s" % slowed] = 1
+        states = [(ms, m[17 + 13]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+        at = {s: ms for ms, s in states}
+        if not {0x19, 0x2b, 0x2c, 0x2d, 0x51, 0x79} <= set(at) or not 2500 < at[0x79] - at[0x51] < 3300:
+            out["should have stumbled, then coughed for 3 s: %s" % states] = 1
+        if not any(who == "R" and m[0] == 2 and m[5:7] == b"\x02\x86" for _, who, m in log):
+            out["never said that it was in the smoke"] = 1
     return out
 
 
@@ -187,7 +225,7 @@ def main():
             wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"))
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
-            elif wanted_stun is not None and (not hits or any(
+            elif wanted_stun is not None and "RUNNER" not in env and (not hits or any(
                     h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > 2.4 for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
@@ -244,6 +282,7 @@ def main():
                     problems["should have hidden until it was pushed out: %s" % moves] = 1
             if "HIDE" in env and not os.path.exists(os.path.join(tmp, str(n), "data", "spots", "flat.txt")):
                 problems["didn't save the hiding spot"] = 1
+            problems.update(check_abilities(log, env))
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]

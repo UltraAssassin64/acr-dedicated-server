@@ -11,6 +11,7 @@ struct Skill {
   int hide = 30;      // chased: how often it runs for a hiding spot, to jump in out of sight
   int check = 50;     // how often it looks into a hiding spot where its target or pursuer may be
   int notice = 50;    // how fast it notices a pursuer: 0 not at all, 50 as recorded so far, 100 twice as fast
+  int abilities = 50; // how often it uses an ability when there is a use for it (0 = never)
   int reaction = 50;  // how fast it hits when it can: 0 slow (1.3-3.5 s to kill), 100 quick (0.3-0.7 s)
 
   // What to multiply the reaction time with.

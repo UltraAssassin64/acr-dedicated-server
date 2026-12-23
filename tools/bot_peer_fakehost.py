@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -87,8 +87,12 @@ SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pi
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
 # FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
+# RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s and a smoke bomb at 21 s.
+RUNNER=os.environ.get("RUNNER"); used=[0]
 FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]
 def fight_step(dt):
+    if RUNNER and hunted[0]:  # round in circles, a little slower than the bot runs
+        a=time.time()*4.0/18; fight_pos[0]=18*math.cos(a); fight_pos[1]=18*math.sin(a)
     if FIGHT!="kill" and bot_pos and hunted[0]:
         dx,dy=bot_pos[-1][0]-fight_pos[0],bot_pos[-1][1]-fight_pos[1]; d=(dx*dx+dy*dy)**.5
         go=min((5.0 if FIGHT=="stun" else 1.7)*dt,max(0,d-1.5))
@@ -291,12 +295,21 @@ while time.time()<t_end:
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
         if FIGHT and el>5 and not hunted[0]:
             hunted[0]=True; print("CONTRACT", FIGHT)
-            if FIGHT=="stun": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
+            if FIGHT=="stun" or RUNNER: rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
             if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,2)],[0x05c00001,0x05c00101,0x05c00201]) if second else contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101])))
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))
+    if t_join and os.environ.get("USED") and bot_pos and jsig is not None:
+        if used[0]==0 and time.time()-t_join>14:
+            used[0]=1; print("KNIVES at the bot")
+            rsend(bytes.fromhex("0a4501070800000100c0000101c0051e00341351e733333340000000400100c005"))
+        if used[0]==1 and time.time()-t_join>21:
+            used[0]=2; print("SMOKE on the bot at", bot_pos[-1])
+            bits="".join(f"{b:08b}" for b in b"\x01\0")+"000"+"".join(f"{b:08b}" for b in b"\x0e\x01"+struct.pack("<hhhI5f",int(bot_pos[-1][0]*200),int(bot_pos[-1][1]*200),256,0x05c00001,3.2,3.2,3.0,0.0,0.65))
+            bits+="0"*(37*8-len(bits))
+            rsend(b"\x12"+struct.pack("<II",0x07400001,HOST)+b"\x02"+int(bits,2).to_bytes(37,"big"))
     if t_join and os.environ.get("RESYNC") and not resynced[0] and time.time()-t_join>26 and jsig is not None:
         resynced[0]=True; print("ASK for a resync"); resync()
     if t_join and os.environ.get("CHASE") and not chased[0] and time.time()-t_join>14 and jsig is not None:

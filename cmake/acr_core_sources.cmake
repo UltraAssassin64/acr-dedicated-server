@@ -30,6 +30,7 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/bots/peer.cpp
   ${ACR_ROOT}/src/bots/move.cpp
   ${ACR_ROOT}/src/bots/fight.cpp
+  ${ACR_ROOT}/src/bots/abilities.cpp
   ${ACR_ROOT}/src/bots/breakers.cpp
   ${ACR_ROOT}/src/bots/hiding.cpp
   ${ACR_ROOT}/src/bots/climbs.cpp

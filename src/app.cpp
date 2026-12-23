@@ -1,4 +1,5 @@
 #include "app.h"
+#include <random>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -69,6 +70,7 @@ struct App::Impl {
   std::deque<std::string> imported;  // guarded by cmd_mu
   void import_maps(const std::string& path);
   void run_command(const std::string& line);
+  const bots::Loadout* bot_set = nullptr;  // `bot set`: every bot gets this one (null = by level)
   void bot_join(std::vector<std::string> args);
   void give_back_skin(uint8_t skin);
   uint8_t take_skin(const std::vector<uint8_t>& locked);
@@ -468,6 +470,19 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.host = host;
     pc.xp = profiles.xp_of(*a);
     pc.level = (uint8_t)profiles.level_of(*a);
+    {
+      int sum = 0, players = 0;
+      if (session)
+        for (uint32_t pid : session->participants)
+          if (const Account* p = ctx.store.by_pid(pid); p && !p->bot) sum += profiles.level_of(*p), players++;
+      int level = bots::playing_level(pc.level, players ? sum / players : 0);
+      std::vector<const bots::Loadout*> taken;
+      for (auto& p : peers) taken.push_back(p->config().loadout);
+      pc.loadout = bot_set ? bot_set : bots::pick_loadout(level, std::random_device{}(), taken);
+      pc.craft = bots::craft_level(level);
+      LOGI("[bot] %s, level %d, plays with the %s set%s", a->name.c_str(), pc.level, pc.loadout->name,
+           pc.craft ? ", crafted" : "");
+    }
     const Account* look = ctx.store.look_of(a);
     if (auto b = look->stats.find(Store::kLookBoard); b != look->stats.end())
       for (int s = 0; s < 5; s++)
@@ -531,7 +546,8 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  bot nav import <the game's multi folder>  "
          "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot climb learned|on|off");
-    LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|reaction <0-100>] ...");
+    LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|abilities|reaction <0-100>] ...");
+    LOGI("          bot set random|<name>: the ability set of the bots that join from now on (%s)", bots::loadout_names().c_str());
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
@@ -623,6 +639,16 @@ void App::Impl::run_command(const std::string& line) {
     }
     bots::Peer::set_skill(skill);
     LOGI("[bot] difficulty: %s", bots::skill_text(skill).c_str());
+  } else if (sub == "set" && !args.empty()) {
+    std::string name;
+    for (auto& a : args) name += (name.empty() ? "" : " ") + a;
+    const bots::Loadout* set = bots::find_loadout(name);
+    if (!set && name != "random") {
+      LOGW("[bot] no set called '%s': random, %s", name.c_str(), bots::loadout_names().c_str());
+      return;
+    }
+    bot_set = set;
+    LOGI("[bot] bots that join from now on play with %s", set ? set->name : "a random set their level allows");
   } else if (sub == "attack") {
     if (!args.empty()) bots::Peer::set_attack(args[0] == "on");
     LOGI("[bot] attacks %s", bots::Peer::attack() ? "on: bots kill their target and stun a pursuer they notice"

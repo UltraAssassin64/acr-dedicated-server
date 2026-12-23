@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "bots/abilities.h"
 #include "bots/climbs.h"
 #include "bots/forge.h"
 #include "bots/hiding.h"
@@ -670,7 +671,61 @@ static void test_spots_and_skill() {
   CHECK(std::fabs(s.delay() - 1.0f) < 0.001f);
 }
 
+// Against what a real player's game sent and showed (positions and session times are the match's own).
+static void test_abilities() {
+  using namespace acr::bots;
+  const uint32_t user = 0x05c00101, victim = 0x05c00001;
+  auto H = [](const char* h) { return acr::bots::unhex(h); };
+  CHECK(ability_args(kAbilitySmoke, true, user) == H("0000b58177460080e00280"));
+  CHECK(ability_args(kAbilitySmoke, false, user) == H("0000358177460080e00280"));
+  CHECK(ability_args(kAbilityFirecrackers, true, user) == H("0000ad0177460080e00280"));
+  CHECK(ability_args(kAbilityKnives, true, user, victim) == H("14000101c0050100c005333333400000a04200000040b80177460080e00280"));
+  CHECK(ability_args(kAbilityKnives, false, user) == H("0000380177460080e00280"));
+  CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
+  CHECK(knife_slow_args(0) == H("0000000000000000") && knife_sound_args(victim) == H("07000100c005"));
+  // The last 21 bits after the values are left over from something else in the game: not compared.
+  auto same = [](std::vector<uint8_t> a, std::vector<uint8_t> b) {
+    if (a.size() != b.size() || a.size() < 3) return false;
+    for (auto* v : {&a, &b}) (*v)[v->size() - 1] = 0, (*v)[v->size() - 2] = 0, (*v)[v->size() - 3] &= 0xe0;
+    return a == b;
+  };
+  auto smoke = H("010001c031c644cb404020203800b9b9898819b9898800000808000000000cccc4c7fa93c0");
+  auto fire = H("010001c069857ecac00020203800a000080820001408000010080000100800000000000000");
+  Cloud c;
+  CHECK(read_cloud(smoke, &c) && c.kind == kSmokeCloud && c.user == user && std::fabs(c.radius - 3.2f) < 0.001f);
+  CHECK(std::fabs(c.seconds - 3) < 0.001f && std::fabs(c.delay - 0.65f) < 0.001f && std::fabs(c.at.z - 1.28f) < 0.02f);
+  CHECK(same(cloud_data(make_cloud(kAbilitySmoke, c.at, user)), smoke));
+  CHECK(read_cloud(fire, &c) && c.kind == kFirecrackerCloud && c.radius == 12 && c.inner == 5);
+  CHECK(same(cloud_data(make_cloud(kAbilityFirecrackers, c.at, user)), fire));
+  CHECK(!read_cloud(H("010001c031"), &c) && !read_cloud({}, &c));
+  CHECK(throw_state(kAbilitySmoke, 0, 0, 0, 0) == H("042607070001180000000000"));
+  CHECK(throw_state(kAbilityFirecrackers, 0, 0, 0, 0) == H("042707070001180000000000"));
+  float dir[3];
+  auto raw = H("0060023f0014b13d0000c033");
+  std::memcpy(dir, raw.data(), 12);
+  CHECK(throw_state(kAbilityKnives, victim, dir[0], dir[1], dir[2]) ==
+        H("042c0718000224010100c005140060023f0014b13d0000c03300000000"));
+  CHECK(smoke_victim_state() == H("04510723000426679df4bc0000000024000000000014000000000000000000000000000000000001"));
+  auto stun = H("86795c0b10c9f14f10138000000040700140");
+  float when, left;
+  auto t = H("e5702c43"), l = H("27c53c40");
+  std::memcpy(&when, t.data(), 4), std::memcpy(&left, l.data(), 4);
+  CHECK(smoke_stun_update(when, left, user) == stun);
+  // Sets: only what the level has unlocked, crafting from 30 on, and never far above the real players.
+  for (int level = 1; level <= 50; level++)
+    for (uint32_t seed = 0; seed < 12; seed++)
+      for (uint32_t id : pick_loadout(level, seed, {})->abilities) CHECK(!id || ability_info(id)->level <= level);
+  CHECK(!pick_loadout(5, 0, {})->abilities[0] && pick_loadout(12, 3, {})->abilities[0] == kAbilityFirecrackers);
+  std::vector<const Loadout*> taken;
+  for (int i = 0; i < 3; i++) taken.push_back(pick_loadout(50, uint32_t(i), taken));
+  CHECK(taken[0] != taken[1] && taken[1] != taken[2] && taken[0] != taken[2] && taken[0]->abilities[1]);
+  CHECK(find_loadout("escape") && find_loadout("ESCAPE ARTIST") == find_loadout("e") && !find_loadout("escapes") && !find_loadout(""));
+  CHECK(craft_level(29) == 0 && craft_level(30) == 1 && craft_level(50) == 2);
+  CHECK(playing_level(50, 10) == 20 && playing_level(12, 50) == 12 && playing_level(40, 0) == 40);
+}
+
 int main() {
+  test_abilities();
   test_spots_and_skill();
   test_forge();
   test_climbs();

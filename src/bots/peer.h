@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "bots/abilities.h"
 #include "bots/breakers.h"
 #include "bots/climbs.h"
 #include "bots/fight.h"
@@ -77,6 +78,8 @@ struct PeerConfig {
   uint32_t xp = 0;
   uint8_t level = 0;
   uint32_t look[5] = {};
+  const Loadout* loadout = nullptr;  // its abilities in this match (null = none)
+  int craft = 0;                     // how far they are crafted, 0..2
   net::Endpoint host;       // the host game's peer socket (port 3074)
   uint32_t session_id = 0x1000;       // the match's game session id: the host refuses any other
   uint32_t game_version = 0x2FD3F198;  // session attribute 100
@@ -296,6 +299,40 @@ class Peer {
   void fight(uint64_t now);
   bool can_hit(uint32_t player, uint64_t now, float reach, float* at, bool stun) const;
   bool in_view(const float* p) const;
+  // abilities
+  struct Ability {
+    const AbilityInfo* info = nullptr;
+    uint64_t ready_at = 0;   // cooldown over
+    uint64_t off_at = 0;     // when to say it ended (0 = not on)
+    uint64_t gone_at = 0;    // when to remove its cloud
+    uint32_t cloud = 0;      // object of the cloud
+  };
+  struct CloudSeen {
+    Cloud cloud;
+    uint64_t from = 0, until = 0;
+    bool done = false;       // had its effect on us
+  };
+  Ability abilities_[2];
+  uint32_t clouds_made_ = 0;
+  std::map<uint32_t, CloudSeen> clouds_;  // by object: everybody's, also our own bots'
+  uint64_t ability_at_ = 0;               // last look for a use
+  std::map<uint32_t, uint64_t> declined_; // ability -> when to think about it again
+  uint64_t throw_at_ = 0;                 // last throw; still until kThrowMs later
+  uint32_t knife_victim_ = 0;
+  int knife_step_ = 0;                    // of our own throw
+  uint64_t knifed_at_ = 0;
+  uint64_t knifed_ms_ = 0;                // how long it slows us
+  int knifed_step_ = 0;                   // of a knife that hit us
+  uint64_t dazed_until_ = 0, dazzled_until_ = 0;  // in smoke (can't move), by firecrackers (can't see)
+  void use_abilities(uint64_t now);
+  void ability_timers(uint64_t now);
+  bool runs(uint32_t player) const;  // by its own state flags
+  void throw_ability(uint64_t now, Ability& a, uint32_t target, const float* at);
+  void on_knives(uint32_t user, float seconds);
+  void on_cloud(uint32_t obj, const Cloud& c);
+  bool throwing(uint64_t now) const { return throw_at_ && now - throw_at_ < 700; }
+  bool out_of_action(uint64_t now) const { return now < dazed_until_; }
+  float pace(uint64_t now) const { return knifed_step_ && now - knifed_at_ < knifed_ms_ ? 0.8f : 1.0f; }
   // climbing and freerunning
   static bool climb_, learn_climbs_;
   static std::string climb_dir_, spot_dir_;

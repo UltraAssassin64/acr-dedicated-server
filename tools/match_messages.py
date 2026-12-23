@@ -132,6 +132,8 @@ LAYOUTS = """
 123 TellServerSpawnIsDone place:t=ref
 124 AnswerSpawnPointToDuplica place:t=ref b:t=u32 c=bit
 125 C2H_SendUpdatedCustomization a:t=u8 b:t=buf
+128 R2A_KnifeSound kind=u16 victim:h=u32
+129 R2M_AbilityActivation data:t=buf on=bit ability:t=u32 user:h=u32
 142 AllocSlot a:t=u32 b:t=u32
 143 FreeSlot a:t=u32
 144 ReserveSlotForNPC a:t=u32 b:t=u32
@@ -141,7 +143,7 @@ LAYOUTS = """
 148 OnTrigger a:t=u32 b:t=u32 c:t=u32 d:t=u32 e:t=ref
 163 U2A_SendAccoladeValuesToAll a:t=u32 b:t=buf
 """
-CLASSES = {3: "station", 19: "member", 23: "player", 24: "npc", 25: "game", 26: "spawns", 28: "sound", 35: "chatter"}
+CLASSES = {3: "station", 19: "member", 23: "player", 24: "npc", 25: "game", 26: "spawns", 28: "sound", 29: "cloud", 30: "abilities", 35: "chatter"}
 WORLD = {5, 18, 24, 37, 38, 39}  # ID ranges, clock, NPCs, benches, haystacks, triggers: not tied to a player's state
 # Follow the contracts or the player's own choices, not the moment they happen in.
 NOT_TIMED = {"own target", "own state abilities", "own state card", "own state qualities"}
