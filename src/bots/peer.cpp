@@ -2816,7 +2816,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     return;
   }
   if (climbing_) {
-    if (!drop_kill(now)) climb_step(now);
+    if (!drop_kill(now) && !grab_kill(now)) climb_step(now);
     return;
   }
   if (leaping_) {
@@ -3806,6 +3806,45 @@ void Peer::revive(uint64_t now) {
 }
 
 // On a roof with its target right below: jumps down onto it.
+// Recorded once: the victim stood on a narrow ledge above, 1.5 m away. No walkable ground there, so only where the climb
+// goes on past that spot; it continues from there afterwards.
+bool Peer::grab_kill(uint64_t now) {
+  float at[3], h;
+  uint32_t t = contract_target_;
+  if (!attacks() || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
+  if (auto d = down_until_.find(t); d != down_until_.end() && now < d->second) return false;
+  if (!player_pos(t, at)) return false;
+  for (const Peer* o : all_peers())
+    if (o->player_ == t && (o->stun_step_ || o->hide_step_ || !o->spawned_)) return false;
+  float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy), up = at[2] - body_.z;
+  if (d < 0.5f || d > 1.8f || up < -0.8f || up > 1.2f || nav_map().height(at[0], at[1], at[2], 0.6f, &h)) return false;
+  const auto& steps = climbing_->steps;
+  size_t on = climb_i_;
+  for (; on < steps.size(); on++) {
+    const ClimbStep& s = steps[on];
+    if (s.method == 41 || s.ms > now - climb_at_ + 4000) return false;
+    if (!s.method && std::hypot(s.x - at[0], s.y - at[1]) < 0.8f && std::fabs(s.z - at[2]) < 0.8f) break;
+  }
+  if (on == steps.size()) return false;
+  float fx = host_fx_, fy = host_fy_;
+  for (const Peer* o : all_peers())
+    if (o->player_ == t) fx = o->body_.fx, fy = o->body_.fy;
+  if (others_.count(t)) fx = others_[t].fx, fy = others_[t].fy;
+  body_.fx = dx / d, body_.fy = dy / d;
+  hit_at_ = now;
+  hit_time_ = session_time(now);
+  hit_victim_ = t, hit_open_ = true;
+  hit_stun_ = false, stun_told_ = true;
+  hit_motion_ = grab_motion();
+  hit_from_[0] = body_.x, hit_from_[1] = body_.y, hit_from_[2] = body_.z;
+  hit_to_[0] = steps[on].x, hit_to_[1] = steps[on].y, hit_to_[2] = steps[on].z;
+  climb_i_ = on;
+  climb_at_ = now + hit_motion_.end_ms - steps[on].ms;
+  send_msgs({rmc_call(0x207, player_, 40, grab_args(t, hit_time_, {body_.x, body_.y, body_.z}, {at[0], at[1], at[2]}, fx, fy))});
+  LOGI("[bot %s] kills %08x on a ledge, from the wall", cfg_.name.c_str(), t);
+  return true;
+}
+
 bool Peer::drop_kill(uint64_t now) {
   float at[3], h;
   uint32_t t = contract_target_;

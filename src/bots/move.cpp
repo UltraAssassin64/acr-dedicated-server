@@ -184,6 +184,8 @@ HitMotion finish_motion() { return {700, 1650, 2000, 0.45f, 2000}; }
 
 HitMotion drop_motion() { return {1100, 1100, 1750, -1.5f, 2300, true}; }
 
+HitMotion grab_motion() { return {830, 1450, 1450, 0, 1450}; }
+
 float drop_height(float from, float to, uint64_t ms) {
   float t = float(ms) / 1000, top = from + 0.47f;
   if (t < 0.3f) return from + 0.47f * std::min(1.0f, t / 0.2f);

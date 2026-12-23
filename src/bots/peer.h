@@ -507,6 +507,7 @@ class Peer {
   float hide_from_[3] = {0, 0, 0};
   void hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s = 0);
   bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < hit_motion_.end_ms; }
+  bool grab_kill(uint64_t now);           // from a climb: the target is on a ledge right next to it
   void hit_step(uint64_t now);            // the attack's animation moves us
   HitMotion hit_motion_;
   float hit_from_[3] = {0, 0, 0}, hit_to_[3] = {0, 0, 0};

@@ -47,6 +47,7 @@ RUNS = {
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "shuts chase breakers with an ability": ({"FIGHT": "kill", "RUNNER": "1", "BREAKERS": "run", "SET": "gatekeeper", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers shut with an ability": ({"FIGHT": "kill", "BREAKERS": "shut", "CLOSURE": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "kills a target on a ledge from the wall": ({"FIGHT": "kill", "LEDGE": "1", "SAVED": "ledge", "HOST_AT": "8,5,3", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "teleports away from its pursuer": ({"FIGHT": "stun", "SET": "ghost", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "disguises itself and leaves a tripwire bomb": ({"FIGHT": "stun", "SET": "trapper", "KEEP": "9", "TAKEN": "42", "SWAP": "48", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -107,6 +108,9 @@ end
 ROOF_CLIMB = SAVED_CLIMB.replace(" 3.00", " 5.00").replace("at 2500 0 9.00 5.00 0.00", "".join(
     "at %d 1 %.2f 5.00 5.00\n" % (2000 + 200 * i, 8 + 0.1 * i) for i in range(1, 30)) + "at 9000 0 9.00 5.00 0.00").replace("say 2500", "say 9000")
 
+# The same more slowly, past somebody at 8, 5.
+LEDGE_CLIMB = SAVED_CLIMB.replace("at 2000", "at 4000").replace(" 2500 ", " 5000 ")
+
 
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
@@ -135,7 +139,7 @@ def run(server, tmp, n, env, out):
     if "SAVED" in env:
         os.makedirs(os.path.join(folder, "data", "climbs"))
         with open(os.path.join(folder, "data", "climbs", "flat.txt"), "w") as f:
-            f.write(ROOF_CLIMB if env["SAVED"] == "roof" else SAVED_CLIMB)
+            f.write({"roof": ROOF_CLIMB, "ledge": LEDGE_CLIMB}.get(env["SAVED"], SAVED_CLIMB))
     dump = os.path.join(folder, "dump.txt")
     with open(os.path.join(folder, "host.txt"), "w") as host_out, open(os.path.join(folder, "server.txt"), "w") as srv_out:
         host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), str(42 + longer)],
@@ -335,6 +339,16 @@ def check_new_moves(log, env):
         said = [a for _, a in calls(42)]
         if len(said) != 1 or len(said[0]) != 15 or said[0][:7].hex() != "0100c005090000" or not 1.2 < struct.unpack_from("<f", said[0], 11)[0] - struct.unpack_from("<f", said[0], 7)[0] < 1.4:
             out["should have helped its teammate up: %s" % [a.hex() for a in said]] = 1
+    if "LEDGE" in env:
+        import math
+        hits = calls(40)
+        if not hits or hits[0][1][18:24].hex() != "162109001090":
+            out["should have killed its target from the wall: %s" % [a.hex() for _, a in hits]] = 1
+        else:
+            up = [p for ms, p in spots if 900 < ms - hits[0][0] < 1400]
+            down = [ms - hits[0][0] for ms, a in calls(41) if a == b"\x01\0\x81" and ms > hits[0][0]]
+            if not up or max(math.dist(p, (8, 5)) for p in up) > 0.8 or not down or not 2000 < down[0] < 3500:
+                out["should have stood on the ledge, then climbed on: %s %s" % (up, down)] = 1
     if env.get("SET") == "ghost":
         cast, state, moved = calls(55), calls(53), calls(27)
         go = [ms for ms, a in state if a == b"\x04"]

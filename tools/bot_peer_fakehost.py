@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 (hands the bot its target when it stands on a roof), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -347,7 +347,7 @@ while time.time()<t_end:
         if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)
-        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") and not os.environ.get("DROP") else 0))
+        if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") and not os.environ.get("DROP") and not os.environ.get("LEDGE") else 0))
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>2.5: tucked[0]=(tucked[0][0],tucked[0][1],bot_pos[-1])
         if TUCK and len(tucked)==1 and len(tucked[0])==3 and tucked[0][2]: pos=(tucked[0][2][0],tucked[0][2][1],0.0)
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>3: tucked.append(1); print("HOST JUMPS IN TOO"); host_transition(1,tucked[0][1])
@@ -361,7 +361,7 @@ while time.time()<t_end:
         if CIVILIANS and not civil[0]:
             civil[0]=True
             for i,(x,y) in enumerate(CIVILIANS): rsend(b"\x12"+struct.pack("<II",0x06000100+i,HOST)+b"\x02\x01"+npc_place(x,y)+b"\0"*24)
-        if FIGHT and (bot_pos and bot_pos[-1][3]>2 if os.environ.get("DROP") else el>5) and not hunted[0]:
+        if FIGHT and (bot_pos and bot_pos[-1][3]>2 if os.environ.get("DROP") or os.environ.get("LEDGE") else el>5) and not hunted[0]:
             hunted[0]=True; print("CONTRACT", FIGHT)
             if FIGHT=="stun" or RUNNER: rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
             if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended

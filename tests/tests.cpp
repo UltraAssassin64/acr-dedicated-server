@@ -971,6 +971,11 @@ static void test_abilities() {
   // Disguise, tripwire bomb, Closure and Morph.
   CHECK(ability_args(kAbilityDisguise, true, user2) == H("0000aa8177460081600280"));
   CHECK(ability_args(kAbilityMorph, true, user2) == H("0000af0177460081600280"));
+  auto grab = H("0101c0052b00d3bd8e43000000000000000016210900109000000000c413852c0003b213112d3d03ff8201000000000100");
+  float grab_s;
+  grab[41]--;  // the game rounds the facing down
+  std::memcpy(&grab_s, &grab[6], 4);
+  CHECK(grab_args(0x05c00101, grab_s, {50.60f, 113.97f, 7.68f}, {50.42f, 115.37f, 8.29f}, -126 / 127.0f, 1 / 127.0f) == grab);
   CHECK(post_respawn_args(-0.39f, 1.7069f * 100, 4.20f, -0.44f, -0.89f, 371643, true).back() == 0x80);
   CHECK(ability_args(kAbilityTripwire, false, user2) == H("00003f834d448081600280"));
   CHECK(ability_sound_args(kClosureSound, user2) == H("0e000102c005"));
