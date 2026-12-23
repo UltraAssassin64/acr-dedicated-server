@@ -2484,7 +2484,7 @@ bool Peer::nav_new_goal(uint64_t now) {
   goal_at_ = now;
   route_.clear();
   route_i_ = 0;
-  if (roll(skill_.climbs) && go_climb(now, nullptr)) return true;
+  if (roll(my_skill().climbs) && go_climb(now, nullptr)) return true;
   float p[3];
   for (int i = 0; i < 10; i++) {
     if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
@@ -2499,9 +2499,9 @@ bool Peer::nav_new_goal(uint64_t now) {
 // Runs from `from`: the spot 25-70 m away that gains the most distance without passing close by it.
 bool Peer::nav_flee(uint64_t now, const float* from) {
   goal_at_ = now;
-  if (roll(skill_.hide) && nav_hide(from)) return true;
-  if (roll(skill_.breakers) && nav_breaker(from)) return true;
-  if (roll(skill_.climbs) && go_climb(now, from)) return true;
+  if (roll(my_skill().hide) && nav_hide(from)) return true;
+  if (roll(my_skill().breakers) && nav_breaker(from)) return true;
+  if (roll(my_skill().climbs) && go_climb(now, from)) return true;
   float p[3], best[3] = {0, 0, 0}, top = -1e9f;
   float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
   for (int i = 0; i < 200; i++) {
@@ -2632,7 +2632,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   } else if (come || hunt) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     // Bots after the same player stop in a row, not inside each other.
-    float stop = attack_ && !come ? 1.2f : 2.5f;
+    float stop = attacks() && !come ? 1.2f : 2.5f;
     for (const Peer* o : all_peers())
       if (o != this && o->placed_ && !o->dead_ && o->chasing_ &&
           (focus_ ? std::hypot(o->body_.x - q[0], o->body_.y - q[1]) + 0.3f < d : o->cfg_.pid < cfg_.pid) &&
@@ -2646,8 +2646,8 @@ void Peer::nav_step(uint64_t now, float dt) {
       stand();
       return;
     }
-    run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f) || (attack_ && d > 3 && runs(contract_target_) && in_view(q)) ||
-          (focus_ && attack_ && d > 3 && real_player(contract_target_));
+    run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f) || (attacks() && d > 3 && runs(contract_target_) && in_view(q)) ||
+          (focus_ && attacks() && d > 3 && real_player(contract_target_));
     // Plan again when the target has moved off the end of the route, at most once a second.
     float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]);
     bool done = route_i_ * 3 >= route_.size();
@@ -3135,12 +3135,12 @@ void Peer::consider_spots(uint64_t now) {
   considered_at_ = now;
   const HidingSpot* pick = nullptr;
   float q[3];
-  if (attack_) {
+  if (attacks()) {
     for (auto& e : hidden_) {
       Hidden& h = e.second;
       if (!h.saw || !h.pursuer || !h.inside || h.considered || !player_pos(e.first, q)) continue;
       h.considered = true;
-      if (!roll(skill_.check)) continue;
+      if (!roll(my_skill().check)) continue;
       for (auto& s : hiding_spots(spot_dir_))
         if (far_from(s, q[0], q[1]) < 1.5f) pick = &s;
     }
@@ -3151,7 +3151,7 @@ void Peer::consider_spots(uint64_t now) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     bool unsure = hides ? !h->second.saw : !in_view(q);
     if (!hides || d >= 15) looks_ = 0;
-    if (unsure && d < 15 && (roll(hides ? skill_.check : skill_.check / 5) || (hides && skill_.check >= 50 && ++looks_ >= 3))) {
+    if (unsure && d < 15 && (roll(hides ? my_skill().check : my_skill().check / 5) || (hides && my_skill().check >= 50 && ++looks_ >= 3))) {
       looks_ = 0;
       // Any known spot nearby will do: the bot doesn't know which one.
       std::vector<const HidingSpot*> near;
@@ -3349,7 +3349,7 @@ void Peer::fight(uint64_t now) {
   float dt = std::min(0.5f, float(now - fight_at_) / 1000.0f);
   if (now - fight_at_ < 100 || top_pace(now) <= 0) return;
   fight_at_ = now;
-  if (!attack_ || !spawned_ || dead_ || stun_step_ || out_of_action(now) || now < dazzled_until_ || throwing(now) || hide_step_ || leaping_ || climbing_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
+  if (!attacks() || !spawned_ || dead_ || stun_step_ || out_of_action(now) || now < dazzled_until_ || throwing(now) || hide_step_ || leaping_ || climbing_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
     strike_at_ = 0;
     suspects_.clear();
     noticed_.clear();
@@ -3383,7 +3383,7 @@ void Peer::fight(uint64_t now) {
         if (o->player_ == c.first) s.running = o->running_;
     }
     Suspicion& su = suspects_[c.first];
-    su.see(s, me, dt * float(skill_.notice) / 50.0f);
+    su.see(s, me, dt * float(my_skill().notice) / 50.0f);
     if (c.first == chaser_ || (focus_ && s.in_view && real_player(c.first))) su.chased();
     bool sure = su.level() >= 0.6f;
     if (sure != noticed_[c.first]) {
@@ -3421,7 +3421,7 @@ void Peer::fight(uint64_t now) {
   if (!strike_at_ || strike_victim_ != victim) {
     seed_ = seed_ * 1103515245u + 12345u;
     strike_victim_ = victim;
-    strike_at_ = focus_ && real_player(victim) ? now + 100 : now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * skill_.delay());
+    strike_at_ = focus_ && real_player(victim) ? now + 100 : now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * my_skill().delay());
     return;
   }
   if (now < strike_at_) return;
@@ -3434,7 +3434,7 @@ void Peer::fight(uint64_t now) {
 bool Peer::poison(uint64_t now, uint32_t victim, const float* at) {
   for (auto& a : abilities_) {
     if (!a.info || a.info->id != kAbilityPoison || now < a.ready_at || hidden_.count(victim)) continue;
-    if (std::hypot(at[0] - body_.x, at[1] - body_.y) > a.info->strength || !roll(skill_.abilities)) continue;
+    if (std::hypot(at[0] - body_.x, at[1] - body_.y) > a.info->strength || !roll(my_skill().abilities)) continue;
     a.ready_at = now + uint64_t(a.info->cooldown * 1000);
     a.off_at = now + a.info->on_ms;
     poison_until_ = now + uint64_t(a.info->seconds * 1000) + 1000;  // the host's answer takes a moment
@@ -3458,7 +3458,7 @@ void Peer::use_abilities(uint64_t now) {
   ability_at_ = now;
   if (!cfg_.loadout) return;
   for (int i = 0; i < 2; i++) abilities_[i].info = ability_info(cfg_.loadout->abilities[i], cfg_.craft);
-  if (!attack_ || skill_.abilities <= 0 || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ ||
+  if (!attacks() || my_skill().abilities <= 0 || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ ||
       !contracts_ok_ || cfg_.pose != 0 || throwing(now) || out_of_action(now) || now < dazzled_until_ || busy_hitting(now) ||
       now - spawned_at_ < 8000 || now - respawned_at_ < 4000)
     return;
@@ -3514,7 +3514,7 @@ void Peer::use_abilities(uint64_t now) {
       else if (hunting && flees && td > 2 && td < 9) at = contract_target_, where = t;
     }
     if (!at) continue;
-    if (!roll(skill_.abilities)) {  // not this time: think again in a while
+    if (!roll(my_skill().abilities)) {  // not this time: think again in a while
       declined_[a.info->id] = now + 5000;
       continue;
     }
@@ -3596,7 +3596,7 @@ void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
     if (a.user == player_) continue;
     if (a.id == kAbilityDisguise) {
       disguised.insert(a.user);
-      if (!disguised_.count(a.user)) disguised_[a.user] = !roll(skill_.notice);
+      if (!disguised_.count(a.user)) disguised_[a.user] = !roll(my_skill().notice);
     } else if (a.id == kAbilityClosure) {
       closing.insert(a.user);
       if (closing_.count(a.user)) continue;

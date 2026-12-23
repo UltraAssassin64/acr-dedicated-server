@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <optional>
 #include <memory>
 #include <set>
 #include <string>
@@ -108,6 +109,9 @@ struct PeerConfig {
   int pose = 0;
   bool give_back_npcs = true;  // migrate objects the host hands us straight back
   uint32_t delay_ms = 0;
+  // This bot's own difficulty and `bot attack`; unset = what holds for all bots.
+  std::optional<Skill> skill;
+  std::optional<bool> attack;
   int slot = 0;                // bot number in the match (spreads the bodies out)       // wait before joining (several bots join one after another)
 };
 
@@ -125,6 +129,7 @@ class Peer {
   bool finished() const { return state_ == State::Gone; }
   bool was_in_match() const { return spawned_; }
   void set_pose(int p) { cfg_.pose = p; }
+  void set_own(const std::optional<Skill>& skill, const std::optional<bool>& attack) { cfg_.skill = skill, cfg_.attack = attack; }
   // Calls the bot to the host's player: runs there, or (now_here) appears 8-15 m away.
   void come(bool now_here);
   // All bots spawn and stroll within this many metres of the host (0 = anywhere).
@@ -399,6 +404,8 @@ class Peer {
   static bool climb_, learn_climbs_;
   static std::string climb_dir_, spot_dir_;
   static Skill skill_;
+  const Skill& my_skill() const { return cfg_.skill ? *cfg_.skill : skill_; }
+  bool attacks() const { return cfg_.attack.value_or(attack_); }
   bool roll(int percent);  // true that often
   std::map<uint32_t, ClimbWatch> watches_;            // by player handle
   std::set<const LearnedClimb*> tried_;

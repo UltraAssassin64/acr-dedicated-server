@@ -1,4 +1,6 @@
 #include "app.h"
+#include <map>
+#include <optional>
 #include <random>
 #include <algorithm>
 #include <cctype>
@@ -71,6 +73,13 @@ struct App::Impl {
   void import_maps(const std::string& path);
   void run_command(const std::string& line);
   const bots::Loadout* bot_set = nullptr;  // `bot set`: every bot gets this one (null = by level)
+  struct BotOptions {
+    std::optional<bots::Skill> skill;
+    std::optional<bool> attack;
+    const bots::Loadout* set = nullptr;
+  };
+  std::map<uint32_t, BotOptions> bot_options;  // by bot account: what differs from the settings for all bots
+  void bot_option(const std::vector<std::string>& args);
   void bot_join(std::vector<std::string> args);
   void give_back_skin(uint8_t skin);
   uint8_t take_skin(const std::vector<uint8_t>& locked);
@@ -413,6 +422,60 @@ uint8_t App::Impl::take_skin(const std::vector<uint8_t>& locked) {
   return 0;
 }
 
+// One bot's own settings: bot options <name> [reset | easy|normal|hard|<dial> <0-100> ... | attack on|off | set <name>].
+void App::Impl::bot_option(const std::vector<std::string>& args) {
+  const Account* a = args.empty() ? nullptr : ctx.store.by_name(args[0]);
+  if (!a || !a->bot) {
+    LOGW("[bot] bot options <name> ...: %s", args.empty() ? "which bot?" : (args[0] + " is not a bot").c_str());
+    return;
+  }
+  BotOptions o = bot_options[a->pid];
+  std::string dials;
+  auto word = [&](size_t i) {
+    std::string w = i < args.size() ? args[i] : "";
+    for (auto& c : w) c = (char)std::tolower((unsigned char)c);
+    return w;
+  };
+  for (size_t i = 1; i < args.size(); i++) {
+    std::string w = word(i);
+    if (w == "reset") {
+      o = {};
+    } else if (w == "attack") {
+      std::string v = word(++i);
+      if (v != "on" && v != "off") {
+        LOGW("[bot] attack on or off?");
+        return;
+      }
+      o.attack = v == "on";
+    } else if (w == "set") {  // the rest of the line: names have spaces
+      std::string name;
+      for (i++; i < args.size(); i++) name += (name.empty() ? "" : " ") + args[i];
+      o.set = bots::find_loadout(name);
+      if (!o.set && name != "random") {
+        LOGW("[bot] no set called '%s': random, %s", name.c_str(), bots::loadout_names().c_str());
+        return;
+      }
+    } else {
+      dials += args[i] + " ";
+    }
+  }
+  if (!dials.empty()) {
+    bots::Skill skill = o.skill.value_or(bots::Peer::skill());
+    std::string wrong;
+    if (!bots::set_skill(dials, &skill, &wrong)) {
+      LOGW("[bot] %s", wrong.c_str());
+      return;
+    }
+    o.skill = skill;
+  }
+  bot_options[a->pid] = o;
+  for (auto& p : peers)
+    if (p->config().pid == a->pid) p->set_own(o.skill, o.attack);
+  LOGI("[bot] %s: difficulty %s%s; attacks %s; set %s", a->name.c_str(), bots::skill_text(o.skill.value_or(bots::Peer::skill())).c_str(),
+       o.skill ? "" : " (as all bots)", o.attack ? (*o.attack ? "on" : "off") : "as all bots",
+       o.set ? (std::string(o.set->name) + ", from its next match on").c_str() : "random");
+}
+
 void App::Impl::bot_join(std::vector<std::string> args) {
   net::Endpoint host;
   uint32_t host_pid = 0;
@@ -506,6 +569,11 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.delay_ms = (uint32_t)(i * 2500);
     pc.pose = bot_pose;
     pc.slot = int(peers.size());
+    if (auto o = bot_options.find(a->pid); o != bot_options.end()) {
+      pc.skill = o->second.skill;
+      pc.attack = o->second.attack;
+      if (o->second.set) pc.loadout = o->second.set;
+    }
     if (bot_logs) pc.log_path = "bot-" + a->name + ".peerlog.txt";
     auto peer = std::make_unique<bots::Peer>(pc);
     if (!peer->start()) {
@@ -548,6 +616,7 @@ void App::Impl::run_command(const std::string& line) {
          "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot focus on|off  bot climb learned|on|off");
     LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|abilities|reaction <0-100>] ...");
     LOGI("          bot set random|<name>: the ability set of the bots that join from now on (%s)", bots::loadout_names().c_str());
+    LOGI("          bot options <name> [easy|normal|hard|<dial> <0-100>] [attack on|off] [set <name>|random] | reset: one bot's own settings");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
@@ -639,6 +708,8 @@ void App::Impl::run_command(const std::string& line) {
     }
     bots::Peer::set_skill(skill);
     LOGI("[bot] difficulty: %s", bots::skill_text(skill).c_str());
+  } else if (sub == "options") {
+    bot_option(args);
   } else if (sub == "set" && !args.empty()) {
     std::string name;
     for (auto& a : args) name += (name.empty() ? "" : " ") + a;
