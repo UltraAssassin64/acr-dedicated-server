@@ -220,7 +220,9 @@ int forge_import(const std::string& path, const std::string& dir, const std::fun
   std::error_code ec;
   std::vector<fs::path> files;
   if (fs::is_directory(path, ec)) {
-    for (auto& e : fs::directory_iterator(path, ec))
+    // The game's own folder: its files are the single player's, some with the names of multiplayer maps.
+    fs::path from = fs::is_directory(fs::path(path) / "multi", ec) ? fs::path(path) / "multi" : fs::path(path);
+    for (auto& e : fs::directory_iterator(from, ec))
       if (e.is_regular_file() && e.path().extension() == ".forge") files.push_back(e.path());
     std::sort(files.begin(), files.end());
   } else {
@@ -237,6 +239,10 @@ int forge_import(const std::string& path, const std::string& dir, const std::fun
     }
     if (!m.triangles) {
       LOGI("[nav] %s has no navmesh", name.c_str());
+      continue;
+    }
+    if (!m.breakers && !m.hay) {
+      LOGI("[nav] %s has no chase breakers and no hay: not a multiplayer map, left out", name.c_str());
       continue;
     }
     if (name.rfind("DataPC_", 0) == 0) name = name.substr(7);

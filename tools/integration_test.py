@@ -242,6 +242,19 @@ def main():
         for _ in range(50):
             if "credits 41\n" in profile("name=Alice")[1]: break
             time.sleep(0.1)
+        # The BOTS page: the settings come with the profile, changes go to /acr/match
+        t = profile("name=Alice")[1]
+        assert "match_bots -1\nmatch_difficulty 1\nmatch_attack 0\nmatch_near 40\nmatch_xp 100\nmatch_credits 100\n" in t, t
+        code, t = profile("name=Alice&bots=0&difficulty=2&attack=1&near=0&xp=205&credits=50", what="match")
+        assert code == 200 and t == "match_bots -1\nmatch_difficulty 2\nmatch_attack 1\nmatch_near 0\nmatch_xp 205\nmatch_credits 50\n", t
+        assert profile("name=Alice&bots=8", what="match")[0] == 400 and profile("name=Alice&xp=x", what="match")[0] == 400
+        assert profile("name=Alice&bots=1", console=False, what="match")[0] == 403 and profile("name=Nobody&bots=1", what="match")[0] == 403
+        assert profile("name=Alice&difficulty=1&attack=0&near=40&xp=100&credits=100", what="match")[0] == 200
+        r = R(a.call(42, 1, u32(1, 0))); r.u32(); mine = r.u32()
+        for n in (2, 1, 0):
+            t = profile("name=Alice&bots=%d" % n, what="match")[1]
+            assert "match_bots %d\n" % n in t, t
+        a.call(42, 23, u32(1, mine))
         # Level and prestige are XP: 9000 XP is the last level here, each further 9000 a prestige
         t = profile("name=Alice&level=3")[1]
         assert "xp 3000\nlevel 3\nprestige -1\n" in t and "level 3, prestige 0" in t, t

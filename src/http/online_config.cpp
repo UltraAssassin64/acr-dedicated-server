@@ -136,8 +136,8 @@ void OnlineConfigServer::respond(Client& c) {
   // What a game with our client asks or tells about itself.
   auto question = path.find('?');
   const std::string what = path.substr(0, question);
-  const auto& answer = what == "/acr/breakers" ? on_breakers : on_profile;
-  const bool from_game = question != std::string::npos && answer && (what == "/acr/profile" || what == "/acr/breakers");
+  const auto& answer = what == "/acr/breakers" ? on_breakers : what == "/acr/match" ? on_match : on_profile;
+  const bool from_game = question != std::string::npos && answer && (what == "/acr/profile" || what == "/acr/breakers" || what == "/acr/match");
   if (from_game) {
     // The header keeps web pages from changing a profile: a browser won't send it to another site.
     std::string head = c.buf;

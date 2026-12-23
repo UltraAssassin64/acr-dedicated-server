@@ -49,6 +49,8 @@ bool parse_number(const std::string& s, uint32_t max, uint32_t& v) {
   return x <= max;
 }
 
+}  // namespace
+
 std::map<std::string, std::string> parse_query(const std::string& q) {
   std::map<std::string, std::string> m;
   size_t i = 0;
@@ -71,7 +73,9 @@ std::map<std::string, std::string> parse_query(const std::string& q) {
   return m;
 }
 
-}  // namespace
+bool edit_allowed(const std::string& mode, uint32_t client_ip) {
+  return mode == "on" || (mode == "local" && net::is_lan_ipv4(client_ip));
+}
 
 std::vector<uint32_t> read_level_table(const std::vector<uint8_t>& gs) {
   // Directory: 48-byte records (40-byte name, 8 digits of size), then a 48-byte terminator, then the entries.
@@ -212,6 +216,10 @@ Account* ProfileEditor::caller(const std::string& name, uint32_t client_ip) cons
   return a && !a->bot && ctx_.is_online(a->pid) && ctx_.ip_of(a->pid) == client_ip ? a : nullptr;
 }
 
+const Account* ProfileEditor::asker(const std::string& query, uint32_t client_ip) const {
+  return caller(parse_query(query)["name"], client_ip);
+}
+
 std::string ProfileEditor::breakers(const std::string& query, uint32_t client_ip, int& code) {
   auto q = parse_query(query);
   Account* a = caller(q["name"], client_ip);
@@ -239,8 +247,7 @@ std::string ProfileEditor::http(const std::string& query, uint32_t client_ip, bo
   for (const char* field : {"xp", "level", "prestige", "credits"}) {
     auto it = q.find(field);
     if (it == q.end()) continue;
-    const std::string& mode = ctx_.cfg.profile_edit;
-    if (!may_edit || !(mode == "on" || (mode == "local" && net::is_lan_ipv4(client_ip)))) {
+    if (!may_edit || !edit_allowed(ctx_.cfg.profile_edit, client_ip)) {
       code = 403;
       return "error this server does not let you edit your profile (profile_edit in acr-server.ini)\n";
     }

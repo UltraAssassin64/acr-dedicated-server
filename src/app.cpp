@@ -72,6 +72,10 @@ struct App::Impl {
   std::deque<std::string> imported;  // guarded by cmd_mu
   void import_maps(const std::string& path);
   void run_command(const std::string& line);
+  // What the game's BOTS page shows, and GET /acr/match?name=<player>&bots=<n>&difficulty=<0-2>&... from it.
+  int bots_in_match() const;
+  std::string match_text() const;
+  std::string match_change(const std::string& query, uint32_t ip, bool may_edit, int& code);
   const bots::Loadout* bot_set = nullptr;  // `bot set`: every bot gets this one (null = by level)
   struct BotOptions {
     std::optional<bots::Skill> skill;
@@ -143,7 +147,13 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   d_->ctx.secure = d_->secure.get();
   d_->http = std::make_unique<OnlineConfigServer>(c);
   d_->http->on_profile = [this](const std::string& query, uint32_t ip, bool console, int& code) {
-    return d_->profiles.http(query, ip, console, code);
+    std::string text = d_->profiles.http(query, ip, console, code);
+    // The game asks for this every few seconds: its match settings page shows what came with it.
+    if (code == 200 && edit_allowed(d_->ctx.cfg.match_edit, ip)) text += d_->match_text();
+    return text;
+  };
+  d_->http->on_match = [this](const std::string& query, uint32_t ip, bool console, int& code) {
+    return d_->match_change(query, ip, console, code);
   };
   d_->http->on_breakers = [this](const std::string& query, uint32_t ip, bool, int& code) {
     return d_->profiles.breakers(query, ip, code);
@@ -589,6 +599,70 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     if (session) session->participants.insert(a->pid);
     peers.push_back(std::move(peer));
   }
+}
+
+// Also those on their way in; not those leaving.
+int App::Impl::bots_in_match() const {
+  int n = 0;
+  for (auto& p : peers) n += !p->leaving();
+  for (auto& r : retries) n += r.at != UINT64_MAX;
+  return n;
+}
+
+static const char* const kLevels[] = {"easy", "normal", "hard"};
+
+std::string App::Impl::match_text() const {
+  bool match = false;
+  for (auto& kv : ctx.sessions->all) match |= kv.second.type == 1 && kv.second.host && ctx.is_online(kv.second.host);
+  int level = 3;  // dials of its own
+  for (int i = 0; i < 3; i++) {
+    bots::Skill s;
+    std::string wrong;
+    if (bots::set_skill(kLevels[i], &s, &wrong) && bots::skill_text(s) == bots::skill_text(bots::Peer::skill())) level = i;
+  }
+  auto line = [](const char* name, int v) { return std::string("match_") + name + " " + std::to_string(v) + "\n"; };
+  return line("bots", match ? bots_in_match() : -1) + line("difficulty", level) + line("attack", bots::Peer::attack()) +
+         line("near", int(bots::Peer::near_host() + 0.5f)) + line("xp", int(ctx.xp_bonus.times * 100 + 0.5)) +
+         line("credits", int(ctx.credits_bonus.times * 100 + 0.5));
+}
+
+std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool may_edit, int& code) {
+  const Account* who = profiles.asker(query, ip);
+  code = 403;
+  if (!who) return "error you are not signed in to this server under that name\n";
+  if (!may_edit || !edit_allowed(ctx.cfg.match_edit, ip))
+    return "error this server does not let you change the match settings (match_edit in acr-server.ini)\n";
+  auto q = parse_query(query);
+  std::map<std::string, int> want;
+  code = 400;
+  const std::pair<const char*, int> fields[] = {{"bots", 7}, {"difficulty", 2}, {"attack", 1}, {"near", 500}, {"xp", 10000}, {"credits", 10000}};
+  for (auto& [name, most] : fields) {
+    auto it = q.find(name);
+    if (it == q.end()) continue;
+    const std::string& v = it->second;
+    if (v.empty() || v.size() > 6 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); }) || std::atoi(v.c_str()) > most)
+      return std::string("error ") + name + " must be 0 to " + std::to_string(most) + "\n";
+    want[name] = std::atoi(v.c_str());
+  }
+  code = 200;
+  if (!want.empty()) LOGI("[bot] match settings from %s's game:", who->name.c_str());
+  // Settings first: bots that join now start with them.
+  auto has = [&](const char* name) { return want.count(name) != 0; };
+  if (has("difficulty")) run_command(std::string("bot difficulty ") + kLevels[want["difficulty"]]);
+  if (has("attack")) run_command(want["attack"] ? "bot attack on" : "bot attack off");
+  if (has("near")) run_command("bot near " + (want["near"] ? std::to_string(want["near"]) : std::string("off")));
+  for (const char* what : {"xp", "credits"})
+    if (has(what)) run_command(std::string("bonus ") + what + " " + std::to_string(want[what] / 100) + (want[what] % 100 < 10 ? ".0" : ".") + std::to_string(want[what] % 100));
+  if (has("bots")) {
+    int more = want["bots"] - bots_in_match();
+    if (more > 0) run_command("bot join " + std::to_string(more));
+    // The last ones in go first, and those still waiting to get in before them.
+    for (size_t i = retries.size(); i-- > 0 && more < 0;)
+      if (retries[i].at != UINT64_MAX) give_back_skin(retries[i].cfg.skin), retries.erase(retries.begin() + i), more++;
+    for (size_t i = peers.size(); i-- > 0 && more < 0;)
+      if (!peers[i]->leaving()) peers[i]->leave(), more++;
+  }
+  return match_text();
 }
 
 void App::Impl::import_maps(const std::string& path) {

@@ -23,6 +23,8 @@ class NavMap {
   // Read from the game's own files (bot nav import): then the map's hiding spots are known too.
   bool imported() const { return world_ != 0; }
   uint32_t world() const { return world_; }
+  // Read from a file of the single player, as older servers did when given the game's own folder.
+  bool single_player() const { return imported() && !things_; }
   // Hay a character jumps into at its very place. Not the stores: their hay lies somewhere inside.
   struct Hay {
     uint32_t id;
@@ -59,6 +61,7 @@ class NavMap {
   std::vector<int> wcomp_;  // walk-only connected part per triangle (walk + seam links)
   int main_walk_ = -1;
   uint32_t world_ = 0;
+  int things_ = 0;  // chase breakers and hay
   std::vector<Hay> hay_;
   std::string path_;
 };

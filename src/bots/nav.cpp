@@ -84,6 +84,10 @@ int nav_load(const std::string& p) {
       v.erase(old);
     }
     if (!m->load(f)) continue;
+    if (m->single_player()) {
+      LOGW("[nav] %s is of the single player, so it isn't used. For the multiplayer maps: bot nav import <game folder>\\multi", f.c_str());
+      continue;
+    }
     n++;
     // A map read from the game's files takes the place of a dump of the same map, and keeps its name and id.
     auto same = std::find_if(v.begin(), v.end(), [&](auto& o) { return o->imported() != m->imported() && m->same_ground(*o); });
@@ -235,6 +239,7 @@ bool NavMap::load(const std::string& path) {
       std::string name;
       if (!(s >> std::hex >> b.id >> b.x >> b.y >> b.z >> name)) continue;
       b.world = world_;
+      things_++;
       if (w == "breaker") learn_breaker(b);
       else if (name.find("Store") == std::string::npos) hay_.push_back({b.id, b.x, b.y, b.z});
     } else if (w == "mgr") {

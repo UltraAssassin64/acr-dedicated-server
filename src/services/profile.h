@@ -26,6 +26,11 @@ struct LevelTable {
   uint32_t xp_for_prestige(int prestige) const { return xp.back() * (uint32_t)(prestige + 1); }
 };
 
+// "a=1&b=2" as names and values, %-escapes undone.
+std::map<std::string, std::string> parse_query(const std::string& q);
+// Whether a setting such as profile_edit (off, local, on) lets a player at this address in.
+bool edit_allowed(const std::string& mode, uint32_t client_ip);
+
 // Changes a player's XP (level, prestige) and credits while the server runs. Used by `profile` in
 // the server window (any player) and by the game console's `profile` through GET /acr/profile (the
 // player's own account). Games with our injector poll that address and load a change without a restart.
@@ -45,6 +50,9 @@ class ProfileEditor {
   // player: online, connected from the same address. `may_edit` is false for requests that no game
   // console sent. Returns the reply text; code is the HTTP status.
   std::string http(const std::string& query, uint32_t client_ip, bool may_edit, int& code);
+
+  // The player whose game sent `query`, null if it isn't signed in from that address.
+  const Account* asker(const std::string& query, uint32_t client_ip) const;
 
   // GET /acr/breakers?name=<player>&world=<hex>&list=<id,x,y,z;...>: where the chase breakers of that
   // player's match are, for the bots. Same check of who asks.

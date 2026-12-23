@@ -127,6 +127,7 @@ class Peer {
   void poll(uint64_t now_ms);      // receive + timers
   void leave();                    // DELETE our objects, DISCONNECT
   bool finished() const { return state_ == State::Gone; }
+  bool leaving() const { return state_ >= State::Leaving; }
   bool was_in_match() const { return spawned_; }
   void set_pose(int p) { cfg_.pose = p; }
   void set_own(const std::optional<Skill>& skill, const std::optional<bool>& attack) { cfg_.skill = skill, cfg_.attack = attack; }
@@ -134,6 +135,7 @@ class Peer {
   void come(bool now_here);
   // All bots spawn and stroll within this many metres of the host (0 = anywhere).
   static void set_near(float m) { near_ = m; }
+  static float near_host() { return near_; }
   // Bots kill their target and stun a pursuer they have noticed (off: they only walk up to it).
   static void set_attack(bool on) { attack_ = on; }
   static bool attack() { return attack_; }

@@ -664,9 +664,11 @@ static void test_match_map() {
     f << "# navmesh dump\nworld " << world << " test\nmgr 0 id 1\nmesh 0\n";
     for (int i = 0; i < 4; i++) f << "v " << (i & 1 ? to : from) << " " << (i & 2 ? to : from) << " 5\n";
     f << "t\nt\ni 0 1 3 0 3 2\n";
+    if (world != 33) f << "breaker " << world << " " << to << " " << to << " 5 door\n";
   };
   square("one.txt", 11, 0, 40);
   square("two.txt", 22, 30, 90);
+  square("solo.txt", 33, 0, 90);  // no chase breakers, no hay: a single player map
   std::ofstream((dir / "maps.txt").string()) << "777 one.txt\n";
   CHECK(nav_load(dir.string()) == 2);
   auto on = [] { return nav_map().world(); };

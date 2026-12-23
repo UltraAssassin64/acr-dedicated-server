@@ -49,6 +49,7 @@ Config Config::from_map(const std::map<std::string, std::string>& kv) {
   get("xp_bonus", c.xp_bonus);
   get("credits_bonus", c.credits_bonus);
   get("profile_edit", c.profile_edit);
+  get("match_edit", c.match_edit);
   get("news_title", c.news_title);
   get("news_body", c.news_body);
   get("news_url", c.news_url);

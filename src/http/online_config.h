@@ -14,6 +14,7 @@ namespace acr {
 //     the game's bootstrap request: JSON list the client reads its server addresses from.
 //   GET /acr/client/manifest.txt and /acr/client/<file>
 //     client files for acr-launcher, when client_files_dir is set.
+//   GET /acr/match?name=<player>...
 //   GET /acr/profile?name=<player>...
 //     a player's own level, prestige, XP and credits (services/profile.h).
 class OnlineConfigServer {
@@ -34,6 +35,8 @@ class OnlineConfigServer {
   std::function<std::string(const std::string&, uint32_t, bool, int&)> on_profile;
   // Answers /acr/breakers, a game's list of its match's chase breakers (services/profile.h).
   std::function<std::string(const std::string&, uint32_t, bool, int&)> on_breakers;
+  // Answers /acr/match, the match settings page of the game's menu.
+  std::function<std::string(const std::string&, uint32_t, bool, int&)> on_match;
  private:
   struct Client {
     std::string buf;
