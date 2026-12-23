@@ -1493,6 +1493,7 @@ void Peer::forget_match() {
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
   clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear();
+  teleport_step_ = 0;
   throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = 0;
   costume_at_ = 0, costume_on_ = false;
   watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
@@ -1958,6 +1959,7 @@ void Peer::timers(uint64_t now) {
     fight(now);
     use_abilities(now);
     ability_timers(now);
+    teleport_timer(now);
     bit_field(now);
     // m_uploadQualities (ds2 member 16) every 10 s, as the Deck did all match long.
     if (spawned_ && now - qualities_at_ >= 10000) {
@@ -2194,8 +2196,8 @@ const char* game_message_name(uint16_t id) {
 }
 
 // S2C_PostRespawn (RMC 27 on our player, flags 207), as the Deck sent it after TellServerSpawnIsDone:
-// {s16 x*100, s16 y*100, u16 z*100+1, s16 fx*100, s16 fy*100, u16 1, u32 time ms, u32 0, u8 0}.
-std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms) {
+// {s16 x*100, s16 y*100, u16 z*100+1, s16 fx*100, s16 fy*100, u16 1, u32 time ms, u32 0, 1 bit: by the ability Teleport}.
+std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms, bool teleport) {
   std::vector<uint8_t> a;
   auto s16 = [&](double v) { put16(a, uint16_t(int16_t(std::max(-32768.0, std::min(32767.0, std::round(v)))))); };
   s16(x * 100.0);
@@ -2206,7 +2208,7 @@ std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, floa
   put16(a, 1);
   put32(a, time_ms);
   put32(a, 0);
-  a.push_back(0);
+  a.push_back(teleport ? 0x80 : 0);
   return a;
 }
 
@@ -2650,6 +2652,7 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
 }
 
 float Peer::top_pace(uint64_t now) const {
+  if (teleport_step_) return 0;
   float top = knifed_step_ ? knifed_speed(now - knifed_at_, knifed_ms_) : 100;
   if (throwing(now) && throw_knives_) top = std::min(top, 3.0f);
   // Poisoned: a recorded victim ran on as before, then staggered on the spot for the last 2.1 s.
@@ -2804,7 +2807,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     hit_step(now);
     return;
   }
-  if (!climbing_ && !leaping_ && !hide_step_ && ((throwing(now) && !throw_knives_) || out_of_action(now))) {
+  if (!climbing_ && !leaping_ && !hide_step_ && ((throwing(now) && !throw_knives_) || out_of_action(now) || teleport_step_)) {
     stand();
     return;
   }
@@ -4073,6 +4076,9 @@ void Peer::use_abilities(uint64_t now) {
     } else if (a.info->id == kAbilityMorph) {
       // Hides us among people who look the same.
       if (hunter && !chaser_ && hd > 4 && hd < 15) at = hunter, where = h;
+    } else if (a.info->id == kAbilityTeleport) {
+      // Away from a pursuer that can't get here before we are gone.
+      if (hunter && hd < 30 && hd > (chaser_ ? 6 * (a.info->seconds + 1) : 8) && find_landing(h, a.info->strength, landing_)) at = hunter, where = h;
     } else if (a.info->id == kAbilityTripwire) {
       // Left for a pursuer who is still far enough for it to be armed in time.
       if (hunter && !chaser_ && hd > 6 && hd < 20) at = hunter, where = h;
@@ -4126,6 +4132,49 @@ std::vector<uint32_t> Peer::open_breakers(float reach) const {
   return ids;
 }
 
+bool Peer::find_landing(const float* from, float reach, float* out) {
+  float p[3], best = -1e9f;
+  for (int i = 0; i < 200; i++) {
+    if (!nav_map().random_point(seed_, p)) break;
+    float d = std::hypot(p[0] - body_.x, p[1] - body_.y);
+    if (d < 15 || d > reach || player_near(p, 10, player_)) continue;
+    // Best where the pursuer doesn't see it.
+    float away = std::hypot(p[0] - from[0], p[1] - from[1]);
+    if (away < 20) continue;
+    if (!nav_walkable(nav_map().graph(), from, p)) away += 30;
+    if (away > best) best = away, std::copy(p, p + 3, out);
+  }
+  return best > 0;
+}
+
+// As recorded: 53 {3} when the time is up, one second later 53 {4}, and like a respawn at the new place.
+// Killed or stunned before that, it is called off with 53 {0}.
+void Peer::teleport_timer(uint64_t now) {
+  if (!teleport_step_) return;
+  if (dead_ || stun_step_ || break_) {
+    if (teleport_step_ < 3) send_msgs({rmc_call(0x207, player_, 53, {0})});
+    teleport_step_ = 0;
+    return;
+  }
+  if (now < teleport_at_) return;
+  if (teleport_step_ == 1) {
+    teleport_step_ = 2, teleport_at_ = now + 1000;
+    send_msgs({rmc_call(0x207, player_, 53, {3})});
+  } else if (teleport_step_ == 2) {
+    teleport_step_ = 3, teleport_at_ = now + 170;
+    body_.x = landing_[0], body_.y = landing_[1], body_.z = landing_[2];
+    route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = 0;
+    uint32_t ms = uint32_t(session_time(now) * 1000.0f);
+    send_msgs({rmc_call(0x207, player_, 53, {4}), rmc_call(0x3007, player_, 41, unhex("010001")),
+               rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms, true)),
+               rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f))});
+    LOGI("[bot %s] teleported to %.1f, %.1f, %.1f", cfg_.name.c_str(), body_.x, body_.y, body_.z);
+  } else {
+    teleport_step_ = 0;
+    send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), transition(1, session_time(now), unhex("060a0e08000900000000000000"))});
+  }
+}
+
 bool Peer::player_near(const float* p, float reach, uint32_t except) const {
   auto near = [&](const float* q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= reach && std::fabs(p[2] - q[2]) < 3; };
   std::set<uint32_t> players{host_player_};
@@ -4166,6 +4215,15 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
   a.off_at = now + a.info->on_ms;
   std::vector<std::vector<uint8_t>> out{rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft))};
   if (id == kAbilityClosure) out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kClosureSound, player_)));
+  if (id == kAbilityTeleport) {
+    teleport_step_ = 1, teleport_at_ = now + uint64_t(a.info->seconds * 1000);
+    float until = session_time(now) + a.info->seconds;
+    uint32_t v;
+    std::memcpy(&v, &until, 4);
+    std::vector<uint8_t> t;
+    put32(t, v);
+    out.push_back(rmc_call(0x207, player_, 55, t));
+  }
   send_msgs(out);
   LOGI("[bot %s] uses %s", cfg_.name.c_str(), a.info->name);
 }

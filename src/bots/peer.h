@@ -88,7 +88,7 @@ std::vector<uint8_t> bit_field_update(uint8_t v);
 const char* game_message_name(uint16_t id);
 bool is_stun(const std::vector<uint8_t>& wants_kill_args);
 bool hit_counts(const std::vector<uint8_t>& verdict_args);
-std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms);
+std::vector<uint8_t> post_respawn_args(float x, float y, float z, float fx, float fy, uint32_t time_ms, bool teleport = false);
 // S2C_GettingRelevant args (RMC 25 on our player): the body is in the world at x, y, z.
 std::vector<uint8_t> getting_relevant_args(float x, float y, float z, uint8_t next_transition = 0, float last_transition = -1);
 std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim);
@@ -426,7 +426,13 @@ class Peer {
   void ability_timers(uint64_t now);
   bool runs(uint32_t player) const;  // by its own state flags
   void throw_ability(uint64_t now, Ability& a, uint32_t target, const float* at);
-  void quiet_ability(uint64_t now, Ability& a);  // one without a throw: Disguise, Closure, Morph
+  void quiet_ability(uint64_t now, Ability& a);  // one without a throw: Disguise, Closure, Morph, Teleport
+  // Teleport: stands still for a while, then appears somewhere else.
+  bool find_landing(const float* from, float reach, float* out);  // far from `from`, with nobody near
+  void teleport_timer(uint64_t now);
+  int teleport_step_ = 0;                 // 1 casting, 2 gone, 3 just arrived
+  uint64_t teleport_at_ = 0;              // when that step ends
+  float landing_[3] = {0, 0, 0};
   std::vector<uint32_t> open_breakers(float reach) const;  // ids around us
   bool player_near(const float* p, float reach, uint32_t except) const;
   void on_active_abilities(const std::vector<uint8_t>& ds2);

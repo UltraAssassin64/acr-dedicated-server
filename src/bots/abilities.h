@@ -1,6 +1,6 @@
 #pragma once
 // Abilities in the peer messages, as recorded between two real players: throwing knives, smoke bombs,
-// firecrackers, tripwire bombs, Disguise, Closure and Morph. Who uses one tells the host (RMC 129), then announces what it does: a cloud is an object of its own
+// firecrackers, tripwire bombs, Disguise, Closure, Morph and Teleport. Who uses one tells the host (RMC 129), then announces what it does: a cloud is an object of its own
 // (class 29) and each game works out by itself whether its player stands in it; knives name their victim.
 #include <cstdint>
 #include <string>
@@ -12,6 +12,7 @@ namespace acr::bots {
 
 enum : uint32_t {
   kAbilityClosure = 2308572797u,
+  kAbilityTeleport = 2308572798u,
   kAbilityTripwire = 2308572799u,
   kAbilityDecoy = 2364408404u,
   kAbilityDisguise = 2364408405u,
@@ -28,8 +29,8 @@ struct AbilityInfo {
   const char* name;
   int level;              // a player unlocks it at this level
   float cooldown;         // s
-  float seconds;          // how long it works
-  float strength;         // knives: speed left in %; clouds, Closure, Morph: radius of the full effect; poison: reach
+  float seconds;          // how long it works; Teleport: how long the user stands still first
+  float strength;         // knives: speed left in %; clouds, Closure, Morph: radius of the full effect; poison, Teleport: reach
   uint64_t on_ms;         // from the "on" message to the "off" one
   uint64_t cloud_ms;      // how long its object exists; 0 = has none. A tripwire bomb: once it went off
 };

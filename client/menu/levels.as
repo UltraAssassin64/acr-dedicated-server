@@ -517,7 +517,7 @@ P.AddDifficulty = function() {
 // kLoadouts in src/bots/abilities.cpp, from 1.
 P.AddSet = function(random) {
   var words = ["BEGINNER", "TRAPPER", "GATEKEEPER", "BLENDER", "STALKER", "RUNNER", "CHASER", "POISONER", "ESCAPE ARTIST",
-               "DISRUPTOR"];
+               "DISRUPTOR", "GHOST"];
   var labels = [];
   var values = [];
   if (random) {

@@ -95,6 +95,9 @@ const AbilityInfo* ability_info(uint32_t id, int craft) {
       {{kAbilityMorph, "morph", 15, 60, 0, 3.2f, 480, 0},
        {kAbilityMorph, "morph", 15, 55, 0, 3.6f, 480, 0},
        {kAbilityMorph, "morph", 15, 45, 0, 4.0f, 480, 0}},
+      {{kAbilityTeleport, "teleport", 22, 90, 2.5f, 35, 21640, 0},
+       {kAbilityTeleport, "teleport", 22, 80, 2.0f, 40, 21640, 0},
+       {kAbilityTeleport, "teleport", 22, 75, 1.5f, 45, 21640, 0}},
       {{kAbilityPoison, "poison", 22, 90, 6.5f, 1.5f, 6470, 0},
        {kAbilityPoison, "poison", 22, 80, 5.0f, 1.5f, 4970, 0},
        {kAbilityPoison, "poison", 22, 75, 3.5f, 1.5f, 3470, 0}},
@@ -116,6 +119,7 @@ static const Loadout kLoadouts[] = {
     {"Poisoner", {kAbilityPoison, kAbilityDisguise}, 1},
     {"Escape artist", {kAbilitySmoke, kAbilityKnives}},
     {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}, 2},
+    {"Ghost", {kAbilityTeleport, kAbilityDisguise}, 1},
 };
 
 const Loadout* find_loadout(const std::string& name) {

@@ -38,7 +38,7 @@ RUNS = {
     "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
-    "repeats a climb saved in an earlier match": ({"BREAKERS": "none", "SAVED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "repeats a climb saved in an earlier match": ({"BREAKERS": "none", "SAVED": "1", "HOST_AT": "5,-10,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hides from its pursuer": ({"CHASE": "1", "TUCK": "1", "HOST_AT": "-55,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -47,6 +47,7 @@ RUNS = {
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "shuts chase breakers with an ability": ({"FIGHT": "kill", "RUNNER": "1", "BREAKERS": "run", "SET": "gatekeeper", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers shut with an ability": ({"FIGHT": "kill", "BREAKERS": "shut", "CLOSURE": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "teleports away from its pursuer": ({"FIGHT": "stun", "SET": "ghost", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "disguises itself and leaves a tripwire bomb": ({"FIGHT": "stun", "SET": "trapper", "KEEP": "9", "TAKEN": "42", "SWAP": "48", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "poisons its target": ({"FIGHT": "kill", "SET": "poisoner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -116,7 +117,7 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
-        f.write("bot_near = 40\n")
+        f.write("bot_near = %d\n" % (20 if "SAVED" in env else 40))  # near enough to the climb to get there in time
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
@@ -224,8 +225,8 @@ def check_abilities(log, env):
             uses.append((ms, f["on"], f["ability"]))
         ons = [(ms, ability) for ms, on, ability in uses if on]
         knives = [ms for ms, ability in ons if ability == 2364408432]
-        # A disguise lasts 15 s and poison 6.5 s: one used late is still on when the scene ends.
-        done = [a for ms, a in ons if ms < log[-1][0] - (22000 if a == 2364408405 else 8000)]
+        # A disguise lasts 15 s, Teleport is on for 21.6 s and poison 6.5 s: one used late is still on when the scene ends.
+        done = [a for ms, a in ons if ms < log[-1][0] - ({2364408405: 22000, 2308572798: 28000}.get(a, 8000))]
         if any(sum(1 for _, on, ability in uses if not on and ability == a) < done.count(a) for a in done):
             out["didn't say that an ability ended: %s" % uses] = 1
         bombs = [ability for _, ability in ons if ability in (2364408427, 2364408410, 2308572799)]
@@ -247,7 +248,7 @@ def check_abilities(log, env):
                 out["should have poisoned its target: %s, %s" % (uses, hits)] = 1
             if any(hits[0] < ms < hits[0] + 6500 for ms, _ in calls(40)[:]) if hits else False:
                 out["attacked again before the poison worked"] = 1
-        elif not clouds[18]:
+        elif env["SET"] != "ghost" and not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
@@ -334,6 +335,17 @@ def check_new_moves(log, env):
         said = [a for _, a in calls(42)]
         if len(said) != 1 or len(said[0]) != 15 or said[0][:7].hex() != "0100c005090000" or not 1.2 < struct.unpack_from("<f", said[0], 11)[0] - struct.unpack_from("<f", said[0], 7)[0] < 1.4:
             out["should have helped its teammate up: %s" % [a.hex() for a in said]] = 1
+    if env.get("SET") == "ghost":
+        cast, state, moved = calls(55), calls(53), calls(27)
+        go = [ms for ms, a in state if a == b"\x04"]
+        if len(cast) != 1 or [a for _, a in state] != [b"\x03", b"\x04"] or not 3300 < go[0] - cast[0][0] < 3900:
+            out["should have teleported once: %s %s" % (cast, state)] = 1
+        else:
+            before = [p for ms, p in spots if cast[0][0] + 300 < ms < go[0] - 100]
+            after = next(p for ms, p in spots if ms > go[0] + 150)
+            jump = ((after[0] - before[-1][0]) ** 2 + (after[1] - before[-1][1]) ** 2) ** 0.5
+            if max(abs(p[i] - before[0][i]) for p in before for i in (0, 1)) > 0.05 or not 14 < jump < 46 or not any(a[-1] == 0x80 for ms, a in moved if abs(ms - go[0]) < 100):
+                out["should have stood still, then gone 15 to 45 m away: %.1f m" % jump] = 1
     if "DROP" in env:
         hits = [(ms, a) for ms, a in calls(40)]
         if not hits or hits[0][1][14:24].hex() != "000080bf020001021090"[:20]:
@@ -379,8 +391,9 @@ def main():
             # The profile is about one match, so it stops where the next one begins.
             end = next((i for i, (_, who, m) in enumerate(log) if "REMATCH" in env and who == "S" and m[0] == 2 and m[6:] == b"\xa1\0"), len(log))
             problems, notes = mm.check(log[:end], 2, profile)
-            # Revives came after the profile was recorded; check_new_moves knows how they go.
-            for p in [p for p in problems if ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p)]:
+            # Revives and Teleport came after the profile was recorded; check_new_moves knows how they go.
+            for p in [p for p in problems if ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
+                    env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p))]:
                 del problems[p]
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):

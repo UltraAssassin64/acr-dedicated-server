@@ -971,6 +971,7 @@ static void test_abilities() {
   // Disguise, tripwire bomb, Closure and Morph.
   CHECK(ability_args(kAbilityDisguise, true, user2) == H("0000aa8177460081600280"));
   CHECK(ability_args(kAbilityMorph, true, user2) == H("0000af0177460081600280"));
+  CHECK(post_respawn_args(-0.39f, 1.7069f * 100, 4.20f, -0.44f, -0.89f, 371643, true).back() == 0x80);
   CHECK(ability_args(kAbilityTripwire, false, user2) == H("00003f834d448081600280"));
   CHECK(ability_sound_args(kClosureSound, user2) == H("0e000102c005"));
   CHECK(disguise_update(0x35, true) == H("8935ff038180") && disguise_update(0x41, false) == H("8941ff048180"));
