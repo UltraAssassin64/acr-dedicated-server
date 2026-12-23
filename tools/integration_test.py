@@ -61,7 +61,8 @@ def main():
         r = R(a.call(20, 12, b"\x01\x00"))
         assert r.u32() == 1 and r.u32() == b.pid and r.str() == "Bob"
         # Matchmaking: Alice hosts, Bob finds and joins
-        attrs = [(0x6c, 1), (0x74, 5), (0x75, 6), (0x6b, 1), (0x64, 0x2fd3f198), (0x70, 0), (0x72, 2)]
+        # Easy Deathmatch (mode 1): the mode id was once taken for the number of players it holds
+        attrs = [(3, 8), (4, 0), (0x6c, 1), (0x74, 5), (0x75, 1), (0x6b, 1), (0x64, 0x2fd3f198), (0x70, 0), (0x72, 2)]
         params = u32(1, len(attrs)) + b"".join(u32(k, v) for k, v in attrs)
         r = R(a.call(42, 1, params)); assert r.u32() == 1; gid = r.u32()
         a.call(42, 21, u32(1) + s_str(a.public_url))
@@ -76,6 +77,12 @@ def main():
         at = [(r.u32(), r.u32()) for _ in range(r.u32())]
         assert at[-2:] == [(5, 1), (6, 0)] and at[:-2] == attrs, at
         assert r.o == len(r.b), "trailing bytes after 42.7 reply"
+        # A private match (no public slots) is never found by a search
+        priv = [(3, 0), (4, 8)] + attrs[2:]
+        a.call(42, 2, u32(1, gid, len(priv)) + b"".join(u32(k, v) for k, v in priv))
+        r = R(b.call(42, 7, u32(1, 3, len(q)) + b"".join(u32(k, v) for k, v in q)))
+        assert r.u32() == 0, "search found a private match"
+        a.call(42, 2, u32(1, gid, len(attrs)) + b"".join(u32(k, v) for k, v in attrs))
         # 42.24 with an empty list: the caller's own sessions, each followed by its participants
         r = R(a.call(42, 24, u32(1, 0)))
         assert r.u32() == 1 and r.u32() == 1 and r.u32() == gid and r.u32() == a.pid

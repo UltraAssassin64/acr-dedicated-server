@@ -71,7 +71,10 @@ Read returns per player `pid, name, list<board{id, u64 0, list<stat{u8 id, curre
 ### Matchmaking (*inferred*)
 
 Search sends `(type, queryId, attrs)`. Attributes `0x6c` and `0x70` behave as upper bounds; all
-others must match exactly. Sessions that are full (`0x75` = max players) are skipped.
+others must match exactly. Sessions with no free public slot are skipped.
+Known attributes: 3 = public slots (8, or 0 in a private match), 4 = private slots, 7 and `0x6e` = 1 in a private match,
+`0x65` = map id, `0x74` = playlist id (0 to 6), `0x75` = game mode id: 1 Easy Deathmatch, 2 Chest Capture, 4 Wanted,
+6 Assassinate, 7 Escort, 9 Deathmatch, 12 Manhunt, 14 Artifact Assault, 15 Steal, 16 Corruption.
 Board 1 stat 1 is the total XP; the game derives level and prestige from it (level table in the game
 settings file, last level = M XP, prestige = XP / M - 1 above it). Stat 14 repeats the prestige.
 The client computes XP and credits itself; the server only stores what it is told.

@@ -39,10 +39,14 @@ const AbilityInfo* ability_info(uint32_t id, int craft = 0);  // null = one bots
 struct Loadout {
   const char* name;
   uint32_t abilities[2];  // 0 = that slot is still locked, or empty
+  uint32_t suits = 3;     // kinds of game mode it is best in: bit 0 = everyone for themselves, bit 1 = teams
 };
 // One that a player of this level could have, picked by `seed` and rather not one of `taken`. `level` 0 = not known.
+// In a mode of a known kind (see mode_kind) most bots take a set that suits it, some another one.
 // Never null: below the first unlock it is an empty set.
-const Loadout* pick_loadout(int level, uint32_t seed, const std::vector<const Loadout*>& taken);
+const Loadout* pick_loadout(int level, uint32_t seed, const std::vector<const Loadout*>& taken, uint32_t kind = 0);
+// The kind (as in Loadout::suits) of a game mode, by the id the session settings give (117). 0 = not known.
+uint32_t mode_kind(uint32_t mode);
 const Loadout* find_loadout(const std::string& name);  // by name in any case, or its first letters; null = none
 std::string loadout_names();
 // Crafting opens at level 30.

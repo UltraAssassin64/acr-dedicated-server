@@ -108,14 +108,14 @@ const AbilityInfo* ability_info(uint32_t id, int craft) {
 static const Loadout kLoadouts[] = {
     {"Beginner", {kAbilityDisguise, 0}},
     {"Trapper", {kAbilityTripwire, kAbilityDisguise}},
-    {"Gatekeeper", {kAbilityClosure, kAbilityFirecrackers}},
-    {"Blender", {kAbilityDisguise, kAbilityMorph}},
-    {"Stalker", {kAbilityDisguise, kAbilityKnives}},
-    {"Runner", {kAbilityClosure, kAbilitySmoke}},
-    {"Chaser", {kAbilityKnives, kAbilityFirecrackers}},
-    {"Poisoner", {kAbilityPoison, kAbilityDisguise}},
+    {"Gatekeeper", {kAbilityClosure, kAbilityFirecrackers}, 2},
+    {"Blender", {kAbilityDisguise, kAbilityMorph}, 1},
+    {"Stalker", {kAbilityDisguise, kAbilityKnives}, 1},
+    {"Runner", {kAbilityClosure, kAbilitySmoke}, 2},
+    {"Chaser", {kAbilityKnives, kAbilityFirecrackers}, 2},
+    {"Poisoner", {kAbilityPoison, kAbilityDisguise}, 1},
     {"Escape artist", {kAbilitySmoke, kAbilityKnives}},
-    {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}},
+    {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}, 2},
 };
 
 const Loadout* find_loadout(const std::string& name) {
@@ -133,7 +133,25 @@ std::string loadout_names() {
   return out;
 }
 
-const Loadout* pick_loadout(int level, uint32_t seed, const std::vector<const Loadout*>& taken) {
+uint32_t mode_kind(uint32_t mode) {
+  switch (mode) {
+    case 1:   // Easy Deathmatch
+    case 4:   // Wanted
+    case 6:   // Assassinate
+    case 9:   // Deathmatch
+    case 15:  // Steal
+      return 1;
+    case 2:   // Chest Capture
+    case 7:   // Escort
+    case 12:  // Manhunt
+    case 14:  // Artifact Assault
+    case 16:  // Corruption: the hunters work together
+      return 2;
+  }
+  return 0;
+}
+
+const Loadout* pick_loadout(int level, uint32_t seed, const std::vector<const Loadout*>& taken, uint32_t kind) {
   static const Loadout none = {"empty", {0, 0}};
   std::vector<const Loadout*> fits, fresh;
   bool pair = false;
@@ -148,6 +166,13 @@ const Loadout* pick_loadout(int level, uint32_t seed, const std::vector<const Lo
   for (auto* s : fits)
     if (std::find(taken.begin(), taken.end(), s) == taken.end()) fresh.push_back(s);
   auto& from = fresh.empty() ? fits : fresh;
+  if (kind && seed % 4) {  // three times in four
+    std::vector<const Loadout*> best;
+    for (auto* s : from)
+      if (s->suits & kind) best.push_back(s);
+    if (!best.empty()) return best[seed / 4 % best.size()];
+  }
+  if (kind) seed /= 4;
   return from[seed % from.size()];
 }
 

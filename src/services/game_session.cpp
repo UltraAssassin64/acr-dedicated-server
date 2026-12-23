@@ -19,7 +19,8 @@ constexpr uint32_t kNotifySessionMessage = 7012;
 // Match attributes seen in captures. Searches send an upper bound for these two.
 constexpr uint32_t kAttrUpperBound1 = 0x6c;
 constexpr uint32_t kAttrUpperBound2 = 0x70;
-constexpr uint32_t kAttrMaxPlayers = 0x75;
+constexpr uint32_t kAttrPublicSlots = 3;  // 8 in public matches, 0 in private ones (those have 4 = private slots)
+// 0x65 = map id, 0x74 = playlist id, 0x75 = game mode id (idGameMode in the game settings).
 
 constexpr int64_t kMigrateGraceSeconds = 120;
 }  // namespace
@@ -186,9 +187,8 @@ static bool matches(const GameSession& s, const std::vector<std::pair<uint32_t, 
       return false;
     }
   }
-  uint32_t max_players = s.attr(kAttrMaxPlayers, 0);
-  if (max_players && s.participants.size() >= max_players) return false;
-  return true;
+  // A full match can't be joined, and a private one (no public slots) only by invitation.
+  return s.participants.size() < s.attr(kAttrPublicSlots, 0xffffffffu);
 }
 
 void register_game_session(Dispatcher& d) {

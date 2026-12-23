@@ -929,6 +929,11 @@ static void test_abilities() {
     for (uint32_t seed = 0; seed < 12; seed++)
       for (uint32_t id : pick_loadout(level, seed, {})->abilities) CHECK(!id || ability_info(id)->level <= level);
   CHECK(!pick_loadout(4, 0, {})->abilities[0] && pick_loadout(7, 3, {})->abilities[0] == kAbilityDisguise && pick_loadout(9, 3, {})->abilities[1]);
+  int suited[3] = {0, 0, 0};
+  for (uint32_t kind = 1; kind <= 2; kind++)
+    for (uint32_t seed = 0; seed < 400; seed++) suited[kind] += (pick_loadout(50, seed, {}, kind)->suits & kind) != 0;
+  CHECK(suited[1] > 320 && suited[1] < 400 && suited[2] > 320 && suited[2] < 400);
+  CHECK(mode_kind(4) == 1 && mode_kind(12) == 2 && mode_kind(0) == 0);
   std::vector<const Loadout*> taken;
   for (int i = 0; i < 3; i++) taken.push_back(pick_loadout(50, uint32_t(i), taken));
   CHECK(taken[0] != taken[1] && taken[1] != taken[2] && taken[0] != taken[2] && taken[0]->abilities[1]);

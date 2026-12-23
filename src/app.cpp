@@ -546,7 +546,8 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       int level = bots::playing_level(pc.level, players ? sum / players : 0);
       std::vector<const bots::Loadout*> taken;
       for (auto& p : peers) taken.push_back(p->config().loadout);
-      pc.loadout = bot_set ? bot_set : bots::pick_loadout(level, std::random_device{}(), taken);
+      pc.loadout = bot_set ? bot_set : bots::pick_loadout(level, std::random_device{}(), taken,
+                                                       bots::mode_kind(session ? session->attr(117, 0) : 0));
       pc.craft = bots::craft_level(level);
       LOGI("[bot] %s, level %d, plays with the %s set%s", a->name.c_str(), pc.level, pc.loadout->name,
            pc.craft ? ", crafted" : "");
