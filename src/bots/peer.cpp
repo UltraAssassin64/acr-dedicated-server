@@ -2704,7 +2704,7 @@ bool Peer::steer_clear(uint64_t now, float pace, uint32_t prey) {
   steered_at_ = now;
   steered_ = true;
   const float look = std::max(3.5f, pace);
-  auto who = crowd_.near_to(body_.x, body_.y, look + 3, now);
+  auto who = crowd_.near_to(body_.x, body_.y, look + 5, now);
   // Civilians on another floor don't matter; their messages don't say which one they are on.
   who.erase(std::remove_if(who.begin(), who.end(), [&](const Passer& p) {
     float h;
@@ -2727,44 +2727,47 @@ bool Peer::steer_clear(uint64_t now, float pace, uint32_t prey) {
     if (route_jump_[route_i_ + k]) points = k;  // only up to where it climbs
   Bump b;
   if (!first_bump(me, way, points, pace, look, who, &b)) return true;
-  // Where the way goes on behind them.
-  float back[3] = {me[0], me[1], me[2]}, left = b.at + 1.3f;
-  size_t next = 0;
-  for (; next < points; next++) {
-    const float* w = way + next * 3;
-    float d = std::hypot(w[0] - back[0], w[1] - back[1]);
-    if (d >= left) {
-      for (int i = 0; i < 3; i++) back[i] += (w[i] - back[i]) * left / d;
-      break;
-    }
-    left -= d;
-    std::copy(w, w + 3, back);
-  }
   auto shut = shut_places();
   const NavGraph* g = nav_map().graph();
-  float best[3], least = 1e9f;
-  for (float side : {-1.0f, 1.0f}) {  // on the right first: two that meet both give way to it
-    float p[3] = {b.hit.x - b.uy * side * 1.0f, b.hit.y + b.ux * side * 1.0f, me[2]}, h;
-    float off = std::hypot(p[0] - b.x, p[1] - b.y);
-    if (off + 0.1f >= least || !nav_map().height(p[0], p[1], p[2], 1.2f, &h)) continue;
-    p[2] = h;
-    if (!nav_walkable(g, me, p, 0.3f) || !nav_walkable(g, p, back, 0.3f) || nav_shut(&shut, me, p) || nav_shut(&shut, p, back)) continue;
-    float round[6] = {p[0], p[1], p[2], back[0], back[1], back[2]};
-    Bump again;
-    if (first_bump(me, round, 2, pace, look, who, &again)) continue;
-    least = off;
-    std::copy(p, p + 3, best);
+  float best[6], least = 1e9f;
+  size_t best_next = 0;
+  // Back on the way right behind them, or further on when more people stand there.
+  for (float behind : {1.3f, 2.6f}) {
+    float back[3] = {me[0], me[1], me[2]}, left = b.at + behind;
+    size_t next = 0;
+    for (; next < points; next++) {
+      const float* w = way + next * 3;
+      float d = std::hypot(w[0] - back[0], w[1] - back[1]);
+      if (d >= left) {
+        for (int i = 0; i < 3; i++) back[i] += (w[i] - back[i]) * left / d;
+        break;
+      }
+      left -= d;
+      std::copy(w, w + 3, back);
+    }
+    for (float side : {-1.0f, 1.0f, -1.5f, 1.5f, -2.2f, 2.2f}) {  // on the right first: two that meet both give way to it
+      float p[3] = {b.hit.x - b.uy * side, b.hit.y + b.ux * side, me[2]}, h;
+      float off = std::hypot(p[0] - b.x, p[1] - b.y);
+      if (off + 0.1f >= least || !nav_map().height(p[0], p[1], p[2], 1.2f, &h)) continue;
+      p[2] = h;
+      if (!nav_walkable(g, me, p, 0.3f) || !nav_walkable(g, p, back, 0.3f) || nav_shut(&shut, me, p) || nav_shut(&shut, p, back)) continue;
+      float round[6] = {p[0], p[1], p[2], back[0], back[1], back[2]};
+      Bump again;
+      if (first_bump(me, round, 2, pace, look + 2, who, &again)) continue;
+      least = off, best_next = next;
+      std::copy(round, round + 6, best);
+    }
+    if (least < 1e8f) break;
   }
   if (least > 1e8f) {
     slow_until_ = now + 300;
     return steered_ = false;
   }
-  std::vector<float> laid(best, best + 3);
-  laid.insert(laid.end(), back, back + 3);
-  laid.insert(laid.end(), route_.begin() + long((route_i_ + next) * 3), route_.end());
+  std::vector<float> laid(best, best + 6);
+  laid.insert(laid.end(), route_.begin() + long((route_i_ + best_next) * 3), route_.end());
   if (!route_jump_.empty()) {
     std::vector<uint8_t> jump(2, 0);
-    if (route_i_ + next < route_jump_.size()) jump.insert(jump.end(), route_jump_.begin() + long(route_i_ + next), route_jump_.end());
+    if (route_i_ + best_next < route_jump_.size()) jump.insert(jump.end(), route_jump_.begin() + long(route_i_ + best_next), route_jump_.end());
     route_jump_.swap(jump);
   }
   route_.swap(laid);
@@ -3160,7 +3163,7 @@ bool Peer::go_climb(uint64_t now, const float* away_from, const float* toward) {
   bool any = (seed_ >> 16) % 4 == 0;
   float street_s = toward ? length() / kWalkPace : 0, best_s = 0.75f * street_s;
   std::shared_ptr<const LearnedClimb> best;
-  float near_by = away_from ? 20.0f : 40.0f;
+  float near_by = away_from ? 20.0f : my_skill().climbs >= 100 ? 60.0f : 40.0f;
   static std::map<const LearnedClimb*, uint64_t> taken;  // when a bot last set out for it
   for (auto& c : learned_climbs(climb_dir_)) {
     if (auto t = taken.find(c.get()); t != taken.end() && now - t->second < 120000) continue;
