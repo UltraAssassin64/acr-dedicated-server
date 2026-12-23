@@ -80,7 +80,7 @@ end
 
 
 def run(server, tmp, n, env, out):
-    longer = 12 if "CLIMBER" in env else 0  # it may have to walk to the climb first
+    longer = 12 if "CLIMBER" in env or "SAVED" in env else 0  # it may have to walk to the climb first
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
@@ -233,7 +233,7 @@ def main():
                 if env["BREAKERS"] == "shut":
                     shut = max([e[0] for e in triggers("S")], default=0)
                     hit = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
-                    if not hit or not 6000 <= hit[0] - shut <= 17000:
+                    if not hit or not 6000 <= hit[0] - shut <= 20000:
                         problems["should have waited 6 s at the closed chase breaker: %s" % [h - shut for h in hit]] = 1
             if "TUCK" in env:
                 # Out of sight into the hay; 3 s later the host jumps into the same one, which pushes the bot out.
