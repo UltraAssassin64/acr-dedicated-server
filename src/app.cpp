@@ -20,6 +20,7 @@
 #include "services/profile.h"
 #include "services/registry.h"
 #include "services/game_session.h"
+#include "bots/forge.h"
 #include "bots/nav.h"
 #include "bots/peer.h"
 #include <deque>
@@ -486,7 +487,7 @@ void App::Impl::run_command(const std::string& line) {
   for (auto& c : w[0]) c = (char)std::tolower((unsigned char)c);
   if (w[0] == "help" || w[0] == "?") {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
-         "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  "
+         "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  bot nav import <the game's multi folder>  "
          "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot climb learned|on|off");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
@@ -583,6 +584,14 @@ void App::Impl::run_command(const std::string& line) {
     if (args.empty()) {
       LOGI("[bot] navmeshes: %s", bots::nav_list().c_str());
       if (!bots::nav_map().loaded()) LOGI("[bot] without one, bots walk where you walked. Load: bot nav <file or folder>");
+    } else if (args[0] == "import") {
+      // The path may have spaces, and quotes around it.
+      std::string path;
+      for (size_t i = 1; i < args.size(); i++) path += (i > 1 ? " " : "") + args[i];
+      path.erase(std::remove(path.begin(), path.end(), '"'), path.end());
+      std::string dir = (std::filesystem::path(ctx.cfg.data_dir) / "nav").string();
+      if (path.empty()) LOGW("[bot] bot nav import <the game's multi folder, or one .forge file in it>");
+      else if (int n = bots::forge_import(path, dir)) LOGI("[bot] %d maps read into %s", n, dir.c_str()), bots::nav_load(dir);
     } else if (bots::nav_load(args[0]) > 0) {
       LOGI("[bot] bots now pick their own spots and routes on the navmesh (pose walk); maps: %s", bots::nav_list().c_str());
     }

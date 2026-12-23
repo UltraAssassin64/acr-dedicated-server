@@ -1,0 +1,25 @@
+#pragma once
+// Reads a map out of the game's own files (multi/DataPC_*.forge), so nobody has to dump each navmesh in a match.
+//
+// The file is a row of chunks: magic 33aafb5799fa0410, u16 1, u8 2 (LZO2A), u16, u16, u16 count, count x {u16
+// size, u16 packed size}, then per block u32 checksum + data (as is when both sizes are equal). Chunks come in
+// pairs: an index {u16 count, count x {u32 id, u32 size, u16}} and the objects it lists, each {u32 class id =
+// crc32 of the class name, u32 size, u32 name length, name, data}.
+#include <string>
+
+namespace acr::bots {
+
+struct ForgeMap {
+  std::string world;  // the World object's name; empty = this file is no map
+  int triangles = 0, meshes = 0, links = 0, breakers = 0, hay = 0;
+  std::string dump;   // what `nav dump` writes, plus "world", "breaker" and "hay" lines with id and x y z
+};
+
+// False when the file can't be read or isn't a forge file.
+bool forge_read(const std::string& path, ForgeMap* out);
+
+// Writes <dir>/<map>.txt for a forge file, or for every map in a folder of them (DataPC_ACFE_Rhodes.forge ->
+// ACFE_Rhodes.txt). Returns how many maps it wrote.
+int forge_import(const std::string& file_or_folder, const std::string& dir);
+
+}  // namespace acr::bots

@@ -2810,11 +2810,40 @@ const char kHelp[] =
     "doclasses [methods]       Net-Z object classes (id = handle >> 22), data sets, method names\n"
     "contracts                 the contract table   targets [refresh]   bot contract [target]   bot who   bot killfix on|off   bot vipfix on|share|off   bot skip ...\n"
     "nav | nav at [x y z] | nav dump <file>   the game's navmesh: managers, triangle under a point, text dump of it all\n"
+    "tp <x> <y> [z]            put your own character there (without z: on the ground), on your own server only\n"
     "skins [file]                  the game's character table (ids + names) for bot characters\n"
     "profile | profile level 50 | prestige 3 | xp <n> | credits <n>   show or change your own profile on the server you are on\n"
     "nav build | nav route <x> <y> <z> | bot routes on|off   route graph from the navmesh, test a route from you, bots follow routes\n"
     "frames                    game frames seen (GameMode.Update)\n"
     "quit\n";
+
+// tp <x> <y> [z]: puts your own character there, facing the same way. Entity::SetTransform (@1762d70) is what
+// moves the visible body; writing the position alone does not.
+void cmd_tp(const std::vector<std::string>& a, Out& o) {
+  uint32_t me = rd(rel(0x2778d0c));
+  if (a.size() < 3) { o.f("usage: tp <x> <y> [z]   (without z: the navmesh's ground there)\n"); return; }
+  int mine[3];
+  if (!profile_now(mine)) { o.f("error: tp only works while you are signed in on your own server\n"); return; }
+  if (!me || !readable(me + 0x10, 64)) { o.f("error: you have no character right now\n"); return; }
+  alignas(16) static float m[16];
+  memcpy(m, reinterpret_cast<const void*>(me + 0x10), 64);
+  float x = strtof(a[1].c_str(), nullptr), y = strtof(a[2].c_str(), nullptr), z = m[14];
+  if (a.size() > 3) {
+    z = strtof(a[3].c_str(), nullptr);
+  } else {
+    if (!g_nav.load()) nav_publish(nav_build(o));
+    const NavGraph* g = g_nav.load();
+    int t = g ? nav_locate(g, x, y, z, 50.0f, false) : -1;
+    if (t < 0) { o.f("error: no ground at %.1f, %.1f; give z too\n", x, y); return; }
+    z = nav_height_in(g, t, x, y) + 0.1f;
+  }
+  o.f("from %.2f %.2f %.2f to %.2f %.2f %.2f\n", m[12], m[13], m[14], x, y, z);
+  m[12] = x, m[13] = y, m[14] = z;
+  char ent[16], mat[16];
+  snprintf(ent, sizeof ent, "%08x", me);
+  snprintf(mat, sizeof mat, "%08x", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(m)));
+  cmd_call({"call", "this", "@1762d70", ent, mat, "1"}, o);
+}
 
 std::string run(const std::string& line) {
   Out o;
@@ -2845,6 +2874,7 @@ std::string run(const std::string& line) {
   else if (c == "bot") cmd_bot(a, o);
   else if (c == "contracts") cmd_contracts(o);
   else if (c == "bots") cmd_bots(o);
+  else if (c == "tp") cmd_tp(a, o);
   else if (c == "targets") cmd_targets(a, 1, o);
   else if (c == "nav") cmd_nav(a, o);
   else if (c == "skins") cmd_skins(a, o);

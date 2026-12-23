@@ -2,6 +2,7 @@
 set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/core/log.cpp
   ${ACR_ROOT}/src/core/config.cpp
+  ${ACR_ROOT}/src/core/lzo.cpp
   ${ACR_ROOT}/src/crypto/md5.cpp
   ${ACR_ROOT}/src/crypto/rc4.cpp
   ${ACR_ROOT}/src/crypto/kerberos.cpp
@@ -34,5 +35,6 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/bots/climbs.cpp
   ${ACR_ROOT}/src/bots/link.cpp
   ${ACR_ROOT}/src/bots/nav.cpp
+  ${ACR_ROOT}/src/bots/forge.cpp
   ${ACR_ROOT}/src/app.cpp
 )

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "bots/climbs.h"
+#include "bots/forge.h"
 #include "bots/move.h"
 #include "bots/peer.h"
 #include "core/log.h"
@@ -577,7 +578,66 @@ static void test_climbs() {
   CHECK(read_climbs("climb 0 0 0 0 0 0 0\nsay 0 22 0102\nend\n").empty());
 }
 
+// A forge file with one map: a World, a navmesh of two triangles with one link, and a chase breaker.
+static void test_forge() {
+  using namespace acr::bots;
+  std::string idx, dat;
+  auto u16 = [](std::string& s, uint32_t v) { s += char(v), s += char(v >> 8); };
+  auto u32 = [&](std::string& s, uint32_t v) { u16(s, v & 0xffff), u16(s, v >> 16); };
+  auto f32 = [&](std::string& s, float f) { uint32_t v; std::memcpy(&v, &f, 4); u32(s, v); };
+  u16(idx, 3);
+  auto object = [&](uint32_t cls, uint32_t id, const std::string& name, const std::string& body) {
+    u32(idx, id), u32(idx, uint32_t(12 + name.size() + body.size())), u16(idx, 0);
+    u32(dat, cls), u32(dat, uint32_t(body.size())), u32(dat, uint32_t(name.size())), dat += name + body;
+  };
+  object(0xfbb63e47, 0x17ab04f4, "Test_World", "x");
+  std::string nav;
+  for (int i = 0; i < 4; i++) u32(nav, 0);
+  u32(nav, 1), u32(nav, 0x1ec9c528), u32(nav, 0x0b4ce0e0), u32(nav, 1), u32(nav, 0), u32(nav, 0x5c7b52be), u32(nav, 4);
+  for (auto [x, y] : {std::pair{0.f, 0.f}, {8.f, 0.f}, {8.f, 8.f}, {0.f, 8.f}}) f32(nav, x), f32(nav, y), f32(nav, 4.2f), f32(nav, 0);
+  u32(nav, 2);
+  for (uint32_t t = 0; t < 2; t++) {
+    u32(nav, 0), u32(nav, 0xcdd1ec12), u16(nav, t), u16(nav, 1 - t), u32(nav, 0xffe2ffe2);
+    nav += std::string("\x01\0\0\x01", 4), u16(nav, 4), u16(nav, 5);
+  }
+  u32(nav, 6);
+  for (int v : {0, 1, 2, 0, 2, 3}) u16(nav, v);
+  u32(nav, 0x663f702d), u32(nav, 0x309f5132), u16(nav, 1), u16(nav, 0), u16(nav, 753);
+  object(0x0b4ce0e0, 0x1ec9c528, "NavMeshManager_00753", nav);
+  std::string group;
+  u32(group, 0x3f742d26);
+  for (int i = 0; i < 12; i++) f32(group, i % 5 == 0);
+  f32(group, -8), f32(group, 176), f32(group, 4.2f), f32(group, 1), u32(group, 0x1f090e42);
+  object(0x3f742d26, 0x9ad0f657, "Chasebreaker_door_01A_Group_023", group);
+
+  std::string file = "scimitar";
+  for (auto* c : {&idx, &dat}) {
+    file += "\x33\xaa\xfb\x57\x99\xfa\x04\x10";
+    u16(file, 1), file += '\x02', u16(file, 0x8000), u16(file, 0x8000), u16(file, 1);
+    u16(file, uint32_t(c->size())), u16(file, uint32_t(c->size())), u32(file, 0), file += *c;
+  }
+  auto path = (std::filesystem::temp_directory_path() / "acr_test.forge").string();
+  auto read = [&](const std::string& bytes, ForgeMap& m) {
+    std::ofstream(path, std::ios::binary) << bytes;
+    return forge_read(path, &m);
+  };
+  ForgeMap m;
+  CHECK(read(file, m) && m.world == "Test_World");
+  CHECK(m.triangles == 2 && m.meshes == 1 && m.links == 1 && m.breakers == 1 && m.hay == 0);
+  CHECK(m.dump.find("mgr 0 id 753\nmesh 0\nv 0.000 0.000 4.200\n") != std::string::npos);
+  CHECK(m.dump.find("i 0 1 2 0 2 3\n") != std::string::npos && m.dump.find("link 0 0 e8 01000000f102\n") != std::string::npos);
+  CHECK(m.dump.find("breaker 9ad0f657 -8.00 176.00 4.20\n") != std::string::npos);
+  // Cut off anywhere: nothing read past the end, no half map.
+  for (size_t n = 0; n < file.size(); n += 7) {
+    ForgeMap part;
+    read(file.substr(0, n), part);
+    CHECK(part.triangles == 0);
+  }
+  std::filesystem::remove(path);
+}
+
 int main() {
+  test_forge();
   test_climbs();
   test_friend_requests();
   test_internet_addresses();
