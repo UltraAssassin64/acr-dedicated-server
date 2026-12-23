@@ -193,6 +193,7 @@ void register_game_services(Dispatcher& d) {
         uint8_t id = c.in.u8();
         StatRecord rec = read_stat(c.in);
         uint8_t method = c.in.u8();
+        LOGD("108.2 pid %u board %u stat %u value %d method %u", c.conn->pid, board, id, (int)rec.value, method);
         c.ctx.store.write_stat(c.conn->pid, board, id, rec, method);
       }
     }
@@ -205,6 +206,9 @@ void register_game_services(Dispatcher& d) {
     for (uint32_t b = 0; b < nb; b++) {
       uint32_t id = c.in.u32();
       boards.emplace_back(id, c.in.u32_list());
+      std::string ids;
+      for (auto x : boards.back().second) ids += " " + std::to_string(x);
+      LOGD("108.3 board %u stats:%s", id, ids.c_str());
     }
     auto names = c.in.string_list();
     std::vector<Account*> players;
