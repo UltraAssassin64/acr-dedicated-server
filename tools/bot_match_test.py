@@ -28,6 +28,9 @@ RUNS = {
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "picks one of several targets": ({"FIGHT": "kill", "MANY": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "finishes a target somebody else killed": ({"FIGHT": "kill", "MANY": "1", "FINISH": "1", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "leaves a body it killed itself": ({"FIGHT": "kill", "MANY": "1", "FINISH": "own", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb saved in an earlier match": ({"BREAKERS": "none", "SAVED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -105,7 +108,8 @@ def run(server, tmp, n, env, out):
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
-            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d\n" % (100 if "TUCK" in env else 0, 100 if "SET" in env else 0))
+            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
+                100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env else 50))
             flat_map(os.path.join(folder, "flat.txt"))
         if "CLIMB" in env:
             f.write("bot_climb = on\n")
@@ -282,7 +286,7 @@ def check_strides(log):
     spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
     spots = [(ms, p) for ms, p in spots if p]
     for ms, who, m in log:
-        if who != "R" or m[0] != 10 or len(m) < 57 or mm.u16(m, 15) != 40 or m[17 + 18] not in (0, 1):
+        if who != "R" or m[0] != 10 or len(m) < 57 or mm.u16(m, 15) != 40 or m[17 + 18] not in (0, 1, 6):
             continue
         x, y = (v / 100 for v in struct.unpack_from("<2h", m, 17 + 34))
         near = [((p[0] - x) ** 2 + (p[1] - y) ** 2) ** 0.5 for t, p in spots if ms + 750 <= t <= ms + 1050]
@@ -320,6 +324,17 @@ def main():
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
             hits = attacks(log)
+            if "STEALTH" in env:  # it runs up to the target although that one sees it (at 0, 0)
+                spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
+                near = [(ms, (p[0] ** 2 + p[1] ** 2) ** 0.5) for ms, p in spots if p]
+                ran = [a for a, b in zip(near, near[5:]) if 4 < b[1] < a[1] < 15 and b[0] - a[0] < 1000 and a[1] - b[1] > 3.5 * (b[0] - a[0]) / 1000]
+                if len(ran) < 3:
+                    problems["should have run at its target in plain view"] = 1
+            if "FINISH" in env:  # those on a body, seen apart from the kills
+                done = [m[17:21].hex() for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40 and m[17 + 18] == 6]
+                if done != ([] if env["FINISH"] == "own" else ["0103c005"]):
+                    problems["ground finishes: %s" % done] = 1
+                hits = [h for h in hits if h[1] != 0x05c00301] or [(False, 0x05c00001, 0)]  # its own target may be out of reach
             wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"), True if "FOCUS" in env else None)
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1

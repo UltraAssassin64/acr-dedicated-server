@@ -180,6 +180,8 @@ HitMotion hit_motion(bool stun, bool behind) {
   return behind ? HitMotion{700, 1500, 2000, 0.8f, 2200} : HitMotion{900, 2000, 2400, 0.3f, 2600};
 }
 
+HitMotion finish_motion() { return {700, 1650, 2000, 0.45f, 2000}; }
+
 float hit_offset(const HitMotion& m, float d, uint64_t ms) {
   if (!m.reach_ms) return 0;
   if (ms < m.reach_ms) return d * float(ms) / float(m.reach_ms);

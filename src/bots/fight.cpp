@@ -49,6 +49,29 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   return a;
 }
 
+std::vector<uint8_t> finish_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& body, float fx, float fy) {
+  auto a = hit_args(victim, now_s, attacker, body, fx, fy, false);
+  a[18] = kHitFinish, a[19] = 0x80;
+  for (int i = 0; i < 4; i++) a[20 + i] = uint8_t(0x10100008u >> 8 * i);  // the most common of the recorded ones
+  return a;
+}
+
+Body body_after(const std::vector<uint8_t>& args) {
+  Body b;
+  if (args.size() < 43) return b;
+  float v[6];
+  for (int i = 0; i < 6; i++) v[i] = float(int16_t(args[28 + 2 * i] | args[29 + 2 * i] << 8)) / 100;
+  float dx = v[3] - v[0], dy = v[4] - v[1], d = std::hypot(dx, dy);
+  b.at = {v[3], v[4], v[5]};
+  if (d < 0.1f) return b;
+  dx /= d, dy /= d;
+  uint8_t kind = args[18];
+  if (kind == 0) b.at.x += dx * 1.5f, b.at.y += dy * 1.5f;  // others drop where they stand
+  bool behind = float(int8_t(args[41])) * dx + float(int8_t(args[42])) * dy > 0;
+  b.fx = behind ? dx : -dx, b.fy = behind ? dy : -dy;
+  return b;
+}
+
 float hit_delay(const std::vector<uint8_t>& args) {
   if (args.size() < 18) return 0;
   float at, end;

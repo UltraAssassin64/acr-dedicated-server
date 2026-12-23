@@ -13,7 +13,7 @@ static const Dial kDials[] = {
     {"breakers", &Skill::breakers, 15, 50, 90}, {"climbs", &Skill::climbs, 15, 50, 90},
     {"hide", &Skill::hide, 5, 30, 60},          {"check", &Skill::check, 15, 50, 85},
     {"notice", &Skill::notice, 25, 50, 80},     {"abilities", &Skill::abilities, 20, 50, 90},
-    {"reaction", &Skill::reaction, 20, 50, 85},
+    {"stealth", &Skill::stealth, 15, 50, 80},   {"reaction", &Skill::reaction, 20, 50, 85},
 };
 
 bool set_skill(const std::string& text, Skill* s, std::string* error) {
@@ -33,7 +33,7 @@ bool set_skill(const std::string& text, Skill* s, std::string* error) {
     }
     if (set >= 0) continue;
     if (!dial) {
-      *error = "'" + w + "' is neither easy, normal, hard nor a dial (breakers climbs hide check notice abilities reaction)";
+      *error = "'" + w + "' is neither easy, normal, hard nor a dial (breakers climbs hide check notice abilities stealth reaction)";
       return false;
     }
     int v = -1;

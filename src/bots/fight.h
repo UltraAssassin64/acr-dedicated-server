@@ -16,6 +16,17 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
                               float fy, bool stun, bool in_spot = false, float poison_s = 0);
 // The Animus Hack kills whoever it hits. Its flags can still say stun, when a target used it on its pursuer.
 constexpr uint8_t kHitHack = 0x30, kHitHackSilent = 0x32;  // args[18]
+// A ground finish: somebody else killed our target, and we stab the body. The host gives every hunter of the victim
+// a contract for it that lasts 5 s.
+constexpr uint8_t kHitFinish = 6;
+std::vector<uint8_t> finish_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& body, float fx, float fy);
+// Where a body lies after a kill, and which way it faces there: the animation throws it 1.5 m on, away from the
+// killer (seven of eight recorded bodies).
+struct Body {
+  Spot at;
+  float fx = 1, fy = 0;
+};
+Body body_after(const std::vector<uint8_t>& wants_kill_args);
 // The victim, facing (fx, fy), has its back to the attacker.
 bool from_behind(const Spot& attacker, const Spot& victim_at, float fx, float fy);
 // How long after the hit the victim drops: 0, or the delay of a poison.

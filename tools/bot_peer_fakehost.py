@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -74,8 +74,8 @@ def read_pos(d):
     by=lambda o,n: bytes(int(bits[o+i:o+i+8],2) for i in range(0,n,8))
     x,y=struct.unpack("<hh",by(2,32)); z=struct.unpack("<H",by(34,16))[0]; t=struct.unpack("<f",by(50,32))[0]
     signs.append((time.time(),t<0)); return x/100,y/100,round(abs(t),2),((z&0x7fff)-1)/100
-def contracts(pairs,players):
-    d=bytes([len(pairs)])+b"".join(bytes([a,b,0]) for a,b in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
+def contracts(pairs,players):  # (hunter, target) or (hunter, target, seconds left)
+    d=bytes([len(pairs)])+b"".join(bytes([e[0],e[1],0x88])+struct.pack("<f",e[2]) if len(e)>2 else bytes([*e,0]) for e in pairs)+bytes([len(players)])+b"".join(struct.pack("<I",p) for p in players)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<H",len(d))+d)+"0"; bits+="0"*(-len(bits)%8)
     return bytes(int(bits[i:i+8],2) for i in range(0,len(bits),8))
 def skins_used(*picks,left=0):  # NetGameInfo's list of characters in use: (character, player handle)
@@ -91,6 +91,7 @@ hunted=[False]
 # tripwire bomb at its feet at 28 s. CLOSURE=1: the host shuts the breakers with that ability, not by passing them.
 RUNNER=os.environ.get("RUNNER"); used=[0]
 KEEP=float(os.environ.get("KEEP","1.5"))  # how close a pursuer comes
+FINISH=os.environ.get("FINISH"); finish_at=[0]
 FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]; poisoned=[]
 def fight_step(dt):
     if RUNNER and hunted[0]:  # round in circles, a little slower than the bot runs
@@ -360,6 +361,12 @@ while time.time()<t_end:
             bits="".join(f"{b:08b}" for b in b"\x01\0")+"000"+"".join(f"{b:08b}" for b in (b"\x0e\x01" if used[0]==2 else b"\x0e\x05")+struct.pack("<hhhI5f",int(bot_pos[-1][0]*200),int(bot_pos[-1][1]*200),256,0x05c00001,*((3.2,3.2,3.0,0.0,0.65) if used[0]==2 else (2.0,2.5,2.5,0.0,0.2))))
             bits+="0"*(37*8-len(bits))
             rsend(b"\x12"+struct.pack("<II",0x07400000+used[0]-1,HOST)+b"\x02"+int(bits,2).to_bytes(37,"big"))
+    if t_join and FINISH and not finish_at[0] and bot_pos and time.time()-t_join>14 and jsig is not None:
+        finish_at[0]=1; x,y=bot_pos[-1][:2]; at=time.time()-t_join+100; print("KILL another target of the bot at",x+3.5,y)
+        who=0x05c00101 if FINISH=="own" else 0x05c00401
+        rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<IIfHfII",who,0x05c00301,at+.4,43,at,0,0)+bytes.fromhex("00000705149000000000")
+              +struct.pack("<6h",int(x*100+230),int(y*100),0,int(x*100+350),int(y*100),0)+bytes.fromhex("ff8100000000000100")+b"\x01")
+        rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0),(1,2),(1,3),(1,2,4.98),(3,2,4.98)],[0x05c00001,0x05c00101,0x05c00301,0x05c00401]))
     if t_join and os.environ.get("RESYNC") and not resynced[0] and time.time()-t_join>26 and jsig is not None:
         resynced[0]=True; print("ASK for a resync"); resync()
     if t_join and os.environ.get("CHASE") and not chased[0] and time.time()-t_join>14 and jsig is not None:

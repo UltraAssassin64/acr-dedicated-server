@@ -61,6 +61,7 @@ struct HitMotion {
   uint32_t end_ms = 2000;              // free to go
 };
 HitMotion hit_motion(bool stun, bool behind);
+HitMotion finish_motion();  // onto a body and back off it
 // Metres from where the attacker stood toward the victim, `d` metres away, `ms` after the hit.
 float hit_offset(const HitMotion& m, float d, uint64_t ms);
 

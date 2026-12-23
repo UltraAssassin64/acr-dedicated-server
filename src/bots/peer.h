@@ -72,6 +72,12 @@ int64_t read_round_start(const std::vector<uint8_t>& ds2);
 struct ContractList {
   bool ok = false;
   std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
+  // Those with a time limit, which are in `list` too. For a dead target it is the chance of a ground finish.
+  struct Limited {
+    uint32_t hunter, target;
+    float seconds;
+  };
+  std::vector<Limited> limited;
   bool guessed = false;  // not the known layout; contracts picked out by pattern
 };
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
@@ -485,6 +491,19 @@ class Peer {
   uint32_t hit_victim_ = 0;
   bool hit_stun_ = false, stun_told_ = true;
   bool poison(uint64_t now, uint32_t victim, const float* at);
+  // Ground finishes: bodies of players somebody else killed.
+  struct Fallen {
+    Body body;
+    uint32_t killer = 0;
+    uint64_t at = 0, until = 0;             // when it fell; how long the host lets us finish it (0 = not)
+    bool considered = false;
+  };
+  std::map<uint32_t, Fallen> fallen_;
+  uint32_t finish_ = 0;                     // whose body we are going to
+  void pick_finish(uint64_t now);
+  void finish(uint64_t now);
+  uint64_t careful_at_ = 0;                 // last time it decided whether to take care (the stealth dial)
+  bool careful_ = true;
   uint64_t poison_until_ = 0;             // our victim drops then
   uint64_t strike_at_ = 0;                // when we act on the chance we have now (0 = no chance yet)
   uint32_t strike_victim_ = 0;

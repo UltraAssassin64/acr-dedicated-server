@@ -850,7 +850,26 @@ static void test_targets() {
   bits[0] = 0xc0, put(2, uint8_t(list.size()));
   for (size_t i = 0; i < list.size(); i++) put(18 + 8 * i, list[i]);
   auto chase = read_contracts(bits);
+  CHECK(chase.limited.size() == 1 && chase.limited[0].seconds > 4.9f && chase.limited[0].seconds < 5);
   CHECK(chase.ok && !chase.guessed && chase.list.size() == 1 && chase.list[0].first == 0x05c0000a && chase.list[0].second == 0x05c00201);
+}
+
+static void test_ground_finish() {
+  using namespace acr::bots;
+  auto H = [](const char* h) { return acr::bots::unhex(h); };
+  // A recorded finish of a body.
+  auto want = H("0101c0052b007f1220440000000000000000068008001010000000003a049c3aa501c5036a3abe01ff7b1c000000000100");
+  float at;
+  std::memcpy(&at, &want[6], 4);
+  auto got = finish_args(0x05c00101, at, {10.82f, 149.88f, 4.21f}, {9.65f, 149.54f, 4.46f}, 123, 28);
+  for (size_t i : {30, 31, 36, 37}) want[i] = got[i];  // the two y, rounded differently here
+  want[41] = got[41], want[42] = got[42];             // not of length 1 there
+  CHECK(got == want && !is_stun(got));
+  // A recorded kill from the front, and where the victim's body lay 3 s later: 14.53, 216.16.
+  Body b = body_after(H("0104c0052bee5d1744"));
+  CHECK(b.at.x == 0);  // cut short
+  b = body_after(H("0104c0052b00ee5d1744000000000000000000000705149000000000ad044f54b2011b055454b801ff82ff000000000100"));
+  CHECK(std::hypot(b.at.x - 14.53f, b.at.y - 216.16f) < 0.4f && b.fx < -0.9f);
 }
 
 static void test_abilities() {
@@ -980,6 +999,7 @@ static void test_gate_between() {
 
 int main() {
   test_gate_between();
+  test_ground_finish();
   test_abilities();
   test_own_ports();
   test_rewards();
