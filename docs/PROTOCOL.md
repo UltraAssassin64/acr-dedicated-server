@@ -51,7 +51,7 @@ Response `u32 size | proto | 1 | u32 call | u32 method|0x8000 | data`; error `..
 | 3 NATTraversal | 1 RequestProbeInitiation(urls); server sends 2 InitiateProbe(url) to targets |
 | 10 Authentication | 1 Login("Tracking"), 2 LoginEx, 3 RequestTicket |
 | 11 SecureConnection | 1 Register(urls), 4 RegisterEx(urls, login data) -> (result, pid, public url) |
-| 14 Notification | server -> client `(source, type, p1, p2, string, p3)`; types 1001 friend request, 3001 joined session, 5001 presence, 7005 invitation, 7012 session message |
+| 14 Notification | server -> client `(source, type, p1, p2, string, p3)`; types 1001 friend request, 3001 joined session, 5001 presence, 7005 invitation, 7012 session message (to everyone in the session, the sender too) |
 | 20 Friends | 3 AddFriendWithDetails, 5 Accept, 12 GetDetailedList(relationship, reversed) |
 | 24 PersistentStore | 4 GetItem(group, "gamesettings_c16233.cxb") -> buffer |
 | 42 GameSession | 1 Create, 2 Update, 5 Leave, 6 Get, 7 Search, 8 AddParticipants, 9 Remove, 11 GetParticipants, 14 GetInvitationsReceived, 17 AcceptInvitation, 21 RegisterURLs, 22 Join, 23 Abandon, 24 sessions of participants |

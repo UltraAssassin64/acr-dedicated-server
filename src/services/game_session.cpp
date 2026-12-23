@@ -315,13 +315,15 @@ void register_game_session(Dispatcher& d) {
   d.add(42, 17, drop_invite);
   d.add(42, 18, drop_invite);
   d.add(42, 19, [](Call&) {});
-  // 42.20 SendTextMessage(type, id, text) -> relayed to the other participants
+  // 42.20 SendTextMessage(type, id, text) -> relayed to everyone in the session, the sender too.
+  // The leader of a group sends one (first word 2) when they choose "leave with group", and their
+  // game starts to leave only when its own message comes back; without it nothing happens.
   d.add(42, 20, [](Call& c) {
     uint32_t type = c.in.u32(), id = c.in.u32();
     std::string text = c.in.string();
     if (auto* s = find(c.ctx, type, id))
       for (auto p : s->participants)
-        if (p != c.conn->pid) c.ctx.notify(p, c.conn->pid, kNotifySessionMessage, c.conn->pid, id, text, type);
+        c.ctx.notify(p, c.conn->pid, kNotifySessionMessage, c.conn->pid, id, text, type);
   });
   // 42.21 RegisterURLs(list<url>)
   d.add(42, 21, [](Call& c) { c.ctx.sessions->urls[c.conn->pid] = c.in.string_list(); });

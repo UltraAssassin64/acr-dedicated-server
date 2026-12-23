@@ -96,6 +96,11 @@ def main():
         b.call(42, 5, u32(1, gid))
         assert events(a) == [left] and events(b) == []
         a.call(42, 8, u32(1, gid, 1, b.pid, 0)); events(a), events(b)
+        # A message to the session reaches everyone in it, the sender too ("leave with group" waits for it)
+        text = "02000000" + "00" * 12
+        a.call(42, 20, u32(1, gid) + s_str(text))
+        message = u32(a.pid, 7012, a.pid, gid) + s_str(text) + u32(1)
+        assert events(a) == [message] and events(b) == [message]
         # Presence data (109.1) comes back for friends' status (109.2)
         b.call(109, 1, u32(11) + s_str("00100000004000000010000000900000"))
         assert a.call(109, 2, u32(1, b.pid)) == u32(1, b.pid) + b"\x01" + u32(105) + s_str("00100000004000000010000000900000")
