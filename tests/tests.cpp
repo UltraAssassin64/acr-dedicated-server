@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include "bots/abilities.h"
@@ -713,6 +715,18 @@ static void test_spots_and_skill() {
   CHECK(std::fabs(s.delay() - 1.0f) < 0.001f);
 }
 
+// A port the system picks is never shared with another socket (a bot would go deaf).
+static void test_own_ports() {
+  std::vector<std::unique_ptr<acr::net::UdpSocket>> all;
+  std::set<uint16_t> ports;
+  for (int i = 0; i < 500; i++) {
+    all.push_back(std::make_unique<acr::net::UdpSocket>());
+    if (!all.back()->bind("0.0.0.0", 0)) break;
+    ports.insert(all.back()->port());
+  }
+  CHECK(all.size() == 500 && ports.size() == 500);
+}
+
 // Against what a real player's game sent and showed (positions and session times are the match's own).
 static void test_abilities() {
   using namespace acr::bots;
@@ -832,6 +846,7 @@ static void test_abilities() {
 
 int main() {
   test_abilities();
+  test_own_ports();
   test_match_map();
   test_spots_and_skill();
   test_forge();

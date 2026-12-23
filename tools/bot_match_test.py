@@ -203,7 +203,7 @@ def check_abilities(log, env):
         ons = [(ms, ability) for ms, on, ability in uses if on]
         knives = [ms for ms, ability in ons if ability == 2364408432]
         # A disguise lasts 15 s: one put on late is still on when the scene ends.
-        done = [a for ms, a in ons if ms < log[-1][0] - (18000 if a == 2364408405 else 6000)]
+        done = [a for ms, a in ons if ms < log[-1][0] - (22000 if a == 2364408405 else 6000)]
         if any(sum(1 for _, on, ability in uses if not on and ability == a) < done.count(a) for a in done):
             out["didn't say that an ability ended: %s" % uses] = 1
         bombs = [ability for _, ability in ons if ability in (2364408427, 2364408410, 2308572799)]

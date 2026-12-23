@@ -78,7 +78,9 @@ bool UdpSocket::bind(const std::string& ip, uint16_t port) {
   fd_ = (intptr_t)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd_ < 0) return false;
   int one = 1;
-  setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
+  // Not for a port the system picks: it could then pick one that is in use, and only one of the two sockets
+  // would get what arrives there (a bot whose host "stopped acknowledging").
+  if (port) setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   auto a = make_addr(parse_ipv4(ip), port);
   if (::bind(fd_, (sockaddr*)&a, sizeof a) != 0) return false;
   set_nonblock(fd_);
