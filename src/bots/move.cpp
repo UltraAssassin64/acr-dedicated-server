@@ -164,6 +164,30 @@ NetPosRead read_player_ds1(const std::vector<uint8_t>& d) {
   return r;
 }
 
+float change_speed(float v, float want, float dt) {
+  float rate = want > v ? (want > 2.5f ? 5.0f : 2.2f) : (v > 2.5f ? 7.0f : 4.5f);
+  return want > v ? std::min(want, v + rate * dt) : std::max(want, v - rate * dt);
+}
+
+float knifed_speed(uint64_t ms, uint64_t slow_ms) {
+  if (ms < 2000) return 0;
+  if (ms >= slow_ms + 2000) return 100;
+  return ms < 2800 ? 1.2f * float(ms - 2000) / 800.0f : ms < 3200 ? 1.2f : 1.5f;
+}
+
+HitMotion hit_motion(bool stun, bool behind) {
+  if (stun) return {600, 1100, 1550, 0.8f, 1600};
+  return behind ? HitMotion{700, 1500, 2000, 0.8f, 2200} : HitMotion{900, 2000, 2400, 0.3f, 2600};
+}
+
+float hit_offset(const HitMotion& m, float d, uint64_t ms) {
+  if (!m.reach_ms) return 0;
+  if (ms < m.reach_ms) return d * float(ms) / float(m.reach_ms);
+  if (ms < m.leave_ms) return d;
+  if (ms >= m.left_ms) return d - m.back;
+  return d - m.back * float(ms - m.leave_ms) / float(m.left_ms - m.leave_ms);
+}
+
 void Trail::add(float x, float y, float z) {
   size_t n = pts_.size() / 3;
   if (n) {

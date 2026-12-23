@@ -177,13 +177,13 @@ def check_rematch(log):
 
 
 def check_slowed(log):
-    """Hit by knives (RMC 30) it stands for 2 s, then crawls for a while."""
+    """Hit by knives (RMC 30) it stands for 2 s, then limps at up to 1.5 m/s."""
     out = {}
     hits = [ms for ms, who, m in log if who == "S" and m[0] == 10 and len(m) > 17 and mm.u16(m, 15) == 30]
     spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
     spots = [(ms, p) for ms, p in spots if p]
     for hit in hits:
-        for a, b, most in ((300, 1900, 0.05), (2200, 3300, 0.7)):
+        for a, b, most in ((300, 1900, 0.05), (2200, 3300, 1.4)):
             part = [p for ms, p in spots if hit + a <= ms <= hit + b]
             far = sum(((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) ** 0.5 for p, q in zip(part, part[1:]))
             if len(part) < 5 or far > most:
@@ -272,6 +272,26 @@ def broken_copies(log):
     yield "respawn request too early", [(ms - 6000 if who == "R" and rmc(122)(m) and m[29] == 5 else ms, who, m) for ms, who, m in log]
 
 
+def check_strides(log):
+    """A kill or stun takes the bot into its victim's place; and it never starts, stops or runs faster than a player."""
+    out = {}
+    spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
+    spots = [(ms, p) for ms, p in spots if p]
+    for ms, who, m in log:
+        if who != "R" or m[0] != 10 or len(m) < 57 or mm.u16(m, 15) != 40 or m[17 + 18] not in (0, 1):
+            continue
+        x, y = (v / 100 for v in struct.unpack_from("<2h", m, 17 + 34))
+        near = [((p[0] - x) ** 2 + (p[1] - y) ** 2) ** 0.5 for t, p in spots if ms + 750 <= t <= ms + 1050]
+        if near and min(near) > 0.15:
+            out["stayed %.2f m away from the victim it attacked" % min(near)] = 1
+    for i in range(len(spots) - 5):
+        steps = [((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) ** 0.5 for (_, p), (_, q) in zip(spots[i:i + 5], spots[i + 1:i + 6])]
+        ms = spots[i + 5][0] - spots[i][0]
+        if 100 <= ms <= 1000 and max(steps) < 5 and sum(steps) > 7 * ms / 1000 + 0.5:  # a step of 5 m: a respawn
+            out["moved %.1f m in %d ms from %s: %s" % (sum(steps), ms, spots[i][1], ["%.1f" % x for x in steps])] = 1
+    return out
+
+
 def main():
     server = os.path.abspath(sys.argv[1])
     with open(mm.PROFILE) as f:
@@ -357,6 +377,7 @@ def main():
             if "HIDE" in env and not os.path.exists(os.path.join(tmp, str(n), "data", "spots", "flat.txt")):
                 problems["didn't save the hiding spot"] = 1
             problems.update(check_abilities(log, env))
+            problems.update(check_strides(log))
             if "TEAM" in env:
                 # The team opposite the host's, a character, then a spawn point, one at the start of each round.
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))

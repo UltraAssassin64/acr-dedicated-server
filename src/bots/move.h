@@ -46,6 +46,24 @@ struct NetPosRead {
 // Reads NetPos from a ds 1 update, if it holds one.
 NetPosRead read_player_ds1(const std::vector<uint8_t>& d);
 
+// How a player's body moves, measured on a real player (animation recording of a private Manhunt).
+// The speed (m/s) `dt` seconds after `v`, for a player who wants to move at `want`: nobody starts or stops at once.
+float change_speed(float v, float want, float dt);
+// The most someone hit by throwing knives moves, `ms` after the hit: they stand for 2 s, then limp until the
+// knives' effect ends (`slow_ms` + 2 s). 100 = no limit.
+float knifed_speed(uint64_t ms, uint64_t slow_ms);
+
+// Where the attack's animation takes the attacker: straight to the victim's place, then back out of it.
+struct HitMotion {
+  uint32_t reach_ms = 0;               // 0 = stays where it is
+  uint32_t leave_ms = 0, left_ms = 0;  // steps back between these
+  float back = 0;                      // metres
+  uint32_t end_ms = 2000;              // free to go
+};
+HitMotion hit_motion(bool stun, bool behind);
+// Metres from where the attacker stood toward the victim, `d` metres away, `ms` after the hit.
+float hit_offset(const HitMotion& m, float d, uint64_t ms);
+
 // A path the bot can walk without map data: the places the host's own player walked.
 class Trail {
  public:

@@ -872,6 +872,8 @@ uint32_t Peer::id_for(uint32_t cls) {
 // Paces measured on real players (two-PC capture): speed byte 19 = 1.9 m/s, 65 = 5.1 m/s. The
 // speed we send has to match how fast we move, or the host's copy drifts and snaps back.
 static const float kWalkPace = 1.9f, kWalkSpeed = 0.2f, kRunPace = 5.1f, kRunSpeed = 0.8f;
+// Sprinting, as players do in a chase: byte 126 and flags 04 (Manhunt recording).
+static const float kSprintPace = 6.1f, kSprintSpeed = 0.997f;
 // How long a chaser must be out of sight before the prey has escaped. A guess: not measured.
 static const uint64_t kEscapeMs = 8000;
 
@@ -1063,7 +1065,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (attacker == player_ && victim == hit_victim_) {
           LOGI("[bot %s] our %s of %08x %s", cfg_.name.c_str(), hit_stun_ ? "stun" : "kill", victim,
                counts ? "counts" : "was called off by the host");
-          if (!counts) stun_told_ = true;
+          if (!counts) {
+            stun_told_ = true;
+            if (busy_hitting(now_)) hit_motion_.end_ms = uint32_t(now_ - hit_at_);  // stops where it is
+          }
         }
         if (victim == player_) {
           std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
@@ -2240,8 +2245,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (dead_) leaping_ = false;
   if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
   if (dead_ || stun_step_) {
-    body_.speed = 0;
-    body_.gait = 0x08;
+    stand();
   } else if (nav) {
     nav_step(now, std::min(dt, 0.5f));
   } else if (cfg_.pose == 0) {
@@ -2504,14 +2508,33 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
   return top > -1e9f && nav_go(best);
 }
 
-// A recorded victim of knives stood for 3.5 s, then moved at 0.5 and 1.0 m/s and walked normally 4.8 s after the hit,
-// when its game told everyone that the knives were over. Whether it tried to move before that isn't known, so the
-// crawl in between is a guess.
 float Peer::top_pace(uint64_t now) const {
-  if (!knifed_step_) return 100;
-  uint64_t t = now - knifed_at_;
-  if (t < 2000) return 0;  // the stumble's four animations
-  return t < knifed_ms_ + 700 ? 0.4f : t < knifed_ms_ + 2000 ? 1.0f : 100;
+  float top = knifed_step_ ? knifed_speed(now - knifed_at_, knifed_ms_) : 100;
+  if (throwing(now) && throw_knives_) top = std::min(top, 3.0f);
+  return top;
+}
+
+void Peer::stand() {
+  pace_ = 0;
+  body_.speed = 0;
+  body_.gait = 0x08;
+}
+
+// A kill or stun carries its attacker into the victim's place and back out, as the animation does in the game.
+void Peer::hit_step(uint64_t now) {
+  stand();
+  const HitMotion& m = hit_motion_;
+  float dx = hit_to_[0] - hit_from_[0], dy = hit_to_[1] - hit_from_[1], d = std::hypot(dx, dy);
+  if (!m.reach_ms || d < 0.05f) return;
+  uint64_t t = now - hit_at_;
+  float s = hit_offset(m, d, t);
+  float x = hit_from_[0] + dx / d * s, y = hit_from_[1] + dy / d * s;
+  float z = hit_from_[2] + (hit_to_[2] - hit_from_[2]) * std::max(0.0f, std::min(1.0f, s / d)), h;
+  if (on_nav_) {
+    if (nav_map().height(x, y, z, 1.2f, &h)) z = h;
+    else if (t >= m.leave_ms) return;  // no ground behind us
+  }
+  body_.x = x, body_.y = y, body_.z = z;
 }
 
 // One movement step. A bot called with `bot come` runs to the host; a bot with a contract goes
@@ -2519,9 +2542,12 @@ float Peer::top_pace(uint64_t now) const {
 void Peer::nav_step(uint64_t now, float dt) {
   float q[3];
   // The attack or throw animation, or blind in a cloud of smoke: stay where it happens.
-  if (busy_hitting(now) || (!climbing_ && !leaping_ && !hide_step_ && (throwing(now) || out_of_action(now)))) {
-    body_.speed = 0;
-    body_.gait = 0x08;
+  if (busy_hitting(now)) {
+    hit_step(now);
+    return;
+  }
+  if (!climbing_ && !leaping_ && !hide_step_ && ((throwing(now) && !throw_knives_) || out_of_action(now))) {
+    stand();
     return;
   }
   if (hide_step_) {
@@ -2607,8 +2633,7 @@ void Peer::nav_step(uint64_t now, float dt) {
       route_.clear();
       route_i_ = 0;
       if (d > 0.3f) body_.fx = (q[0] - body_.x) / d, body_.fy = (q[1] - body_.y) / d;
-      body_.speed = 0;
-      body_.gait = 0x08;
+      stand();
       return;
     }
     run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f) || (attack_ && d > 3 && runs(contract_target_) && in_view(q));
@@ -2647,8 +2672,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     }
   }
   if (route_i_ * 3 >= route_.size()) {
-    body_.speed = 0;
-    body_.gait = 0x08;
+    stand();
     return;
   }
   // Another bot right in front: let it go first (for 2 s at most, so nobody blocks for good).
@@ -2663,8 +2687,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   } else {
     if (!blocked_at_) blocked_at_ = now;
     if (now - blocked_at_ < 2000) {
-      body_.speed = 0;
-      body_.gait = 0x08;
+      stand();
       return;
     }
   }
@@ -2676,29 +2699,37 @@ void Peer::nav_step(uint64_t now, float dt) {
       std::copy(route_.end() - 3, route_.end(), end);
       nav_go(end);
     }
-    body_.speed = 0;
-    body_.gait = 0x08;
+    stand();
     return;
   }
   float top = top_pace(now);
-  if (now < dazzled_until_ || top < kRunPace) run = false;
-  if (top <= 0) {
-    body_.speed = 0;
-    body_.gait = 0x08;
-    return;
+  bool limping = knifed_step_ && top < kWalkPace;
+  if (now < dazzled_until_ || limping) run = false;
+  bool sprint = run && (flee || (hunt && runs(contract_target_)));
+  float want = std::min(top, sprint ? kSprintPace : run ? kRunPace : kWalkPace);
+  if (!sprint) {
+    // Slow down in time for the end of the way.
+    float rest = 0, x = body_.x, y = body_.y;
+    for (size_t i = route_i_; i * 3 < route_.size() && rest < 3; i++) {
+      rest += std::hypot(route_[i * 3] - x, route_[i * 3 + 1] - y);
+      x = route_[i * 3], y = route_[i * 3 + 1];
+    }
+    want = std::min(want, std::max(0.8f, std::sqrt(2 * 5.0f * rest)));
   }
-  float left = std::min(top, run ? kRunPace * pace(now) : kWalkPace) * dt;
+  if (top <= 0) pace_ = 0;
+  pace_ = std::min(top, change_speed(pace_, want, dt));
+  float left = pace_ * dt;
   while (left > 1e-4f && route_i_ * 3 < route_.size()) {
     const float* w = &route_[route_i_ * 3];
     float dx = w[0] - body_.x, dy = w[1] - body_.y, d = std::hypot(dx, dy);
     if (route_i_ < route_jump_.size() && route_jump_[route_i_]) {
-      if (top < kWalkPace) break;
+      if (limping) break;
       leaping_ = true;
       leap_s_ = 0;
       leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
       std::copy(w, w + 3, leap_to_);
       route_i_++;
-      leap_step(left / (run ? kRunPace : kWalkPace));
+      leap_step(dt * std::min(1.0f, left / (kWalkPace * dt)));
       return;
     }
     if (d < 0.02f) {
@@ -2718,8 +2749,9 @@ void Peer::nav_step(uint64_t now, float dt) {
     left -= s;
     pass_breakers(now, run);
   }
-  body_.speed = run ? kRunSpeed * pace(now) : kWalkSpeed * std::min(1.0f, top / kWalkPace);
-  body_.gait = run ? 0x00 : 0x08;
+  // Players' games send what the player asks for, also while an animation holds the body back.
+  body_.speed = sprint ? kSprintSpeed : run ? kRunSpeed : limping ? 0.185f : kWalkSpeed;
+  body_.gait = sprint ? 0x04 : run ? 0x00 : 0x08;
 }
 
 // ---- climbs learned from players ----
@@ -3231,6 +3263,10 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
   hit_time_ = session_time(now);
   hit_victim_ = victim;
   hit_stun_ = stun;
+  // Where a hidden or poisoned victim's attacker moves wasn't recorded: it stays.
+  hit_motion_ = hidden_.count(victim) || poison_s > 0 ? HitMotion{} : hit_motion(stun, from_behind({body_.x, body_.y, body_.z}, {at[0], at[1], at[2]}, fx, fy));
+  hit_from_[0] = body_.x, hit_from_[1] = body_.y, hit_from_[2] = body_.z;
+  std::copy(at, at + 3, hit_to_);
   stun_told_ = !stun;
   route_.clear();
   route_i_ = 0;
@@ -3547,6 +3583,7 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
   if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   uint32_t id = a.info->id;
   throw_at_ = now;
+  throw_knives_ = !a.info->cloud_ms;
   a.ready_at = now + uint64_t(a.info->cooldown * 1000);
   a.off_at = now + a.info->on_ms;
   strike_at_ = 0;

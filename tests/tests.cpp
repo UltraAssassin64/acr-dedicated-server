@@ -729,6 +729,28 @@ static void test_own_ports() {
 }
 
 // Against what a real player's game sent and showed (positions and session times are the match's own).
+static void test_body_speeds() {
+  using namespace acr::bots;
+  auto near = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+  // Hit by knives (2.8 s): stands for 2 s, limps at up to 1.5 m/s, free after 4.8 s.
+  CHECK(knifed_speed(0, 2800) == 0 && knifed_speed(1999, 2800) == 0);
+  CHECK(near(knifed_speed(2400, 2800), 0.6f) && near(knifed_speed(3000, 2800), 1.2f) && near(knifed_speed(4700, 2800), 1.5f));
+  CHECK(knifed_speed(4800, 2800) == 100);
+  // Up to a run in a second, to a halt in less; never past what is wanted.
+  float v = 0;
+  for (int i = 0; i < 5; i++) v = change_speed(v, 5.1f, 0.1f);
+  CHECK(near(v, 2.5f));
+  for (int i = 0; i < 6; i++) v = change_speed(v, 5.1f, 0.1f);
+  CHECK(near(v, 5.1f));
+  int steps = 0;
+  while (v > 0 && steps < 50) v = change_speed(v, 0, 0.1f), steps++;
+  CHECK(steps >= 7 && steps <= 11);
+  // A stun ends 0.8 m short of the victim's place, after having been in it.
+  HitMotion m = hit_motion(true, false);
+  CHECK(hit_offset(m, 2, 0) == 0 && near(hit_offset(m, 2, 300), 1) && near(hit_offset(m, 2, 800), 2) && near(hit_offset(m, 2, 1600), 1.2f));
+  CHECK(hit_offset(HitMotion{}, 2, 1000) == 0);
+}
+
 static void test_targets() {
   using namespace acr::bots;
   // Manhunt: four bots, each with a contract on the same real player and three bots.
@@ -906,6 +928,7 @@ static void test_abilities() {
 int main() {
   test_abilities();
   test_own_ports();
+  test_body_speeds();
   test_targets();
   test_match_map();
   test_spots_and_skill();

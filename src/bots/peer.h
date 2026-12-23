@@ -367,6 +367,9 @@ class Peer {
   uint64_t throw_at_ = 0;                 // last throw; still until kThrowMs later
   uint32_t knife_victim_ = 0;
   int knife_step_ = 0;                    // of our own throw
+  bool throw_knives_ = false;             // the last throw: knives are thrown on the move
+  void stand();
+  float pace_ = 0;                        // m/s, now
   uint64_t knifed_at_ = 0;
   uint64_t knifed_ms_ = 0;                // how long it slows us
   int knifed_step_ = 0;                   // of a knife that hit us
@@ -386,9 +389,8 @@ class Peer {
   std::set<uint32_t> closing_;            // players whose Closure is on now
   void on_knives(uint32_t user, float seconds);
   void on_cloud(uint32_t obj, const Cloud& c);
-  bool throwing(uint64_t now) const { return throw_at_ && now - throw_at_ < 700; }
+  bool throwing(uint64_t now) const { return throw_at_ && now - throw_at_ < (throw_knives_ ? 900 : 1000); }
   bool out_of_action(uint64_t now) const { return now < dazed_until_ || break_; }
-  float pace(uint64_t now) const { return knifed_step_ && now - knifed_at_ < knifed_ms_ ? 0.8f : 1.0f; }
   // climbing and freerunning
   static bool climb_, learn_climbs_;
   static std::string climb_dir_, spot_dir_;
@@ -446,7 +448,10 @@ class Peer {
   uint64_t hide_at_ = 0, hide_stay_ = 0;
   float hide_from_[3] = {0, 0, 0};
   void hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s = 0);
-  bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < 2000; }
+  bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < hit_motion_.end_ms; }
+  void hit_step(uint64_t now);            // the attack's animation moves us
+  HitMotion hit_motion_;
+  float hit_from_[3] = {0, 0, 0}, hit_to_[3] = {0, 0, 0};
   uint64_t hit_at_ = 0;                   // our last own attack
   uint32_t hit_victim_ = 0;
   bool hit_stun_ = false, stun_told_ = true;

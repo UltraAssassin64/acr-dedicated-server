@@ -14,6 +14,8 @@ struct Spot {
 // `poison_s`: poisoned, so it dies that much later.
 std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
                               float fy, bool stun, bool in_spot = false, float poison_s = 0);
+// The victim, facing (fx, fy), has its back to the attacker.
+bool from_behind(const Spot& attacker, const Spot& victim_at, float fx, float fy);
 // How long after the hit the victim drops: 0, or the delay of a poison.
 float hit_delay(const std::vector<uint8_t>& wants_kill_args);
 
