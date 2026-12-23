@@ -143,7 +143,7 @@ In the game console, for your own account while you are connected to the server:
 name (`profile`, `profile level 50 credits 5000`). The client also adds a "LEVELS AND CREDITS" page to the game's
 Data Hub (F2) > Templar Profile for your own account: pick a preset, use left and right, or type a number under "Custom...". `profile_edit` in the ini says who may do that (by
 default players on the same PC or network). The game loads the change within a few seconds, with no
-restart; during a match it waits until you are back in the menus. The match has a page there too, also from the pause menu: Data Hub (F2) > Options > BOTS sets the number of bots, their difficulty, whether they attack, how near they stay, and the XP and credits a match gives; `match_edit` in the ini says who may use it (by default only players on your own network). Players without this repository's
+restart; during a match it waits until you are back in the menus. The match has a page there too, also from the pause menu: Data Hub (F2) > Options > BOTS shows what the server has right now and sets the number of bots, their difficulty and every single dial, whether they attack, how near they stay, their ability set, and the XP and credits a match gives. In the list of players (pause menu and lobby) a bot also has BOT OPTIONS, with the same settings for that one bot, and REMOVE BOT, and a free slot has ADD BOT; `match_edit` in the ini says who may use it (by default only players on your own network). Players without this repository's
 `dinput8.dll` get it at their next login.
 
 Every bot gets a level, and some a prestige, the first time the server starts with it; the same command changes
