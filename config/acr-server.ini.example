@@ -44,7 +44,7 @@ start_credits = 15
 # Who may change their own level, prestige, XP and credits from the game console (`profile level 50`):
 # off, local (players on this PC or this network) or on (everyone). The server window always can.
 profile_edit = local
-# Who may change the bots and the XP and credits bonus in the game itself (Data Hub > Options > BOTS):
+# Who may change the bots and the game rules in the game itself (Data Hub > Options > SERVER SETTINGS):
 # off, local or on, as above.
 match_edit = local
 news_title = Welcome to acr-dedicated-server

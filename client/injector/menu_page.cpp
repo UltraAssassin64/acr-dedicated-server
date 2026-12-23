@@ -36,7 +36,9 @@ enum Value {
 const wchar_t* const kNames[] = {
     L"ACR_PROFILE_LEVEL", L"ACR_PROFILE_PRESTIGE", L"ACR_PROFILE_CREDITS", L"ACR_PROFILE_READY", L"ACR_PROFILE_APPLY",
     L"ACR_MATCH_BOTS", L"ACR_MATCH_DIFFICULTY", L"ACR_MATCH_ATTACK", L"ACR_MATCH_NEAR", L"ACR_MATCH_SET",
-    ACR_DIALS(L"ACR_MATCH_"), L"ACR_MATCH_XP", L"ACR_MATCH_CREDITS", L"ACR_MATCH_READY", L"ACR_MATCH_APPLY",
+    ACR_DIALS(L"ACR_MATCH_"), L"ACR_MATCH_XP", L"ACR_MATCH_CREDITS",
+    L"ACR_MATCH_COOLDOWNS", L"ACR_MATCH_LENGTH", L"ACR_MATCH_ROUNDS", L"ACR_MATCH_PLAYERS", L"ACR_MATCH_MOST",
+    L"ACR_MATCH_WAIT", L"ACR_MATCH_FINISH", L"ACR_MATCH_IDLE", L"ACR_MATCH_RESET", L"ACR_MATCH_READY", L"ACR_MATCH_APPLY",
     L"ACR_BOT_OWN", L"ACR_BOT_DIFFICULTY", L"ACR_BOT_ATTACK", L"ACR_BOT_SET",
     ACR_DIALS(L"ACR_BOT_"), L"ACR_BOT_READY", L"ACR_BOT_APPLY", L"ACR_BOT_PICK", L"ACR_BOT_REMOVE", L"ACR_BOT_ADD"};
 #undef ACR_DIALS
@@ -118,7 +120,7 @@ void on_read_movie(void*, const uint32_t* regs) {
   copy.swap(made);
   args[0] = reinterpret_cast<uint32_t>(copy.data());
   args[1] = static_cast<uint32_t>(copy.size());
-  CLOG_I("menu: added LEVELS AND CREDITS (Data Hub > Templar Profile) and BOTS (Data Hub > Options, and in the lists of players)");
+  CLOG_I("menu: added LEVELS AND CREDITS (Data Hub > Templar Profile) and SERVER SETTINGS (Data Hub > Options)");
 }
 
 }  // namespace

@@ -8,7 +8,10 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "services/profile.h"
 #include "services/rewards.h"
+#include "services/rules.h"
+#include "core/lzo.h"
 #include "bots/navgraph.h"
 #include "bots/abilities.h"
 #include "bots/climbs.h"
@@ -822,6 +825,70 @@ static void test_rewards() {
   CHECK(acr::set_reward("x1 max 0 min 0", &r, &wrong) && r.apply(9999) == 9999);
 }
 
+static void test_rules() {
+  using namespace acr;
+  // The packer: whatever it makes, the game's format gives the same back
+  std::string xml = "<Root>";
+  for (int i = 0; i < 4000; i++) xml += "<CooldownDuration value=\"" + std::to_string(30 + i % 7 * 10) + ".0\" /><Other" + std::to_string(i * i) + " />";
+  for (size_t n : {size_t(0), size_t(1), size_t(2), size_t(7), size_t(8), size_t(300), size_t(0x8000)}) {
+    std::string packed = lzo2a_pack(reinterpret_cast<const uint8_t*>(xml.data()), n), back;
+    CHECK(lzo2a(reinterpret_cast<const uint8_t*>(packed.data()), packed.size(), n, back) && back == xml.substr(0, n));
+  }
+  std::string runs(20000, 'a'), back, packed = lzo2a_pack(reinterpret_cast<const uint8_t*>(runs.data()), runs.size());
+  CHECK(packed.size() < 200 && lzo2a(reinterpret_cast<const uint8_t*>(packed.data()), packed.size(), runs.size(), back) && back == runs);
+
+  auto pad = [](const std::string& body) { return body + "<!--" + std::string(400, ' ') + "-->"; };
+  const std::pair<const char*, std::string> files[] = {
+      {"levelxpmanager", pad("<XP value=\"0\" /><XP value=\"1000\" />")},
+      {"warehouse", xml},
+      {"globalparams", pad("<MaxTimeNotMoving value=\"360.0\" /><FinishKillWindowOfOpportunityLength value=\"5.0\" />")},
+      {"gamemode_catsmice", pad("<GameMode Name=\"X\" MinPlayers=\"4\" MaxPlayers=\"8\" MaxPlayersPerTeam=\"4\" PrivateMinPlayers=\"4\" "
+                                "PlayerThresholdForEndSession=\"3\"><GBrick_Round NumberOfRounds=\"2\" InterroundDuration=\"15.f\" />"
+                                "<GBrick_Timer GameDuration=\"300\" Duration3Teams=\"240\" /><GBrick_TimerX GameDuration=\"300\" />"
+                                "<GBrick_LessFrustratingTarget MinWaitTime=\"8.f\" MaxWaitTime=\"15.0f\" /></GameMode>")},
+      {"gamemode_tuto1", pad("<GameMode MinPlayers=\"1\" MaxPlayers=\"1\"><GBrick_Timer GameDuration=\"300\" />")}};
+  std::string dir, body;
+  for (auto& [name, text] : files) {
+    std::string e = pack_entry(text), size = std::to_string(e.size());
+    dir += name + std::string(40 - strlen(name), '\0') + size + std::string(8 - size.size(), '\0');
+    body += e;
+  }
+  std::string all = dir + std::string(48, '\0') + body + "rest";
+  std::vector<uint8_t> gs(all.begin(), all.end());
+  std::string wrong;
+  GameRules r;
+  CHECK(r.standard() && apply_rules(gs, r, &wrong) == gs);
+  auto entry = [&](const std::vector<uint8_t>& from, const std::string& name) {
+    std::string text;
+    for (auto& e : read_bundle(from))
+      if (e.name == name) CHECK(unpack_entry(e, text));
+    return text;
+  };
+  r.cooldowns = 50, r.length = 150, r.rounds = 4, r.players = 2, r.most = 6, r.wait = 50, r.finish = 200, r.idle = 10;
+  std::vector<uint8_t> changed = apply_rules(gs, r, &wrong);
+  CHECK(wrong.empty() && std::string(changed.end() - 4, changed.end()) == "rest");
+  CHECK(entry(changed, "levelxpmanager") == files[0].second && entry(changed, "gamemode_tuto1") == files[4].second);
+  CHECK(read_level_table(changed) == (std::vector<uint32_t>{0, 1000}));
+  CHECK(entry(changed, "warehouse").find("<CooldownDuration value=\"15.0\" /><Other0 /><CooldownDuration value=\"20.0\" />") == 6);
+  std::string g = entry(changed, "globalparams"), m = entry(changed, "gamemode_catsmice");
+  CHECK(g.find("value=\"600.0\"") != std::string::npos && g.find("value=\"10.0\"") != std::string::npos);
+  for (const char* want : {" MinPlayers=\"2\" MaxPlayers=\"6\" MaxPlayersPerTeam=\"3\" PrivateMinPlayers=\"2\" PlayerThresholdForEndSession=\"2\"",
+                           "NumberOfRounds=\"4\" InterroundDuration=\"15.f\"", "<GBrick_Timer GameDuration=\"450\" Duration3Teams=\"360\"",
+                           "<GBrick_TimerX GameDuration=\"300\"", "MinWaitTime=\"4.0f\" MaxWaitTime=\"7.5f\""})
+    CHECK(m.find(want) != std::string::npos);
+  // Saved with its length in front: that is kept right too
+  std::vector<uint8_t> prefixed(4);
+  for (int i = 0; i < 4; i++) prefixed[i] = uint8_t(gs.size() >> 8 * i);
+  prefixed.insert(prefixed.end(), gs.begin(), gs.end());
+  std::vector<uint8_t> p = apply_rules(prefixed, r, &wrong);
+  CHECK(p.size() == changed.size() + 4 && std::equal(changed.begin(), changed.end(), p.begin() + 4));
+  CHECK((p[0] | p[1] << 8 | p[2] << 16) == (int)changed.size());
+  std::string name = rules_name("gamesettings_c16233.cxb", changed);
+  CHECK(name.size() == 33 && name.find("gamesettings_c16233_r") == 0 && name.substr(29) == ".cxb" && name != rules_name("gamesettings_c16233.cxb", gs));
+  gs.resize(gs.size() / 2);
+  CHECK(apply_rules(gs, r, &wrong).empty() && !wrong.empty());
+}
+
 static void test_body_speeds() {
   using namespace acr::bots;
   auto near = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
@@ -1066,6 +1133,7 @@ int main() {
   test_learned();
   test_climbs();
   test_tidy_climb();
+  test_rules();
   test_crowd();
   test_friend_requests();
   test_internet_addresses();

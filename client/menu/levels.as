@@ -1,5 +1,5 @@
-// Our pages in the game's Data Hub (F2): "LEVELS AND CREDITS" under Templar Profile, "BOTS" under Options, and
-// "BOT OPTIONS" for one bot, which only opens from a list of players (pause menu, lobby). They borrow the graphics
+// Our pages in the game's Data Hub (F2): "LEVELS AND CREDITS" under Templar Profile, "SERVER SETTINGS" under Options
+// with "BOTS" and "GAME RULES" in it, and "BOT OPTIONS" for one bot, which only opens from a list of players (pause menu, lobby). They borrow the graphics
 // options' layout, keep some of its rows (the last one is CONFIRM) and hide the rest; settings that find no row are
 // scrolled to. The other pages are the first one with other settings (Setup). tools/menu_compile.py turns this into
 // client/injector/menu_page.inc, which the client adds to the game's menu while it loads.
@@ -12,7 +12,9 @@ Tree.PagesTree.prototype.acrLoadTree = Tree.PagesTree.prototype.LoadTree;
 Tree.PagesTree.prototype.LoadTree = function(xml) {
   this.acrLoadTree(xml);
   this.acrAddPage("TemplarProfile", "AcrLevels", "LEVELS AND CREDITS");
-  this.acrAddPage("GameOptions", "AcrBots", "BOTS");
+  this.acrAddPage("GameOptions", "AcrServer", "SERVER SETTINGS");
+  this.acrAddPage("AcrServer", "AcrBots", "BOTS");
+  this.acrAddPage("AcrServer", "AcrRules", "GAME RULES");
   if (this.GetPageNode("GameOptions") != undefined) {  // the other trees have a Root too
     this.acrAddPage("Root", "AcrBot", "BOT OPTIONS");
     this.GetPageNode("AcrBot").__set__State("HIDDEN");
@@ -23,8 +25,13 @@ Tree.PagesTree.prototype.acrAddPage = function(under, name, title) {
   if (menu == undefined || this.GetPageNode(name) != undefined) { return; }
   var node = new Tree.PageNode("PageNode");
   node.__set__PageName(name);
-  node.__set__ClassName("Menu.GamePages.fe" + name);
-  node.__set__Asset("feGraphicsOptions");
+  if (name == "AcrServer") {  // a menu of its own
+    node.__set__ClassName("Menu.Others.TreeNav");
+    node.__set__Asset("TreeNav");
+  } else {
+    node.__set__ClassName("Menu.GamePages.fe" + name);
+    node.__set__Asset("feGraphicsOptions");
+  }
   node.__set__State("ENABLED");
   node.__set__LocalizedName(title);
   menu.AddChild(node);
@@ -465,7 +472,7 @@ P.MouseWheelHandler = function(delta) {
   if (delta > 0) { this.ScrollTo(this.m_Shift - 1); }
 };
 
-// BOTS: what the server window's bot and bonus commands set. No question at the end: all of it can be changed back.
+// BOTS: what the server window's bot commands set. No question at the end: all of it can be changed back.
 _global.Menu.GamePages.feAcrBots = function(container, asset, params) {
   super(container, asset, params);
 };
@@ -474,7 +481,7 @@ P = Menu.GamePages.feAcrBots.prototype;
 
 P.Setup = function() {
   this.m_Vars = this.MakeVars("ACR_MATCH_", ["BOTS", "DIFFICULTY", "ATTACK", "NEAR", "SET", "NOTICE", "STEALTH", "REACTION",
-                                             "ABILITIES", "BREAKERS", "CLIMBS", "HIDE", "CHECK", "XP", "CREDITS"]);
+                                             "ABILITIES", "BREAKERS", "CLIMBS", "HIDE", "CHECK"]);
   this.Clear();
   this.Words("BOTS IN THE MATCH", ["0", "1", "2", "3", "4", "5", "6", "7"]);
   this.AddDifficulty();
@@ -482,9 +489,6 @@ P.Setup = function() {
   this.Add("BOTS STAY NEAR YOU", [0, 20, 40, 80, 150], ["OFF", "20 M", "40 M", "80 M", "150 M"], 500);
   this.AddSet(true);
   this.AddDials();
-  var times = ["NONE", "HALF", "NORMAL", "X1.5", "DOUBLE", "TRIPLE", "X5"];
-  this.Add("XP", [0, 50, 100, 150, 200, 300, 500], times, 10000);
-  this.Add("CREDITS", [0, 50, 100, 150, 200, 300, 500], times, 10000);
 };
 
 P.Clear = function() {
@@ -583,6 +587,62 @@ P.OnConfirm = function() {
   }
   this.m_ApplyVar.SetVar(1, 1);
   this.OnRefuse();
+};
+
+// GAME RULES: rule_fields in src/services/rules.cpp, and what a match gives. The server puts the rules into the game
+// settings it sends, which every player's game loads again in the main menu.
+_global.Menu.GamePages.feAcrRules = function(container, asset, params) {
+  super(container, asset, params);
+};
+extends(Menu.GamePages.feAcrRules, Menu.GamePages.feAcrBots);
+P = Menu.GamePages.feAcrRules.prototype;
+
+P.Setup = function() {
+  this.m_Vars = this.MakeVars("ACR_MATCH_", ["COOLDOWNS", "LENGTH", "ROUNDS", "PLAYERS", "MOST", "WAIT", "FINISH", "IDLE", "XP",
+                                             "CREDITS", "RESET"]);
+  this.Clear();
+  this.Add("ABILITY COOLDOWNS", [10, 25, 50, 75, 100, 150, 200], ["10%", "25%", "HALF", "75%", "STANDARD", "X1.5", "DOUBLE"], 500);
+  this.Add("MATCH LENGTH", [50, 75, 100, 150, 200, 300], ["HALF", "75%", "STANDARD", "X1.5", "DOUBLE", "TRIPLE"], 500);
+  this.Add("ROUNDS PER MATCH", [0, 2, 3, 4, 6], ["STANDARD", "2", "3", "4", "6"], 6);
+  this.Words("PLAYERS TO START", ["STANDARD", "1", "2", "3", "4", "5", "6", "7", "8"]);
+  this.Add("MOST PLAYERS", [0, 2, 4, 6, 8], ["STANDARD", "2", "4", "6", "8"], 8);
+  this.Add("WAIT FOR A NEW TARGET", [25, 50, 75, 100, 150, 200], ["25%", "HALF", "75%", "STANDARD", "X1.5", "DOUBLE"], 500);
+  this.Add("GROUND FINISH TIME", [50, 100, 150, 200, 300], ["HALF", "STANDARD", "X1.5", "DOUBLE", "TRIPLE"], 500);
+  this.Add("REMOVE IDLE PLAYERS AFTER", [0, 1, 2, 5, 10, 30, 120],
+           ["STANDARD", "1 MINUTE", "2 MINUTES", "5 MINUTES", "10 MINUTES", "30 MINUTES", "2 HOURS"], 120);
+  var times = ["NONE", "HALF", "STANDARD", "X1.5", "DOUBLE", "TRIPLE", "X5"];
+  this.Add("XP", [0, 50, 100, 150, 200, 300, 500], times, 10000);
+  this.Add("CREDITS", [0, 50, 100, 150, 200, 300, 500], times, 10000);
+  this.Words("ALL BACK TO STANDARD", ["NO", "YES"]);
+  this.m_Standard = [100, 100, 0, 0, 0, 100, 100, 0, 100, 100];
+};
+P.Changed = function(i, v) {
+  var last = this.m_Standard.length;
+  if (i != last) { return; }
+  var k = 0;
+  while (k < last && v == 1) {
+    this.m_Edited[k] = false;
+    this.SetValue(k, this.m_Standard[k]);
+    k = k + 1;
+  }
+};
+// XP and credits count at once, the rest needs a word.
+P.Ask = function() {
+  var rules = false;
+  var i = 0;
+  while (i < this.m_Edited.length) {
+    if (this.m_Edited[i] && i != 8 && i != 9) { rules = true; }
+    i = i + 1;
+  }
+  if (!rules) {
+    this.OnConfirm();
+    return;
+  }
+  this.m_PopupOpened = true;
+  var L = Common.Localization.LocalizationManagerBase;
+  Popups.PopupController.__get__Instance().AddPopup("ACR_RULES", "GAME RULES",
+      "Change the rules for everyone on this server? They count from the next match: each player's game loads them in the main menu, after leaving the lobby.",
+      L.OK.text, L.CANCEL.text, this, this.OnConfirm, this.OnRefuse);
 };
 
 // BOT OPTIONS: the same for the one bot picked in a list of players.

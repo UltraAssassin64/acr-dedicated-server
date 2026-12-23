@@ -35,6 +35,7 @@ bool InjectorConfig::load(const std::wstring& path) {
   }
   product_id = (unsigned)_wtoi(ini_get(path, L"Game", L"ProductId", L"40").c_str());
   save_dir = ini_get(path, L"Game", L"SaveDir", save_dir.c_str());
+  live_rules = ini_get_bool(path, L"Game", L"LiveRules", live_rules);
   menu_page = ini_get_bool(path, L"Game", L"MenuPage", menu_page);
   profile_sync = ini_get_bool(path, L"Game", L"ProfileSync", profile_sync);
   import_animus_saves = ini_get_bool(path, L"Game", L"ImportAnimusSaves", import_animus_saves);

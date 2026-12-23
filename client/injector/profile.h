@@ -15,9 +15,11 @@ int server_ask(const char* path, const std::string& args, std::string& text);
 bool profile_now(int out[3]);
 // Sends a change from the game's menu to the server without waiting; the game then loads it as above.
 void profile_change(int level, int prestige, int credits);
-// The server's match settings and those of each bot in the match, as it last gave them, in the order of kMatchNames
-// and kBotNames (profile.cpp). False while signed out or if the server doesn't let this player change them.
-constexpr int kMatchFields = 15;
+// The server's settings and those of each bot in the match, as it last gave them, in the order of kMatchNames
+// and kBotNames (profile.cpp). False while signed out or if the server doesn't let this player change them. The last
+// ones are the game's own rules, -1 on a server without them, and "reset", which is always 0.
+constexpr int kMatchFields = 24;
+constexpr int kBotSettings = 15;  // the ones before the rules
 constexpr int kBotFields = 12;
 bool match_now(int out[kMatchFields]);
 bool bot_now(const std::string& name, int out[kBotFields]);  // also false if no bot in the match has that name

@@ -18,6 +18,7 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/store/bots.cpp
   ${ACR_ROOT}/src/services/profile.cpp
   ${ACR_ROOT}/src/services/rewards.cpp
+  ${ACR_ROOT}/src/services/rules.cpp
   ${ACR_ROOT}/src/services/registry.cpp
   ${ACR_ROOT}/src/services/auth.cpp
   ${ACR_ROOT}/src/services/secure.cpp

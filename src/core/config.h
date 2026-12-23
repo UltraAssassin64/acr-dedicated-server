@@ -33,7 +33,7 @@ struct Config {
   // Who may change their own level, prestige, XP and credits from the game console (`profile`):
   // off, local (players on this PC or this network), on (everyone). The server window always can.
   std::string profile_edit = "local";
-  // Who may change the bots and the XP and credits bonus from the game's menu: off, local, on.
+  // Who may change the bots and the game rules from the game's menu: off, local, on.
   std::string match_edit = "local";
   std::string news_title = "Welcome to acr-server";
   std::string news_body = "This is a community server.";

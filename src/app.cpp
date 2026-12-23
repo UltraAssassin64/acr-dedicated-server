@@ -22,6 +22,7 @@
 #include "prudp/server.h"
 #include "services/profile.h"
 #include "services/registry.h"
+#include "services/rules.h"
 #include "services/game_session.h"
 #include "bots/forge.h"
 #include "bots/nav.h"
@@ -74,9 +75,17 @@ struct App::Impl {
   // GET /acr/maps from a game on this same PC: reads the maps the server doesn't have yet out of its files.
   std::string maps_here(const std::string& query, uint32_t ip, bool console, int& code);
   void run_command(const std::string& line);
-  // What the game's BOTS page shows, and GET /acr/match?name=<player>&bots=<n>&difficulty=<0-2>&... from it.
+  // What the game's SERVER SETTINGS pages show, and GET /acr/match?name=<player>&bots=<n>&difficulty=<0-2>&... from it.
   int bots_in_match() const;
   std::string match_text() const;
+  // The rules in the game settings this server hands out. False = they could not be put in; nothing changes.
+  bool set_rules(const GameRules& r);
+  GameRules rules;
+  std::vector<uint8_t> own_settings;  // the user's file as it is
+  std::string rules_file() const { return (std::filesystem::path(ctx.cfg.data_dir) / "server-settings.txt").string(); }
+  void load_rules();
+  void save_rules() const;  // with the XP and credits bonus where it isn't what the ini says
+  bool rules_due(uint32_t pid) const;  // this player's game has older rules and is free to load the new ones
   std::string match_change(const std::string& query, uint32_t ip, bool may_edit, int& code);
   const bots::Loadout* bot_set = nullptr;  // `bot set`: every bot gets this one (null = by level)
   struct BotOptions {
@@ -153,6 +162,8 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     std::string text = d_->profiles.http(query, ip, console, code);
     // The game asks for this every few seconds: its match settings page shows what came with it.
     if (code == 200 && edit_allowed(d_->ctx.cfg.match_edit, ip)) text += d_->match_text();
+    if (const Account* who = code == 200 ? d_->profiles.asker(query, ip) : nullptr)
+      text += "rules_due " + std::to_string(d_->rules_due(who->pid)) + "\n";
     return text;
   };
   d_->http->on_match = [this](const std::string& query, uint32_t ip, bool console, int& code) {
@@ -227,9 +238,12 @@ bool App::start() {
   if (gs) {
     ctx.gamesettings.assign(std::istreambuf_iterator<char>(gs), {});
     LOGI("game settings: %s (%zu bytes)", c.gamesettings_path.c_str(), ctx.gamesettings.size());
+    ctx.gamesettings_name = c.gamesettings_name;
+    d_->own_settings = ctx.gamesettings;
   } else {
     LOGW("game settings file %s missing: matches will not load. See README (Game settings).", c.gamesettings_path.c_str());
   }
+  d_->load_rules();
   d_->profiles.load_levels();
   d_->profiles.fill_bots();
   load_overrides(ctx);
@@ -524,6 +538,11 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     else names.push_back(a);
   }
   if (!names.empty()) count = (int)names.size();
+  if (rules.most && session) {  // bots count as players
+    int room = std::max(0, rules.most - (int)session->participants.size());
+    if (count > room) LOGI("[bot] the rules allow %d players: %d more can join", rules.most, room);
+    count = std::min(count, room);
+  }
   // Bot accounts not already in the match.
   std::vector<Account*> free;
   for (uint32_t pid : ctx.store.bot_pids()) {
@@ -625,6 +644,64 @@ int App::Impl::bots_in_match() const {
   return n;
 }
 
+bool App::Impl::set_rules(const GameRules& r) {
+  std::string wrong;
+  std::vector<uint8_t> gs;
+  if (own_settings.empty()) wrong = "there is no game settings file";
+  else gs = apply_rules(own_settings, r, &wrong);
+  if (gs.empty()) {
+    LOGW("[rules] not changed: %s", wrong.c_str());
+    return false;
+  }
+  rules = r;
+  bots::Peer::set_cooldowns(r.cooldowns);
+  std::string name = r.standard() ? ctx.cfg.gamesettings_name : rules_name(ctx.cfg.gamesettings_name, gs);
+  if (name == ctx.gamesettings_name) return true;
+  if (ctx.gamesettings_before.size() >= 8) ctx.gamesettings_before.clear();
+  ctx.gamesettings_before[ctx.gamesettings_name] = std::move(ctx.gamesettings);
+  ctx.gamesettings_before.erase(name);
+  ctx.gamesettings = std::move(gs);
+  ctx.gamesettings_name = name;
+  LOGI("[rules] game settings are now %s (%zu bytes); each game loads them in the main menu", name.c_str(), ctx.gamesettings.size());
+  return true;
+}
+
+static int times100(const RewardRule& r) { return int(r.times * 100 + 0.5); }
+
+void App::Impl::load_rules() {
+  std::ifstream f(rules_file());
+  GameRules r;
+  std::string name;
+  for (int v; f >> name >> v;) {
+    if ((name == "xp" || name == "credits") && v >= 0 && v <= 10000) (name == "xp" ? ctx.xp_bonus : ctx.credits_bonus).times = v / 100.0;
+    for (auto& field : rule_fields())
+      if (name == field.name && rule_allows(field, v)) r.*field.value = v;
+  }
+  if (!r.standard()) set_rules(r);
+}
+
+void App::Impl::save_rules() const {
+  std::ofstream f(rules_file());
+  for (auto& field : rule_fields())
+    if (rules.*field.value != field.standard) f << field.name << " " << rules.*field.value << "\n";
+  RewardRule xp, credits;
+  std::string wrong;
+  set_reward(ctx.cfg.xp_bonus, &xp, &wrong);
+  set_reward(ctx.cfg.credits_bonus, &credits, &wrong);
+  if (times100(xp) != times100(ctx.xp_bonus)) f << "xp " << times100(ctx.xp_bonus) << "\n";
+  if (times100(credits) != times100(ctx.credits_bonus)) f << "credits " << times100(ctx.credits_bonus) << "\n";
+  f.flush();
+  if (!f) LOGW("[rules] could not write %s: the settings last until the server closes", rules_file().c_str());
+}
+
+bool App::Impl::rules_due(uint32_t pid) const {
+  auto of = ctx.gamesettings_of.find(pid);
+  if (of == ctx.gamesettings_of.end() || of->second == ctx.gamesettings_name) return false;
+  for (auto& kv : ctx.sessions->all)
+    if (kv.second.type == 1 && (kv.second.host == pid || kv.second.participants.count(pid))) return false;
+  return true;
+}
+
 static const char* const kLevels[] = {"easy", "normal", "hard"};
 
 // "match_<name> <n>" for each setting of the match, then "bot_options <name> <own> <difficulty> <attack> <set> <dials>"
@@ -638,7 +715,9 @@ std::string App::Impl::match_text() const {
                      line("attack", bots::Peer::attack()) + line("near", int(bots::Peer::near_host() + 0.5f)) +
                      line("set", bots::loadout_number(bot_set));
   for (auto& d : bots::page_dials()) text += line(d.name, skill.*d.value);
-  text += line("xp", int(ctx.xp_bonus.times * 100 + 0.5)) + line("credits", int(ctx.credits_bonus.times * 100 + 0.5));
+  text += line("xp", times100(ctx.xp_bonus)) + line("credits", times100(ctx.credits_bonus));
+  if (!own_settings.empty())
+    for (auto& f : rule_fields()) text += line(f.name, rules.*f.value);
   for (auto& p : peers) {
     if (p->leaving()) continue;
     auto o = bot_options.find(p->config().pid);
@@ -674,6 +753,9 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
   } else {
     fields.insert(fields.end(), {{"bots", 7}, {"add", 1}, {"near", 500}, {"xp", 10000}, {"credits", 10000}});
   }
+  for (auto& f : rule_fields())
+    if (!bot) fields.push_back({f.name, f.max});
+  if (!bot) fields.push_back({"reset", 1});
   for (auto& [name, most] : fields) {
     auto it = q.find(name);
     if (it == q.end()) continue;
@@ -682,6 +764,16 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
       return std::string("error ") + name + " must be 0 to " + std::to_string(most) + "\n";
     want[name] = std::atoi(v.c_str());
   }
+  const bool reset = want.count("reset") && want["reset"];
+  bool save = reset || want.count("xp") || want.count("credits");
+  GameRules new_rules = reset ? GameRules() : rules;
+  for (auto& f : rule_fields())
+    if (auto it = want.find(f.name); it != want.end()) {
+      if (!rule_allows(f, it->second)) return std::string("error ") + f.name + " must be " + std::to_string(f.min) + " to " + std::to_string(f.max) + "\n";
+      new_rules.*f.value = it->second;
+      save = true;
+    }
+  if (reset) want.insert({{"xp", 100}, {"credits", 100}});
   code = 200;
   auto has = [&](const char* name) { return want.count(name) != 0; };
   std::string dials;  // as `bot difficulty` and `bot options` take them
@@ -715,6 +807,8 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
   }
   for (const char* what : {"xp", "credits"})
     if (has(what)) run_command(std::string("bonus ") + what + " " + std::to_string(want[what] / 100) + (want[what] % 100 < 10 ? ".0" : ".") + std::to_string(want[what] % 100));
+  if (save && !own_settings.empty()) set_rules(new_rules);
+  if (save) save_rules();
   if (want["add"]) run_command("bot join 1");
   if (has("bots")) {
     int more = want["bots"] - bots_in_match();
@@ -778,6 +872,7 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("          bot set random|<name>: the ability set of all bots without one of their own (%s)", bots::loadout_names().c_str());
     LOGI("          bot options <name> [easy|normal|hard|<dial> <0-100>] [attack on|off] [set <name>|random] | reset: one bot's own settings");
     LOGI("          bonus xp|credits <multiplier> [min <n>] [max <n>]: what a match gives, until the server closes (ini: xp_bonus, credits_bonus)");
+    LOGI("          rules | rule <name> <number> | rule reset: the game's own rules (cooldowns, length, wait and finish in percent; rounds, players, most, idle)");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
@@ -797,6 +892,30 @@ void App::Impl::run_command(const std::string& line) {
       }
     }
     LOGI("[bonus] a match gives XP %s; credits %s", ctx.xp_bonus.text().c_str(), ctx.credits_bonus.text().c_str());
+    return;
+  }
+  if (w[0] == "rule" || w[0] == "rules") {
+    GameRules r = rules;
+    for (size_t i = 1; i < w.size(); i++) {
+      for (auto& c : w[i]) c = (char)std::tolower((unsigned char)c);
+      if (w[i] == "reset") {
+        r = GameRules();
+        continue;
+      }
+      auto& all = rule_fields();
+      auto f = std::find_if(all.begin(), all.end(), [&](const RuleField& x) { return w[i] == x.name; });
+      if (f == all.end() || ++i == w.size() || w[i].empty() || w[i].size() > 6 ||
+          !std::all_of(w[i].begin(), w[i].end(), [](unsigned char c) { return std::isdigit(c); }) || !rule_allows(*f, std::atoi(w[i].c_str()))) {
+        LOGW("[rules] rule <name> <number>, names and numbers:");
+        for (auto& x : all) LOGW("[rules]   %s %d to %d, standard %d", x.name, x.min, x.max, x.standard);
+        return;
+      }
+      r.*f->value = std::atoi(w[i].c_str());
+    }
+    if (w.size() > 1 && set_rules(r)) save_rules();
+    std::string text;
+    for (auto& f : rule_fields()) text += std::string(" ") + f.name + " " + std::to_string(rules.*f.value);
+    LOGI("[rules]%s", text.c_str());
     return;
   }
   if (w[0] == "profile") {

@@ -2383,6 +2383,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 
 float Peer::near_ = 0;
 bool Peer::attack_ = false;
+int Peer::cooldowns_ = 100;
 bool Peer::focus_ = false;
 bool Peer::climb_ = false;
 bool Peer::learn_climbs_ = true;
@@ -4046,7 +4047,7 @@ bool Peer::poison(uint64_t now, uint32_t victim, const float* at) {
   for (auto& a : abilities_) {
     if (!a.info || a.info->id != kAbilityPoison || now < a.ready_at || hidden_.count(victim)) continue;
     if (std::hypot(at[0] - body_.x, at[1] - body_.y) > a.info->strength || !roll(my_skill().abilities)) continue;
-    a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+    a.ready_at = now + uint64_t(a.info->cooldown * 10 * cooldowns_);
     a.off_at = now + a.info->on_ms;
     poison_until_ = now + uint64_t(a.info->seconds * 1000) + 1000;  // the host's answer takes a moment
     hit(now, victim, at, false, a.info->seconds);
@@ -4250,7 +4251,7 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
     for (uint32_t b : use.breakers)
       if (Breaker* k = find_breaker(b)) k->closed_at = now, k->closed_by = player_;
   }
-  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.ready_at = now + uint64_t(a.info->cooldown * 10 * cooldowns_);
   a.off_at = now + a.info->on_ms;
   std::vector<std::vector<uint8_t>> out{rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft))};
   if (id == kAbilityClosure) out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kClosureSound, player_)));
@@ -4297,7 +4298,7 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
   if (!a.info->cloud_ms && d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   throw_at_ = now;
   throw_knives_ = !a.info->cloud_ms;
-  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.ready_at = now + uint64_t(a.info->cooldown * 10 * cooldowns_);
   a.off_at = now + a.info->on_ms;
   strike_at_ = 0;
   std::vector<std::vector<uint8_t>> out;

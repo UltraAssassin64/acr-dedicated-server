@@ -7,9 +7,9 @@
 #include "bots/breakers.h"
 #include "bots/nav.h"
 #include "core/log.h"
-#include "core/lzo.h"
 #include "net/socket.h"
 #include "services/registry.h"
+#include "services/rules.h"
 
 namespace acr {
 namespace {
@@ -18,23 +18,6 @@ constexpr uint32_t kStatsBoard = 1;
 constexpr uint8_t kXpStat = 1, kPrestigeStat = 14;
 constexpr uint32_t kMaxCredits = 9999999, kMaxXp = 2000000000;
 constexpr int kMaxPrestige = 99;
-const uint8_t kEntryMagic[8] = {0x33, 0xaa, 0xfb, 0x57, 0x99, 0xfa, 0x04, 0x10};
-
-uint32_t le32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
-
-bool decode_entry(const uint8_t* p, size_t n, std::string& out) {
-  if (n < 19 || std::memcmp(p + 4, kEntryMagic, 8) != 0 || p[14] != 2) return false;
-  size_t total = le32(p), o = 19;
-  if (total > (16u << 20)) return false;
-  while (out.size() < total) {
-    if (o + 13 > n) return false;
-    size_t packed = le32(p + o + 1), plain = le32(p + o + 5);
-    if (packed > n - o - 13 || plain > total - out.size() || !plain) return false;
-    if (!lzo2a(p + o + 13, packed, plain, out)) return false;
-    o += 13 + packed;
-  }
-  return true;
-}
 
 std::string lower(std::string s) {
   for (auto& c : s) c = (char)std::tolower((unsigned char)c);
@@ -78,22 +61,10 @@ bool edit_allowed(const std::string& mode, uint32_t client_ip) {
 }
 
 std::vector<uint32_t> read_level_table(const std::vector<uint8_t>& gs) {
-  // Directory: 48-byte records (40-byte name, 8 digits of size), then a 48-byte terminator, then the entries.
-  size_t o = 0, at = 0, offset = 0, size = 0;
-  auto is_name = [&](size_t p) { return p + 48 <= gs.size() && (std::islower(gs[p]) || std::isdigit(gs[p]) || gs[p] == '_'); };
-  if (!is_name(0) && is_name(4)) o = 4;  // saved with its 4-byte length prefix
-  for (; is_name(o); o += 48) {
-    const char* rec = reinterpret_cast<const char*>(gs.data() + o);
-    std::string name(rec, strnlen(rec, 40)), digits(rec + 40, strnlen(rec + 40, 8));
-    uint32_t n = 0;
-    if (!parse_number(digits, 1u << 28, n)) break;
-    if (name == "levelxpmanager") offset = at, size = n;
-    at += n;
-  }
   std::vector<uint32_t> levels;
-  size_t from = o + 48 + offset;
   std::string xml;
-  if (!size || from + size > gs.size() || !decode_entry(gs.data() + from, size, xml)) return levels;
+  for (auto& e : read_bundle(gs))
+    if (e.name == "levelxpmanager" && !unpack_entry(e, xml)) return levels;
   const std::string key = "<XP value=\"";
   for (size_t p = xml.find(key); p != std::string::npos; p = xml.find(key, p + 1))
     levels.push_back((uint32_t)std::strtoul(xml.c_str() + p + key.size(), nullptr, 10));

@@ -35,7 +35,11 @@ struct ServerContext {
   prudp::Server* secure = nullptr;                    // for pushing notifications
   Relay* relay = nullptr;                             // optional UDP relay
   std::unique_ptr<GameSessions> sessions;
-  std::vector<uint8_t> gamesettings;                  // user-supplied blob served by PersistentStore
+  // The game settings bundle served by PersistentStore: the user's file with this server's rules in it (rules.h).
+  std::vector<uint8_t> gamesettings;
+  std::string gamesettings_name;
+  std::map<std::string, std::vector<uint8_t>> gamesettings_before;  // a game may still be asking for these
+  std::map<uint32_t, std::string> gamesettings_of;  // pid -> name of the bundle the player's game last looked up
   // Debugging aid: data/override/<proto>.<method>.hex replaces our reply body for that method
   // with the given bytes (e.g. copied from a capture), to bisect client problems.
   std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> overrides;
