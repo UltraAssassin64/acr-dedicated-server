@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), STUN=1 (stun it at 15 s; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -367,7 +367,7 @@ while time.time()<t_end:
         rsend(bytes.fromhex("0a7400073000000100c0000100400649000100c005")+struct.pack("<I",0x05c00101))
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
-        rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
+        rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("0000000000000000"+("3040" if os.environ["STUN"]=="hack" else "0100")+"080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
     while verdicts and time.time()-verdicts[0][0]>(6.5 if verdicts[0][1][18]==0x26 else 0.45):  # the real host answers a hit after 0.45 s, a poison when it works
         a=verdicts.pop(0)[1]
         rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<I",0x05c00101)+a[:4]+a[6:10]+a[4:]+b"\x01")

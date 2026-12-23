@@ -1059,15 +1059,16 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         } else {
           on_hit(target, args);
         }
-      } else if (method == 90 && args.size() >= 12 && player_) {
+      } else if (method == 90 && args.size() >= 13 && player_) {
         // M2A_DispatchConflictResolution, the host's verdict: {u32 attacker, u32 victim, f32 time, then
         // WantsKill's args after the victim, u8 verdict}. Tells us about a hit whose WantsKill never reached
         // us (another player's), that a hit didn't count, and that our chaser is out of the chase.
         uint32_t attacker = rd32(args, 0), victim = rd32(args, 4);
         bool counts = hit_counts(args);
-        // args[31] is the hit's flag byte (args[23] of WantsKill, behind 8 more bytes here).
+        std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
+        hit.insert(hit.end(), args.begin() + 12, args.end() - 1);
         if (counts) hidden_.erase(victim);
-        if (counts) down_until_[victim] = now_ + (args.size() > 31 && (args[31] & 0x08) ? 9000 : 15000);
+        if (counts) down_until_[victim] = now_ + (is_stun(hit) ? 9000 : 15000);
         if (attacker == player_ && victim == hit_victim_) {
           LOGI("[bot %s] our %s of %08x %s", cfg_.name.c_str(), hit_stun_ ? "stun" : "kill", victim,
                counts ? "counts" : "was called off by the host");
@@ -1078,8 +1079,6 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         }
         if (victim == player_) {
           drops_at_ = 0;
-          std::vector<uint8_t> hit(args.begin() + 4, args.begin() + 8);
-          hit.insert(hit.end(), args.begin() + 12, args.end() - 1);
           if (counts) on_hit(attacker, hit);
           else undo_hit(attacker, hit, out);
         } else if (victim == chaser_ && counts) {
@@ -2097,7 +2096,9 @@ std::vector<uint8_t> bit_field_update(uint8_t v) { return {uint8_t(0xb0 | v >> 4
 
 // WantsKill (RMC 40) args: {u32 victim, u16 length, f32 time, u32, u32, u32 flags, ...}. Flag bit 27 is set for a
 // stun; every recorded hit has bits 28 and 31.
-bool is_stun(const std::vector<uint8_t>& args) { return args.size() > 23 && (args[23] & 0x08) != 0; }
+bool is_stun(const std::vector<uint8_t>& args) {
+  return args.size() > 23 && (args[23] & 0x08) != 0 && args[18] != kHitHack && args[18] != kHitHackSilent;
+}
 
 // The last byte of the host's verdict (RMC 90): 1 and 8 = the hit happens, 4 to 6 = it is called off.
 bool hit_counts(const std::vector<uint8_t>& verdict_args) {
@@ -2454,9 +2455,85 @@ bool Peer::nav_go(const float* p) {
   fails_ = 0;
   routes_ok_++;
   if (keep_route(me, g, r, shut)) return true;
+  if (!chaser_) loosen(me, r, shut);
   route_.swap(r);
   route_i_ = 0;  // nav_route leaves the start out: waypoint 0 is the first corner
   return true;
+}
+
+// Nobody walks along a ruler: points up to 0.7 m beside the straight line, where there is room for them.
+void Peer::loosen(const float* me, std::vector<float>& way, const std::vector<NavShut>& shut) {
+  std::vector<float> out;
+  float a[3] = {me[0], me[1], me[2]};
+  for (size_t i = 0; i + 2 < way.size(); i += 3) {
+    const float* b = &way[i];
+    float l = std::hypot(b[0] - a[0], b[1] - a[1]);
+    int n = std::min(12, int(l / 4));
+    float from[3] = {a[0], a[1], a[2]};
+    for (int k = 1; k < n; k++) {
+      roll(1);
+      float off = (float((seed_ >> 16) % 1000) / 1000 - 0.5f) * 1.4f, f = float(k) / float(n), h;
+      float p[3] = {a[0] + (b[0] - a[0]) * f - (b[1] - a[1]) / l * off, a[1] + (b[1] - a[1]) * f + (b[0] - a[0]) / l * off, from[2]};
+      if (!nav_map().height(p[0], p[1], p[2], 1.2f, &h)) continue;
+      p[2] = h;
+      if (!nav_walkable(nav_map().graph(), from, p, 0.3f) || !nav_walkable(nav_map().graph(), p, b, 0.3f) || nav_shut(&shut, from, p) || nav_shut(&shut, p, b)) continue;
+      out.insert(out.end(), p, p + 3);
+      std::copy(p, p + 3, from);
+    }
+    out.insert(out.end(), b, b + 3);
+    std::copy(b, b + 3, a);
+  }
+  way.swap(out);
+}
+
+bool Peer::target_sees(uint32_t player, const float* q) const {
+  float fx = host_fx_, fy = host_fy_;
+  if (auto o = others_.find(player); o != others_.end()) fx = o->second.fx, fy = o->second.fy;
+  for (const Peer* o : all_peers())
+    if (o->player_ == player) fx = o->body_.fx, fy = o->body_.fy;
+  float dx = body_.x - q[0], dy = body_.y - q[1], d = std::hypot(dx, dy);
+  // A player's camera shows more than what is straight ahead.
+  return d < 40 && dx * fx + dy * fy > -0.2f * d && in_view(q);
+}
+
+// Everybody's shortest way to the same player soon is the same way, one behind the other. So a bot that has another
+// one nearer to the target on its side goes round: to a spot beside it, always closer, until it is near.
+bool Peer::nav_approach(const float* q, uint32_t player) {
+  float ax = body_.x - q[0], ay = body_.y - q[1], d = std::hypot(ax, ay);
+  if (d < 2 || d > 45) return nav_go(q);
+  float mine = std::atan2(ay, ax), shift = 0;
+  std::vector<float> taken;
+  for (const Peer* o : all_peers()) {
+    if (o == this || !o->placed_ || o->dead_ || !o->chasing_ || o->contract_target_ != player) continue;
+    float ox = o->body_.x - q[0], oy = o->body_.y - q[1], od = std::hypot(ox, oy);
+    if (od < d || (od == d && o->cfg_.pid < cfg_.pid)) taken.push_back(std::atan2(oy, ox));
+  }
+  auto clear_of = [&](float a) {
+    for (float t : taken)
+      if (std::fabs(std::remainder(a - t, 2 * 3.14159265f)) < 0.9f) return false;
+    return true;
+  };
+  if (clear_of(mine)) return nav_go(q);
+  float side = cfg_.pid % 2 ? 1.0f : -1.0f;
+  for (float turn : {0.9f, 1.4f, 1.9f, 2.4f, 2.9f}) {
+    for (float s : {side, -side}) {
+      shift = mine + s * turn;
+      if (!clear_of(shift)) continue;
+      for (float r : {std::max(1.5f, std::min(9.0f, 0.6f * d)), std::max(1.5f, std::min(5.0f, 0.4f * d))}) {
+        float p[3] = {q[0] + r * std::cos(shift), q[1] + r * std::sin(shift), q[2]}, h;
+        if (!nav_map().height(p[0], p[1], p[2], 1.2f, &h)) continue;
+        p[2] = h;
+        if (!nav_walkable(nav_map().graph(), p, q, 0.2f) || !nav_go(p)) continue;
+        // Not halfway round the map for it.
+        float way = 0, x = body_.x, y = body_.y;
+        for (size_t k = route_i_; k * 3 < route_.size(); k++) way += std::hypot(route_[k * 3] - x, route_[k * 3 + 1] - y), x = route_[k * 3], y = route_[k * 3 + 1];
+        if (way > 2 * d + 6) continue;
+        if (route_jump_.empty()) route_.insert(route_.end(), q, q + 3);
+        return true;
+      }
+    }
+  }
+  return nav_go(q);
 }
 
 // With two ways about equally long, a target that moves a little would make the bot turn round at every new
@@ -2524,6 +2601,15 @@ float Peer::top_pace(uint64_t now) const {
   return top;
 }
 
+// A recorded player walking turns 170 degrees a second at times, and 620 at the most. The path itself stays exact.
+void Peer::face(float dx, float dy, float dt) {
+  if (std::hypot(dx, dy) < 1e-3f) return;
+  float now = std::atan2(body_.fy, body_.fx), turn = std::remainder(std::atan2(dy, dx) - now, 2 * 3.14159265f);
+  float most = std::max(2.5f, 6 * std::fabs(turn)) * dt;  // quick at first, then settling
+  now += std::max(-most, std::min(most, turn));
+  body_.fx = std::cos(now), body_.fy = std::sin(now);
+}
+
 void Peer::stand() {
   pace_ = 0;
   body_.speed = 0;
@@ -2574,11 +2660,19 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   bool flee = chaser_ && player_pos(chaser_, q);
   bool come = !flee && now < coming_until_ && player_pos(host_player_, q);
-  bool hunt = !flee && !come && player_pos(contract_target_, q);
+  if (now < aim_until_ && !flee && !come) {
+    face(aim_[0], aim_[1], dt);
+    stand();
+    return;
+  }
+  pick_counter(now);
+  // Whom to go up to: a pursuer to stun, else the target.
+  uint32_t prey = counter_ ? counter_ : contract_target_;
+  bool hunt = !flee && !come && player_pos(prey, q);
   bool run = false;
-  if (flee || come) checking_ = false;
+  if (flee || come || counter_) checking_ = false;
   else consider_spots(now);
-  auto lost = hidden_.find(contract_target_);
+  auto lost = hidden_.find(prey);
   bool searching = hunt && !checking_ && lost != hidden_.end() && !lost->second.saw &&
                    std::hypot(q[0] - body_.x, q[1] - body_.y) < 12;
   if (checking_) {
@@ -2634,27 +2728,69 @@ void Peer::nav_step(uint64_t now, float dt) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     // Bots after the same player stop in a row, not inside each other.
     float stop = attacks() && !come ? 1.2f : 2.5f;
+    // Two at a time are enough for one target. The others stroll about near it until it is their turn.
+    int closer = 0;
+    if (!come && !counter_ && !focus_)
+      for (const Peer* o : all_peers())
+        if (o != this && o->placed_ && !o->dead_ && o->chasing_ && !o->stun_step_ && o->contract_target_ == prey) {
+          float od = std::hypot(o->body_.x - q[0], o->body_.y - q[1]) + (o->waits_ ? 3.0f : 0.0f), md = d + (waits_ ? 3.0f : 0.0f);
+          closer += od < md || (od == md && o->cfg_.pid < cfg_.pid);
+        }
+    bool waits = closer >= 2 && d < (waits_ ? 24.0f : 16.0f);
+    if (waits != waits_) waits_ = waits, route_.clear(), route_i_ = 0, goal_at_ = 0;
+    if (waits_) {
+      chasing_ = true;
+      if (route_i_ * 3 >= route_.size() && now >= wait_until_) {
+        float p[3];
+        for (int i = 0; i < 300; i++) {
+          if (!nav_map().random_point(seed_, p)) break;
+          float r = std::hypot(p[0] - q[0], p[1] - q[1]);
+          if (r < 7 || r > 18 || std::hypot(p[0] - body_.x, p[1] - body_.y) < 4) continue;
+          nav_go(p);
+          break;
+        }
+        roll(1);
+        wait_until_ = now + 6000 + (seed_ >> 16) % 6000;  // the walk and a rest at its end
+      }
+    }
     for (const Peer* o : all_peers())
-      if (o != this && o->placed_ && !o->dead_ && o->chasing_ &&
+      if (!counter_ && o != this && o->placed_ && !o->dead_ && o->chasing_ && o->contract_target_ == prey &&
+          // ... only where they come from the same side
+          (o->body_.x - q[0]) * (body_.x - q[0]) + (o->body_.y - q[1]) * (body_.y - q[1]) >
+              0.6f * d * std::hypot(o->body_.x - q[0], o->body_.y - q[1]) &&
           (focus_ ? std::hypot(o->body_.x - q[0], o->body_.y - q[1]) + 0.3f < d : o->cfg_.pid < cfg_.pid) &&
           std::hypot(o->goal_[0] - q[0], o->goal_[1] - q[1]) < 6)
         stop += 1.3f;
-    if (d < stop && std::fabs(q[2] - body_.z) < 3) {  // there: stand and face them
+    if (!waits_ && d < stop && std::fabs(q[2] - body_.z) < 3) {  // there: stand and face them
       if (come) coming_until_ = 0;
       route_.clear();
       route_i_ = 0;
-      if (d > 0.3f) body_.fx = (q[0] - body_.x) / d, body_.fy = (q[1] - body_.y) / d;
+      if (d > 0.3f) face(q[0] - body_.x, q[1] - body_.y, dt);
       stand();
       return;
     }
-    run = come ? d > 8 : d > (running_ ? 20.0f : 30.0f) || (attacks() && d > 3 && runs(contract_target_) && in_view(q)) ||
-          (focus_ && attacks() && d > 3 && real_player(contract_target_));
+    // Running gives a pursuer away: only out of the target's view, or when it runs off right in front of us.
+    bool seen = !come && target_sees(prey, q), far = d > (running_ ? 20.0f : 30.0f);
+    run = come      ? d > 8
+          : counter_ ? d > 2
+                     : (far && !seen) || (attacks() && d > 3 && runs(prey) && in_view(q) && (!seen || d < 8)) ||
+                           (focus_ && attacks() && d > 3 && real_player(prey));
+    // In its view, now and then stand about like anybody else, looking elsewhere.
+    if (!come && !counter_ && !focus_ && seen && !run && d > 5 && d < 20 && now - idle_at_ > 6000) {
+      idle_at_ = now;
+      if (roll(35)) roll(1), idle_until_ = now + 1500 + (seed_ >> 16) % 2500;
+    }
+    if (waits_) run = false;
+    if (now < idle_until_ && seen && !run) {
+      stand();
+      return;
+    }
     // Plan again when the target has moved off the end of the route, at most once a second.
     float moved = std::hypot(q[0] - goal_[0], q[1] - goal_[1]);
     bool done = route_i_ * 3 >= route_.size();
-    if (now - goal_at_ >= 1000 && (done || moved > std::max(2.0f, d * 0.15f) || !chasing_)) {
+    if (!waits_ && now - goal_at_ >= 1000 && (done || moved > std::max(2.0f, d * 0.15f) || !chasing_)) {
       goal_at_ = now;
-      if (nav_go(q)) goal_[0] = q[0], goal_[1] = q[1];
+      if (come || counter_ ? nav_go(q) : nav_approach(q, prey)) goal_[0] = q[0], goal_[1] = q[1];
     }
     chasing_ = true;
   } else {
@@ -2717,7 +2853,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   float top = top_pace(now);
   bool limping = knifed_step_ && top < kWalkPace;
   if (limping) run = false;  // firecrackers only blind: they slow nobody down
-  bool sprint = run && (flee || (hunt && runs(contract_target_)));
+  bool sprint = run && (flee || (hunt && runs(prey)));
   float want = std::min(top, sprint ? kSprintPace : run ? kRunPace : kWalkPace);
   if (!sprint) {
     // Slow down in time for the end of the way.
@@ -2750,7 +2886,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     }
     // Short sub-steps, each put on the ground: ramps and stairs are not straight between corners.
     float s = std::min({left, d, 0.2f});
-    body_.fx = dx / d, body_.fy = dy / d;
+    face(dx, dy, s / std::max(0.5f, pace_));
     body_.x += dx / d * s, body_.y += dy / d * s;
     float z = body_.z + (w[2] - body_.z) * s / d;
     float h;
@@ -3298,13 +3434,63 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
   LOGI("[bot %s] tries to %s %08x from %.1f m", cfg_.name.c_str(), stun ? "stun" : poison_s > 0 ? "poison" : "kill", victim, double(d));
 }
 
-// Which of our contracts to go after (choose_target).
 bool Peer::real_player(uint32_t player) {
   for (const Peer* o : all_peers())
     if (o->player_ == player) return false;
   return player != 0;
 }
 
+bool Peer::in_our_smoke(uint32_t player) const {
+  float p[3];
+  if (!player_pos(player, p)) return false;
+  for (auto& e : clouds_) {
+    const CloudSeen& s = e.second;
+    if (s.cloud.user == player_ && s.cloud.kind == kSmokeCloud && now_ >= s.from && now_ < s.until &&
+        std::hypot(p[0] - s.cloud.at.x, p[1] - s.cloud.at.y) <= s.cloud.radius)
+      return true;
+  }
+  return false;
+}
+
+// A pursuer that stands in our smoke, or that we noticed close by: go and stun it. Whether a bot dares to without
+// smoke is a matter of how alert it is (`notice`), decided once per meeting.
+void Peer::pick_counter(uint64_t now) {
+  float p[3];
+  auto free = [&](uint32_t player) {
+    auto it = down_until_.find(player);
+    return !hidden_.count(player) && (it == down_until_.end() || now >= it->second) && player_pos(player, p) &&
+           std::fabs(p[2] - body_.z) < 1.5f && in_view(p);
+  };
+  bool able = attacks() && contracts_ok_ && now - spawned_at_ >= 8000 && now - respawned_at_ >= 4000 && now >= dazzled_until_;
+  if (counter_) {
+    bool still = false;
+    for (auto& c : contracts_) still |= c.first == counter_ && c.second == player_;
+    if (able && still && now < counter_until_ && free(counter_) && std::hypot(p[0] - body_.x, p[1] - body_.y) < 10) return;
+    counter_ = 0;
+    route_.clear(), route_i_ = 0, goal_at_ = 0;
+  }
+  if (!able || now < counter_at_) return;
+  float near = 8;
+  bool smoked = false;
+  for (auto& c : contracts_) {
+    if (c.second != player_ || !free(c.first)) continue;
+    bool smoke = in_our_smoke(c.first);
+    if (!smoke && !(noticed_.count(c.first) && noticed_[c.first])) continue;
+    float d = std::hypot(p[0] - body_.x, p[1] - body_.y);
+    if (d < near) near = d, counter_ = c.first, smoked = smoke;
+  }
+  if (!counter_) return;
+  counter_at_ = now + (smoked ? 1000 : 8000);
+  if (!smoked && !roll(30 + my_skill().notice * 7 / 10)) {
+    counter_ = 0;
+    return;
+  }
+  counter_until_ = now + 6000;
+  route_.clear(), route_i_ = 0, goal_at_ = 0;
+  LOGI("[bot %s] goes to stun its pursuer %08x, %.0f m away%s", cfg_.name.c_str(), counter_, double(near), smoked ? " in our smoke" : "");
+}
+
+// Which of our contracts to go after (choose_target).
 void Peer::pick_target(uint64_t now) {
   target_picked_at_ = now;
   std::vector<TargetView> all;
@@ -3401,7 +3587,7 @@ void Peer::fight(uint64_t now) {
       LOGI("[bot %s] %s its pursuer %08x (%.0f m away%s)", cfg_.name.c_str(), sure ? "noticed" : "lost track of",
            c.first, double(d), s.blended ? ", blended" : "");
     }
-    if (sure && !victim && can_hit(c.first, now, 2.3f, at, true)) {
+    if ((sure || c.first == counter_) && !victim && can_hit(c.first, now, 2.3f, at, true)) {
       victim = c.first, stun = true;
       std::copy(at, at + 3, best);
     }
@@ -3422,7 +3608,7 @@ void Peer::fight(uint64_t now) {
     std::copy(at, at + 3, best);
   }
   // Not right after our own spawn or last attack.
-  if (now - spawned_at_ < 8000 || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000) || (now < poison_until_ && !stun))
+  if (now - spawned_at_ < 8000 || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < (stun ? 2500 : 5000)) || (now < poison_until_ && !stun))
     victim = 0;
   if (!victim) {
     strike_at_ = 0;
@@ -3431,7 +3617,7 @@ void Peer::fight(uint64_t now) {
   if (!strike_at_ || strike_victim_ != victim) {
     seed_ = seed_ * 1103515245u + 12345u;
     strike_victim_ = victim;
-    strike_at_ = focus_ && real_player(victim) ? now + 100 : now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * my_skill().delay());
+    strike_at_ = (focus_ && real_player(victim)) || (stun && in_our_smoke(victim)) ? now + 100 : now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * my_skill().delay());
     return;
   }
   if (now < strike_at_) return;
@@ -3524,9 +3710,19 @@ void Peer::use_abilities(uint64_t now) {
       else if (hunting && flees && td > 2 && td < 9) at = contract_target_, where = t;
     }
     if (!at) continue;
-    if (!roll(my_skill().abilities)) {  // not this time: think again in a while
+    // Nobody throws behind them: turn first, unless it lands close enough as it is.
+    float dx = where[0] - me[0], dy = where[1] - me[1], d = std::hypot(dx, dy);
+    bool ready = (!a.info->cloud_ms && a.info->id != kAbilityKnives) || dx * body_.fx + dy * body_.fy > 0.8f * d ||
+                 (a.info->id == kAbilitySmoke && std::hypot(dx - body_.fx * kThrowMetres, dy - body_.fy * kThrowMetres) < 2.2f);
+    bool aiming = now < aim_until_ && aim_for_ == a.info->id;
+    if (!aiming && !roll(my_skill().abilities)) {  // not this time: think again in a while
       declined_[a.info->id] = now + 5000;
       continue;
+    }
+    if (!ready) {
+      if (!aiming) aim_until_ = now + 1200, aim_for_ = a.info->id;
+      aim_[0] = dx / d, aim_[1] = dy / d;
+      return;
     }
     if (a.info->cloud_ms || a.info->id == kAbilityKnives) throw_ability(now, a, at, where);
     else quiet_ability(now, a);
@@ -3621,8 +3817,10 @@ void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
 
 void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float* at) {
   float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
-  if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   uint32_t id = a.info->id;
+  aim_until_ = 0;
+  // Knives fly straight at the target; the others land ahead of us, and we have turned already.
+  if (!a.info->cloud_ms && d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   throw_at_ = now;
   throw_knives_ = !a.info->cloud_ms;
   a.ready_at = now + uint64_t(a.info->cooldown * 1000);
@@ -3632,7 +3830,7 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
   if (a.info->cloud_ms) {
     if (a.cloud) out.push_back({kDelete}), put32(out.back(), a.cloud);  // can't be: its cooldown is longer
     float reach = std::min(kThrowMetres, std::max(0.7f, d));
-    Cloud c = make_cloud(id, {body_.x + body_.fx * reach, body_.y + body_.fy * reach, at[2] + 1.28f}, player_, cfg_.craft);
+    Cloud c = make_cloud(id, {body_.x + body_.fx * reach, body_.y + body_.fy * reach, at[2] + 1.28f}, player_, cfg_.craft, session_time(now));
     a.cloud = id_for(kClsCloud) + clouds_made_++ % 200;
     a.gone_at = now + (id == kAbilityTripwire ? kTrapMs : a.info->cloud_ms);
     out.push_back(create(a.cloud, cloud_data(c)));

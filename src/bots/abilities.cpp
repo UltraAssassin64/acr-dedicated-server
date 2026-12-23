@@ -233,7 +233,7 @@ bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAb
   return false;
 }
 
-Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft) {
+Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft, float now_s) {
   Cloud c;
   c.at = at;
   c.user = user;
@@ -246,6 +246,7 @@ Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft) {
     c.kind = kTripwireCloud, c.inner = 2.5f, c.delay = arming[std::max(0, std::min(2, craft))];
   }
   c.seconds = a->seconds;
+  if (ability != kAbilityFirecrackers) c.thrown_ms = uint16_t(uint64_t(std::llround(double(now_s) * 1000)) & 0xffff);
   return c;
 }
 
@@ -258,6 +259,7 @@ std::vector<uint8_t> cloud_data(const Cloud& c) {
   for (float v : {c.at.x, c.at.y, c.at.z}) w.u16(uint16_t(int16_t(std::lround(v * kCloudUnit))));
   w.u32(c.user);
   for (float v : {c.radius, c.inner, c.seconds, c.slow, c.delay}) w.f32(v);
+  w.u16(c.thrown_ms);
   w.zeros(int(kCloudBytes * 8 - w.bits));
   return w.out;
 }
@@ -272,6 +274,7 @@ bool read_cloud(const std::vector<uint8_t>& data, Cloud* c) {
   c->at.z = float(int16_t(r.u16())) / kCloudUnit;
   c->user = r.u32();
   c->radius = r.f32(), c->inner = r.f32(), c->seconds = r.f32(), c->slow = r.f32(), c->delay = r.f32();
+  c->thrown_ms = r.u16();
   return r.ok && (c->kind == kSmokeCloud || c->kind == kFirecrackerCloud || c->kind == kTripwireCloud) && c->radius > 0 && c->radius < 50 &&
          c->seconds > 0 && c->seconds < 30 && c->delay >= 0 && c->delay < 10;
 }

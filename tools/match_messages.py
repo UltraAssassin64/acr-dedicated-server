@@ -345,7 +345,7 @@ def moments(log, side, sent, received):
                     begin("refused", ms)
                     hit = None
             if hit and not (out[-1][0] in ("killed", "stunned") and ms - start < 3000):
-                begin("stunned" if hit[23] & 8 else "killed", ms)
+                begin("stunned" if hit[23] & 8 and hit[18] not in (0x30, 0x32) else "killed", ms)  # the Animus Hack kills
         if who != sent:
             continue
         e = side.event(m)

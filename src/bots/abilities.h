@@ -76,9 +76,12 @@ struct Cloud {
   Spot at;
   uint32_t user = 0;
   float radius = 3.2f, inner = 3.2f, seconds = 3.0f, slow = 0, delay = 0.65f;  // tripwire: inner = who sets it off
+  // When it was thrown: session time in ms, low 16 bits (0 for firecrackers). Every game takes the time since then
+  // off the delay. Without it the delay is over at once, and the game never shows the cloud.
+  uint16_t thrown_ms = 0;
 };
 constexpr uint8_t kSmokeCloud = 1, kFirecrackerCloud = 3, kTripwireCloud = 5;
-Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft = 0);
+Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft = 0, float now_s = 0);
 std::vector<uint8_t> cloud_data(const Cloud& c);                       // the create message, after its master and flag
 bool read_cloud(const std::vector<uint8_t>& data, Cloud* c);  // false: something else
 

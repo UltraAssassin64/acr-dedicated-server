@@ -23,6 +23,7 @@ RUNS = {
     "killed, then called off": ({"REFUSE": "1"}, {"join", "spawn", "killed", "refused", "leave"}),
     "a crowd handed over at once": ({"CROWD": "30"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "stunned": ({"STUN": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
+    "hacked by its target": ({"STUN": "hack", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "picks one of several targets": ({"FIGHT": "kill", "MANY": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),

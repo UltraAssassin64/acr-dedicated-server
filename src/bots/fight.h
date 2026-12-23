@@ -14,6 +14,8 @@ struct Spot {
 // `poison_s`: poisoned, so it dies that much later.
 std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
                               float fy, bool stun, bool in_spot = false, float poison_s = 0);
+// The Animus Hack kills whoever it hits. Its flags can still say stun, when a target used it on its pursuer.
+constexpr uint8_t kHitHack = 0x30, kHitHackSilent = 0x32;  // args[18]
 // The victim, facing (fx, fy), has its back to the attacker.
 bool from_behind(const Spot& attacker, const Spot& victim_at, float fx, float fy);
 // How long after the hit the victim drops: 0, or the delay of a poison.

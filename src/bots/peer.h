@@ -337,6 +337,18 @@ class Peer {
   uint32_t host_target_ = 0, my_target_ = 0, contract_target_ = 0;
   bool contracts_ok_ = false;
   void pick_target(uint64_t now);
+  // A pursuer we noticed and go up to for a stun, instead of waiting for it.
+  uint32_t counter_ = 0;
+  uint64_t counter_until_ = 0, counter_at_ = 0;
+  void pick_counter(uint64_t now);
+  bool in_our_smoke(uint32_t player) const;
+  // The way to a target: from a side no other bot comes from, then straight in.
+  void loosen(const float* me, std::vector<float>& way, const std::vector<NavShut>& shut);
+  bool nav_approach(const float* q, uint32_t player);
+  bool target_sees(uint32_t player, const float* q) const;  // we are in front of it, in plain view
+  bool waits_ = false;                    // others are nearer to our target: strolls about till it's our turn
+  uint64_t wait_until_ = 0;
+  uint64_t idle_until_ = 0, idle_at_ = 0;  // stands about for a moment, in its target's view
   uint64_t target_picked_at_ = 0, target_until_ = 0;  // last look; when to go after somebody else
   std::vector<std::pair<uint32_t, uint32_t>> contracts_;
   bool place_body(uint64_t now);
@@ -380,6 +392,10 @@ class Peer {
   uint64_t drops_at_ = 0;                 // poisoned: when we drop
   bool throw_knives_ = false;             // the last throw: knives are thrown on the move
   void stand();
+  void face(float dx, float dy, float dt);  // turns that way, as fast as a player does
+  float aim_[2] = {0, 0};                 // before a throw: where to turn to
+  uint64_t aim_until_ = 0;
+  uint32_t aim_for_ = 0;                  // the ability
   float pace_ = 0;                        // m/s, now
   uint64_t knifed_at_ = 0;
   uint64_t knifed_ms_ = 0;                // how long it slows us

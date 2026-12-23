@@ -364,6 +364,9 @@ static void test_bot_move() {
     CHECK(!is_stun(hit));
     hit[23] = 0x98;
     CHECK(is_stun(hit) && !is_stun({}));
+    hit[18] = kHitHack;  // the Animus Hack on a pursuer: it dies
+    CHECK(!is_stun(hit));
+    hit[18] = 1;
     CHECK(hit_counts({1}) && hit_counts({8}) && !hit_counts({4}) && !hit_counts({5}) && !hit_counts({}));
     CHECK(getting_relevant_args(f(0xc19d4a35u), f(0x4225c35eu), f(0x36c60000u)) ==
           acr::bots::unhex("00000080bf0e000400354a9dc15ec325420000c636"));
@@ -873,20 +876,15 @@ static void test_abilities() {
   CHECK(ability_args(kAbilityKnives, false, user) == H("0000380177460080e00280"));
   CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
   CHECK(knife_slow_args(0) == H("0000000000000000") && ability_sound_args(kKnifeSound, victim) == H("07000100c005"));
-  // The last 21 bits after the values are left over from something else in the game: not compared.
-  auto same = [](std::vector<uint8_t> a, std::vector<uint8_t> b) {
-    if (a.size() != b.size() || a.size() < 3) return false;
-    for (auto* v : {&a, &b}) (*v)[v->size() - 1] = 0, (*v)[v->size() - 2] = 0, (*v)[v->size() - 3] &= 0xe0;
-    return a == b;
-  };
   auto smoke = H("010001c031c644cb404020203800b9b9898819b9898800000808000000000cccc4c7fa93c0");
   auto fire = H("010001c069857ecac00020203800a000080820001408000010080000100800000000000000");
   Cloud c;
   CHECK(read_cloud(smoke, &c) && c.kind == kSmokeCloud && c.user == user && std::fabs(c.radius - 3.2f) < 0.001f);
   CHECK(std::fabs(c.seconds - 3) < 0.001f && std::fabs(c.delay - 0.65f) < 0.001f && std::fabs(c.at.z - 1.28f) < 0.02f);
-  CHECK(same(cloud_data(make_cloud(kAbilitySmoke, c.at, user)), smoke));
+  CHECK(c.thrown_ms == 171732 % 65536);  // thrown 171.732 s into the session
+  CHECK(cloud_data(make_cloud(kAbilitySmoke, c.at, user, 0, 171.732f)) == smoke);
   CHECK(read_cloud(fire, &c) && c.kind == kFirecrackerCloud && c.radius == 12 && c.inner == 5);
-  CHECK(same(cloud_data(make_cloud(kAbilityFirecrackers, c.at, user)), fire));
+  CHECK(cloud_data(make_cloud(kAbilityFirecrackers, c.at, user, 0, 517.6f)) == fire);
   CHECK(!read_cloud(H("010001c031"), &c) && !read_cloud({}, &c));
   CHECK(throw_state(kAbilitySmoke, 0, 0, 0, 0) == H("042607070001180000000000"));
   CHECK(throw_state(kAbilityFirecrackers, 0, 0, 0, 0) == H("042707070001180000000000"));
@@ -909,7 +907,7 @@ static void test_abilities() {
   CHECK(disguise_update(0x35, true) == H("8935ff038180") && disguise_update(0x41, false) == H("8941ff048180"));
   auto trap = H("010001c0ac8eda48800020205800a00000080000040800000408000000000000140819e600");
   CHECK(read_cloud(trap, &c) && c.kind == kTripwireCloud && c.radius == 2 && c.inner == 2.5f && c.seconds == 2.5f && c.delay == 5);
-  CHECK(same(cloud_data(make_cloud(kAbilityTripwire, c.at, user2)), trap));
+  CHECK(cloud_data(make_cloud(kAbilityTripwire, c.at, user2, 0, float(c.thrown_ms) / 1000)) == trap);
   auto trapped = H("8677e7ce11346d86d0190000000040b00140");
   {
     // Its two times, from bit 10 on.
