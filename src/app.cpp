@@ -157,6 +157,11 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     if (f >> n) d_->next_skin = n % d_->skin_order.size();
   }
   {
+    for (auto* e : {&c.xp_bonus, &c.credits_bonus}) {
+      std::string wrong;
+      bool xp = e == &c.xp_bonus;
+      if (!set_reward(*e, xp ? &d_->ctx.xp_bonus : &d_->ctx.credits_bonus, &wrong)) LOGW("%s: %s", xp ? "xp_bonus" : "credits_bonus", wrong.c_str());
+    }
     bots::Peer::set_attack(c.bot_attack == "on");
     bots::Peer::set_climb(c.bot_climb);
     bots::Peer::set_spot_dir((std::filesystem::path(c.data_dir) / "spots").string());
@@ -617,12 +622,26 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|abilities|reaction <0-100>] ...");
     LOGI("          bot set random|<name>: the ability set of the bots that join from now on (%s)", bots::loadout_names().c_str());
     LOGI("          bot options <name> [easy|normal|hard|<dial> <0-100>] [attack on|off] [set <name>|random] | reset: one bot's own settings");
+    LOGI("          bonus xp|credits <multiplier> [min <n>] [max <n>]: what a match gives, until the server closes (ini: xp_bonus, credits_bonus)");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
   if (w[0] == "bots" || (w[0] == "bot" && w.size() == 1)) {
     if (peers.empty()) LOGI("[bot] no bots in a match. Host a match, then type: bot join");
     for (auto& p : peers) LOGI("[bot] %s", p->status().c_str());
+    return;
+  }
+  if (w[0] == "bonus") {
+    std::string kind = w.size() > 1 ? w[1] : "", text, wrong;
+    for (auto& c : kind) c = (char)std::tolower((unsigned char)c);
+    if (kind == "xp" || kind == "credits") {
+      for (size_t i = 2; i < w.size(); i++) text += w[i] + " ";
+      if (!set_reward(text, kind == "xp" ? &ctx.xp_bonus : &ctx.credits_bonus, &wrong)) {
+        LOGW("[bonus] %s", wrong.c_str());
+        return;
+      }
+    }
+    LOGI("[bonus] a match gives XP %s; credits %s", ctx.xp_bonus.text().c_str(), ctx.credits_bonus.text().c_str());
     return;
   }
   if (w[0] == "profile") {

@@ -64,6 +64,11 @@ client_acrmp_sha256 =
 # line, only if you have the right to share that file.
 client_manifest_extra =
 
+# What players get for a match, after the game has worked it out: a multiplier, then if wanted the least and most
+# per match, e.g. "2 min=100 max=5000". Server window: bonus xp|credits <multiplier> [min <n>] [max <n>]
+xp_bonus = 1
+credits_bonus = 1
+
 # Bots (see docs/BOTS.md). Fill public and private matches with bots up to this many players; 0 = off.
 bots_fill_to = 0
 # Bot roster file; default <data_dir>/bots.txt

@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "services/rewards.h"
 #include "core/config.h"
 #include "prudp/server.h"
 #include "rmc/message.h"
@@ -38,6 +39,8 @@ struct ServerContext {
   // Debugging aid: data/override/<proto>.<method>.hex replaces our reply body for that method
   // with the given bytes (e.g. copied from a capture), to bisect client problems.
   std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> overrides;
+  RewardRule xp_bonus, credits_bonus;
+  std::map<uint32_t, uint32_t> profile_revision;  // pid -> changes the player's game has to load
   std::map<uint32_t, std::string> presence;  // pid -> last data from 109.1
 
   ServerContext();

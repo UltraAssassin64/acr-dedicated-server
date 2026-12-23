@@ -58,7 +58,6 @@ class ProfileEditor {
   std::string describe(const Account& a) const;
   ServerContext& ctx_;
   LevelTable levels_;
-  std::map<uint32_t, uint32_t> revision_;  // pid -> edits since the server started
 };
 
 }  // namespace acr

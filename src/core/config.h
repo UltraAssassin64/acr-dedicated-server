@@ -27,6 +27,8 @@ struct Config {
   std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped
   std::string gamesettings_name = "gamesettings_c16233.cxb";
   uint32_t start_credits = 15;
+  // What a match's XP and credits are turned into: "<multiplier> min=<n> max=<n>" (services/rewards.h).
+  std::string xp_bonus = "1", credits_bonus = "1";
   // Who may change their own level, prestige, XP and credits from the game console (`profile`):
   // off, local (players on this PC or this network), on (everyone). The server window always can.
   std::string profile_edit = "local";

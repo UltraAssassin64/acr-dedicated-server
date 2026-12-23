@@ -220,6 +220,21 @@ def main():
             if "credits 33\n" in t: break
             time.sleep(0.1)
         assert "revision 3\nxp 12345\n" in t and "credits 33\n" in t, t
+        # A bonus changes what a match gives; the player's game is told to load the new total (one revision up)
+        srv.stdin.write(b"bonus xp 2 min 100 max 3000\nbonus credits 1.5\nprofile Alice credits 40\n"); srv.stdin.flush()
+        for _ in range(50):
+            if "credits 40\n" in profile("name=Alice")[1]: break
+            time.sleep(0.1)
+        for earned, total in ((10, 12445), (200, 12845), (2000, 15845), (0, 15845)):
+            a.call(108, 2, u32(1, 1, 1) + stat(1, earned, 0))
+            t = profile("name=Alice")[1]
+            assert "xp %d\n" % total in t, t
+        assert "revision 7\n" in t and "prestige 0\n" in t, t
+        assert R(a.call(7003, 4, u32(10))).u32() == 55
+        srv.stdin.write(b"bonus xp 1 min 0 max 0\nbonus credits 1\nprofile Alice credits 41\n"); srv.stdin.flush()
+        for _ in range(50):
+            if "credits 41\n" in profile("name=Alice")[1]: break
+            time.sleep(0.1)
         # Level and prestige are XP: 9000 XP is the last level here, each further 9000 a prestige
         t = profile("name=Alice&level=3")[1]
         assert "xp 3000\nlevel 3\nprestige -1\n" in t and "level 3, prestige 0" in t, t

@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "services/rewards.h"
 #include "bots/abilities.h"
 #include "bots/climbs.h"
 #include "bots/forge.h"
@@ -729,6 +730,17 @@ static void test_own_ports() {
 }
 
 // Against what a real player's game sent and showed (positions and session times are the match's own).
+static void test_rewards() {
+  acr::RewardRule r;
+  std::string wrong;
+  CHECK(r.apply(700) == 700 && r.text() == "x1");
+  CHECK(acr::set_reward("2.5 min=100 max 5000", &r, &wrong));
+  CHECK(r.apply(0) == 0 && r.apply(10) == 100 && r.apply(300) == 750 && r.apply(4000) == 5000);
+  CHECK(!acr::set_reward("nan", &r, &wrong) && !acr::set_reward("-1", &r, &wrong) && !acr::set_reward("min", &r, &wrong));
+  CHECK(!acr::set_reward("min 6000", &r, &wrong) && r.min == 100);
+  CHECK(acr::set_reward("x1 max 0 min 0", &r, &wrong) && r.apply(9999) == 9999);
+}
+
 static void test_body_speeds() {
   using namespace acr::bots;
   auto near = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
@@ -928,6 +940,7 @@ static void test_abilities() {
 int main() {
   test_abilities();
   test_own_ports();
+  test_rewards();
   test_body_speeds();
   test_targets();
   test_match_map();

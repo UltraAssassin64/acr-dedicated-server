@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "core/log.h"
 #include "services/game_session.h"
+#include "services/profile.h"
 #include "services/registry.h"
 
 namespace acr {
@@ -206,6 +207,7 @@ void register_game_services(Dispatcher& d) {
   // 108.2 Write(list<board{id, list<(u8 stat, record, u8 method)>}>)
   d.add(108, 2, [](Call& c) {
     uint32_t nb = c.in.u32();
+    bool bonus = false;
     for (uint32_t b = 0; b < nb; b++) {
       uint32_t board = c.in.u32();
       uint32_t n = c.in.u32();
@@ -213,8 +215,24 @@ void register_game_services(Dispatcher& d) {
         uint8_t id = c.in.u8();
         StatRecord rec = read_stat(c.in);
         uint8_t method = c.in.u8();
+        // Board 1: stat 1 = XP, sent as what the match earned; 14 = the prestige that follows from the total.
+        if (board == 1 && id == 1 && method == 0 && rec.value > 0) {
+          int32_t earned = rec.value;
+          rec.value = (int32_t)c.ctx.xp_bonus.apply((uint32_t)earned);
+          if (rec.value != earned) {
+            bonus = true;
+            LOGI("[bonus] pid %u: %d XP earned, %d given", c.conn->pid, earned, rec.value);
+          }
+        }
         c.ctx.store.write_stat(c.conn->pid, board, id, rec, method);
       }
+    }
+    auto* a = c.ctx.store.by_pid(c.conn->pid);
+    if (bonus && a) {
+      LevelTable levels{read_level_table(c.ctx.gamesettings)};
+      auto& stats = a->stats[1];
+      if (levels.known()) stats[14].value = levels.prestige((uint32_t)std::max(0, stats[1].value));
+      c.ctx.profile_revision[a->pid]++;  // its game counted what it earned itself: have it load the total
     }
     c.ctx.store.save(c.conn->pid);
   });
@@ -290,7 +308,7 @@ void register_game_services(Dispatcher& d) {
 
   // ---- Credits wallet (7003) -----------------------------------------------------------------
   d.add(7003, 4, [](Call& c) {  // AddCredits(amount) -> balance. The client decides the amount.
-    uint32_t amount = std::min(c.in.u32(), kMaxCreditsPerMatch);
+    uint32_t amount = c.ctx.credits_bonus.apply(std::min(c.in.u32(), kMaxCreditsPerMatch));
     auto* a = c.ctx.store.by_pid(c.conn->pid);
     if (!a) { c.out.u32(0); return; }
     a->credits += amount;
