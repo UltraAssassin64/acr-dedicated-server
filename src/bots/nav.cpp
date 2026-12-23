@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "bots/breakers.h"
 #include "core/log.h"
 
 namespace acr::bots {
@@ -37,7 +39,7 @@ static void nav_read_ids() {
     std::string name;
     if (!(s >> id >> name)) continue;
     for (auto& m : maps())
-      if (file_name(m->path()) == name) m->map_id = id;
+      if (file_name(m->path()) == name || m->name == name) m->map_id = id;
   }
 }
 
@@ -75,17 +77,46 @@ int nav_load(const std::string& p) {
   int n = 0;
   for (auto& f : files) {
     auto& v = maps();
-    v.erase(std::remove_if(v.begin(), v.end(), [&](auto& m) { return m->path() == f; }), v.end());
     auto m = std::make_unique<NavMap>();
+    m->name = file_name(f);
+    auto old = std::find_if(v.begin(), v.end(), [&](auto& o) { return o->path() == f; });
+    if (old != v.end()) {  // loaded again
+      m->name = (*old)->name, m->map_id = (*old)->map_id;
+      v.erase(old);
+    }
     if (!m->load(f)) continue;
+    n++;
+    // A map read from the game's files takes the place of a dump of the same map, and keeps its name and id.
+    auto same = std::find_if(v.begin(), v.end(), [&](auto& o) { return o->imported() != m->imported() && m->same_ground(*o); });
+    if (same != v.end()) {
+      NavMap &game = m->imported() ? *m : **same, &dump = m->imported() ? **same : *m;
+      LOGI("[nav] %s is the same map as %s: using the first", game.path().c_str(), dump.path().c_str());
+      game.name = dump.name;
+      if (!game.map_id) game.map_id = dump.map_id;
+      if (&game != m.get()) continue;
+      v.erase(same);
+    }
     v.push_back(std::move(m));
     g_current = v.size() - 1;  // the newest load is current until a host position picks one
-    n++;
   }
   if (files.empty()) LOGW("[nav] no navmesh dumps (*.txt) in %s", p.c_str());
   g_folder = fs::is_directory(p, ec) ? p : fs::path(p).parent_path().string();
   nav_read_ids();
   return n;
+}
+
+bool NavMap::same_ground(const NavMap& o) const {
+  if (!g_ || !o.g_ || main_walk_ < 0 || o.main_walk_ < 0) return false;
+  auto sum = [](const NavMap& m) {
+    int n = 0;
+    double x = 0, y = 0;
+    for (int t = 0; t < m.g_->tris; t++)
+      if (m.wcomp_[t] == m.main_walk_) n++, x += m.g_->c[t * 3], y += m.g_->c[t * 3 + 1];
+    return std::make_tuple(n, x / std::max(n, 1), y / std::max(n, 1));
+  };
+  auto [n, x, y] = sum(*this);
+  auto [on, ox, oy] = sum(o);
+  return n && n == on && std::abs(x - ox) < 0.1 && std::abs(y - oy) < 0.1;
 }
 
 bool NavMap::has_ground(float x, float y, float z) const {
@@ -170,7 +201,16 @@ bool NavMap::load(const std::string& path) {
     std::string w;
     s >> w;
     if (w == "#") header |= ln.find("navmesh dump") != std::string::npos;
-    else if (w == "mgr") {
+    else if (w == "world") {
+      s >> std::hex >> world_;
+    } else if (w == "breaker" || w == "hay") {
+      Breaker b;
+      std::string name;
+      if (!(s >> std::hex >> b.id >> b.x >> b.y >> b.z >> name)) continue;
+      b.world = world_;
+      if (w == "breaker") learn_breaker(b);
+      else if (name.find("Store") == std::string::npos) hay_.push_back({b.id, b.x, b.y, b.z});
+    } else if (w == "mgr") {
       if (mesh >= 0) flush();
       mesh = -1;
       std::string a, id;

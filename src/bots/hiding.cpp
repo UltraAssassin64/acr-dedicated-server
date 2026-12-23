@@ -20,6 +20,13 @@ HideMove read_hide_move(const std::vector<uint8_t>& a, std::vector<uint8_t>* jum
   return HideMove::None;
 }
 
+std::vector<uint8_t> hide_enter(uint32_t id) {
+  // The recordings have one haystack (Siena, 23.6 21.5); its id in the map file is what the message ends with.
+  std::vector<uint8_t> a = {0x04, 0x61, 0x07, 0x07, 0x00, 0x01, 0x24, 0x00};
+  for (int i = 0; i < 4; i++) a.push_back(uint8_t(id >> (8 * i)));
+  return a;
+}
+
 std::vector<uint8_t> hide_inside() { return {0x18, 0x04}; }
 std::vector<uint8_t> hide_out() { return {0x18, 0x11}; }
 

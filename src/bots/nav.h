@@ -18,6 +18,17 @@ class NavMap {
   const NavGraph* graph() const { return g_.get(); }
   const std::string& path() const { return path_; }
   uint32_t map_id = 0;
+  // The name its other files go by (learned climbs): the file name, or that of a dump it took the place of.
+  std::string name;
+  // Read from the game's own files (bot nav import): then the map's hiding spots are known too.
+  bool imported() const { return world_ != 0; }
+  // Hay a character jumps into at its very place. Not the stores: their hay lies somewhere inside.
+  struct Hay {
+    uint32_t id;
+    float x, y, z;
+  };
+  const std::vector<Hay>& hay() const { return hay_; }
+  bool same_ground(const NavMap& o) const;  // two files of one map
   // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
   // b is not on a's walkable part.
   // shut: places to keep out of (closed gates).
@@ -46,6 +57,8 @@ class NavMap {
   NavAStar w_;
   std::vector<int> wcomp_;  // walk-only connected part per triangle (walk + seam links)
   int main_walk_ = -1;
+  uint32_t world_ = 0;
+  std::vector<Hay> hay_;
   std::string path_;
 };
 

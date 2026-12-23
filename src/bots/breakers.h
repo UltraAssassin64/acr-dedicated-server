@@ -28,7 +28,8 @@ std::vector<uint8_t> trigger_args(const Trigger& t);
 uint32_t created_breaker(const std::vector<uint8_t>& create);
 
 // The breakers whose place is known, shared by all bots. A game with our client reports them when its
-// match loads; without one, a bot learns a breaker when a player runs through it.
+// match loads, and maps read from the game's files list them (bot nav import). Without either, a bot learns a
+// breaker when a player runs through it.
 Breaker* find_breaker(uint32_t id);
 void learn_breaker(const Breaker& b);
 // "<id>,<x>,<y>,<z>;..." (ids in hex). Returns how many were read, -1 if the text is not such a list.

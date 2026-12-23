@@ -2313,7 +2313,7 @@ void Peer::nav_step(uint64_t now, float dt) {
 std::string Peer::climb_dir_;
 
 static std::string climb_file(const std::string& dir) {
-  return (std::filesystem::path(dir) / std::filesystem::path(nav_map().path()).filename()).string();
+  return (std::filesystem::path(dir) / nav_map().name).string();
 }
 
 // Shared by all bots, one list per map. Kept in <data_dir>/climbs, in a file named like the map's navmesh dump.
@@ -2597,11 +2597,15 @@ bool Peer::nav_breaker(const float* from) {
 
 // ---- hiding spots ----
 
-// The spots players used on this map, shared by all bots.
+// The spots of this map from its file, and those players used; shared by all bots.
 static std::vector<HidingSpot>& hiding_spots() {
   static std::vector<HidingSpot> spots;
   static std::string map;
-  if (map != nav_map().path()) map = nav_map().path(), spots.clear();
+  if (map != nav_map().path()) {
+    map = nav_map().path(), spots.clear();
+    for (auto& h : nav_map().hay()) spots.push_back({h.x, h.y, h.z, hide_enter(h.id)});
+    if (!spots.empty()) LOGI("[bot] %zu hiding spots known on this map", spots.size());
+  }
   return spots;
 }
 

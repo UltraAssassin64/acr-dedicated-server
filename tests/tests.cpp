@@ -8,6 +8,7 @@
 #include <vector>
 #include "bots/climbs.h"
 #include "bots/forge.h"
+#include "bots/hiding.h"
 #include "bots/move.h"
 #include "bots/peer.h"
 #include "core/log.h"
@@ -626,7 +627,7 @@ static void test_forge() {
   CHECK(m.triangles == 2 && m.meshes == 1 && m.links == 1 && m.breakers == 1 && m.hay == 0);
   CHECK(m.dump.find("mgr 0 id 753\nmesh 0\nv 0.000 0.000 4.200\n") != std::string::npos);
   CHECK(m.dump.find("i 0 1 2 0 2 3\n") != std::string::npos && m.dump.find("link 0 0 e8 01000000f102\n") != std::string::npos);
-  CHECK(m.dump.find("breaker 9ad0f657 -8.00 176.00 4.20\n") != std::string::npos);
+  CHECK(m.dump.find("breaker 9ad0f657 -8.00 176.00 4.20 Chasebreaker_door_01A_Group_023\n") != std::string::npos);
   // Cut off anywhere: nothing read past the end, no half map.
   for (size_t n = 0; n < file.size(); n += 7) {
     ForgeMap part;
@@ -634,6 +635,8 @@ static void test_forge() {
     CHECK(part.triangles == 0);
   }
   std::filesystem::remove(path);
+  // The recorded way into the haystack whose object is 9af91e9b.
+  CHECK(hide_enter(0x9af91e9b) == std::vector<uint8_t>({4, 0x61, 7, 7, 0, 1, 0x24, 0, 0x9b, 0x1e, 0xf9, 0x9a}));
 }
 
 int main() {

@@ -13,6 +13,7 @@ enum class HideMove { None, Enter, Inside, Leave, Out };
 HideMove read_hide_move(const std::vector<uint8_t>& args, std::vector<uint8_t>* jump = nullptr);
 
 // State bytes for our own Inside, Leave (towards dx, dy; it lands 2 m away) and Out.
+std::vector<uint8_t> hide_enter(uint32_t id);  // id: the hay's object in the map file
 std::vector<uint8_t> hide_inside();
 std::vector<uint8_t> hide_leave(float dx, float dy);
 std::vector<uint8_t> hide_out();

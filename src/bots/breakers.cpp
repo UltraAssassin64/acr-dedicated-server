@@ -60,7 +60,7 @@ void learn_breaker(const Breaker& b) {
     return;
   }
   known().push_back(b);
-  if (known().size() > 512) known().pop_front();  // those of matches long over
+  if (known().size() > 4096) known().pop_front();
 }
 
 int learn_breakers(uint32_t world, const std::string& list) {

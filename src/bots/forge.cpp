@@ -177,7 +177,8 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
     float x = r.f32(), y = r.f32(), z = r.f32();
     if (!r.ok || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
     m.dump += std::string(breaker ? "breaker " : "hay ") + hex;
-    put(m.dump, " %.2f %.2f %.2f\n", x, y, z);
+    put(m.dump, " %.2f %.2f %.2f ", x, y, z);
+    m.dump += name + "\n";
     (breaker ? m.breakers : m.hay)++;
   }
 }
