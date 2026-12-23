@@ -187,8 +187,12 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
 
 bool forge_read(const std::string& path, ForgeMap* out) {
   std::ifstream f(path, std::ios::binary);
-  std::string d((std::istreambuf_iterator<char>(f)), {});
-  if (d.compare(0, 8, "scimitar") != 0) return false;
+  std::string d(8, '\0');
+  if (!f.read(&d[0], 8) || d != "scimitar") return false;
+  f.seekg(0, std::ios::end);
+  d.resize((size_t)f.tellg());
+  f.seekg(0);
+  if (!f.read(&d[0], (std::streamsize)d.size())) return false;
   *out = {};
   out->dump = "# acr navmesh dump v1 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
@@ -211,7 +215,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   return true;
 }
 
-int forge_import(const std::string& path, const std::string& dir) {
+int forge_import(const std::string& path, const std::string& dir, const std::function<bool(const std::string&)>& wrote) {
   namespace fs = std::filesystem;
   std::error_code ec;
   std::vector<fs::path> files;
@@ -237,8 +241,10 @@ int forge_import(const std::string& path, const std::string& dir) {
     }
     if (name.rfind("DataPC_", 0) == 0) name = name.substr(7);
     fs::create_directories(dir, ec);
-    std::ofstream o(fs::path(dir) / (name + ".txt"), std::ios::binary);
+    fs::path to = fs::path(dir) / (name + ".txt");
+    std::ofstream o(to, std::ios::binary);
     o << m.dump;
+    o.close();
     if (!o) {
       LOGW("[nav] can't write %s in %s", name.c_str(), dir.c_str());
       continue;
@@ -246,6 +252,7 @@ int forge_import(const std::string& path, const std::string& dir) {
     LOGI("[nav] %s: %d triangles, %d links, %d chase breakers, %d hay spots", name.c_str(), m.triangles, m.links,
          m.breakers, m.hay);
     n++;
+    if (wrote && !wrote(to.string())) break;
   }
   return n;
 }

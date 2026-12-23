@@ -74,6 +74,8 @@ int nav_load(const std::string& p) {
   } else {
     files.push_back(p);
   }
+  // Loading maps during a match must not move the bots in it to another one.
+  std::string playing = g_match_map && g_current < maps().size() ? maps()[g_current]->name : "";
   int n = 0;
   for (auto& f : files) {
     auto& v = maps();
@@ -102,6 +104,9 @@ int nav_load(const std::string& p) {
   if (files.empty()) LOGW("[nav] no navmesh dumps (*.txt) in %s", p.c_str());
   g_folder = fs::is_directory(p, ec) ? p : fs::path(p).parent_path().string();
   nav_read_ids();
+  if (!playing.empty())
+    for (size_t i = 0; i < maps().size(); i++)
+      if (maps()[i]->name == playing) g_current = i;
   return n;
 }
 

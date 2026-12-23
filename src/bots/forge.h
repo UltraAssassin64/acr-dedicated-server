@@ -5,6 +5,7 @@
 // size, u16 packed size}, then per block u32 checksum + data (as is when both sizes are equal). Chunks come in
 // pairs: an index {u16 count, count x {u32 id, u32 size, u16}} and the objects it lists, each {u32 class id =
 // crc32 of the class name, u32 size, u32 name length, name, data}.
+#include <functional>
 #include <string>
 
 namespace acr::bots {
@@ -19,7 +20,9 @@ struct ForgeMap {
 bool forge_read(const std::string& path, ForgeMap* out);
 
 // Writes <dir>/<map>.txt for a forge file, or for every map in a folder of them (DataPC_ACFE_Rhodes.forge ->
-// ACFE_Rhodes.txt). Returns how many maps it wrote.
-int forge_import(const std::string& file_or_folder, const std::string& dir);
+// ACFE_Rhodes.txt). Returns how many maps it wrote. Takes about half a second per map: call it off the
+// server's own thread. `wrote` gets each finished file and returns false to stop there.
+int forge_import(const std::string& file_or_folder, const std::string& dir,
+                 const std::function<bool(const std::string& file)>& wrote = nullptr);
 
 }  // namespace acr::bots

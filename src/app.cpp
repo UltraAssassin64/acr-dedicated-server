@@ -62,6 +62,12 @@ struct App::Impl {
   // rest of the ids in the game's skin table (client console `skins`), names not known yet.
   std::vector<uint8_t> skin_order = {0x42, 0x3f, 0x3a, 0x3c, 0x48, 0x47, 0x46, 0x33, 0x35, 0x49,
                                      0x3e, 0x3b, 0x39, 0x43, 0x36, 0x34, 0x37, 0x40, 0x41, 0x3d};
+  // `bot nav import` reads the game's files on its own thread: a server that stops answering for that long
+  // drops its players. The main loop then loads the finished maps, one per round.
+  std::thread import_thread;
+  std::atomic<bool> import_busy{false}, import_stop{false};
+  std::deque<std::string> imported;  // guarded by cmd_mu
+  void import_maps(const std::string& path);
   void run_command(const std::string& line);
   void bot_join(std::vector<std::string> args);
   void give_back_skin(uint8_t skin);
@@ -79,6 +85,8 @@ struct App::Impl {
     });
   }
   ~Impl() {
+    import_stop = true;
+    if (import_thread.joinable()) import_thread.join();
     if (upnp_thread.joinable()) upnp_thread.join();
     std::lock_guard<std::mutex> lk(upnp_mu);
     for (auto& m : mapped) upnp.remove(m.first, m.second);
@@ -257,10 +265,13 @@ void App::poll(int timeout_ms) {
   if (d_->http->fd() >= 0) d_->http->poll();
   if (d_->upnp_found && std::chrono::steady_clock::now() >= d_->renew_at) d_->map_async(false);
   std::deque<std::string> cmds;
+  std::string map_file;
   {
     std::lock_guard<std::mutex> lk(d_->cmd_mu);
     cmds.swap(d_->commands);
+    if (!d_->imported.empty()) map_file = d_->imported.front(), d_->imported.pop_front();
   }
+  if (!map_file.empty()) bots::nav_load(map_file);
   for (auto& c : cmds) d_->run_command(c);
   if (!d_->peers.empty()) {
     uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -487,6 +498,25 @@ void App::Impl::bot_join(std::vector<std::string> args) {
   }
 }
 
+void App::Impl::import_maps(const std::string& path) {
+  if (import_busy.exchange(true)) {
+    LOGW("[bot] still reading maps from the last import");
+    return;
+  }
+  if (import_thread.joinable()) import_thread.join();
+  std::string dir = (std::filesystem::path(ctx.cfg.data_dir) / "nav").string();
+  LOGI("[bot] reading maps from %s; the server keeps running meanwhile", path.c_str());
+  import_thread = std::thread([this, path, dir] {
+    int n = bots::forge_import(path, dir, [this](const std::string& file) {
+      std::lock_guard<std::mutex> lk(cmd_mu);
+      imported.push_back(file);
+      return !import_stop;
+    });
+    LOGI("[bot] import finished: %d maps read into %s", n, dir.c_str());
+    import_busy = false;
+  });
+}
+
 void App::Impl::run_command(const std::string& line) {
   std::istringstream in(line);
   std::vector<std::string> w;
@@ -608,9 +638,8 @@ void App::Impl::run_command(const std::string& line) {
       std::string path;
       for (size_t i = 1; i < args.size(); i++) path += (i > 1 ? " " : "") + args[i];
       path.erase(std::remove(path.begin(), path.end(), '"'), path.end());
-      std::string dir = (std::filesystem::path(ctx.cfg.data_dir) / "nav").string();
       if (path.empty()) LOGW("[bot] bot nav import <the game's multi folder, or one .forge file in it>");
-      else if (int n = bots::forge_import(path, dir)) LOGI("[bot] %d maps read into %s", n, dir.c_str()), bots::nav_load(dir);
+      else import_maps(path);
     } else if (bots::nav_load(args[0]) > 0) {
       LOGI("[bot] bots now pick their own spots and routes on the navmesh (pose walk); maps: %s", bots::nav_list().c_str());
     }
