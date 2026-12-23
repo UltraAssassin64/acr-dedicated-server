@@ -468,6 +468,10 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     pc.host = host;
     pc.xp = profiles.xp_of(*a);
     pc.level = (uint8_t)profiles.level_of(*a);
+    const Account* look = ctx.store.look_of(a);
+    if (auto b = look->stats.find(Store::kLookBoard); b != look->stats.end())
+      for (int s = 0; s < 5; s++)
+        if (auto v = b->second.find((uint8_t)(s + 1)); v != b->second.end()) pc.look[s] = (uint32_t)v->second.value;
     if (session) {
       pc.session_id = session->id;
       pc.game_version = session->attr(100, pc.game_version);

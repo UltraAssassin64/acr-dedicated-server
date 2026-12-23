@@ -24,6 +24,7 @@ namespace acr::bots {
 // ---------------------------------------------------------------------------------------------
 static const char kTplName[] = "FNTwink";
 static const char kTplPidHex[] = "2523";
+static const uint32_t kTplPid = 0x2523, kTplCard = 0x20097ce4;
 
 static const char kNsmCreate[] =
     "010001c1000c8d4c8cc00040000001c01193951dda5b9ac009b06464a0001c8f8124155e142be000001fee526e394000001fe000000000"
@@ -43,7 +44,6 @@ static const char kPlayerCreate[] =
     "000000000000";
 static const char kSoundCreate[] = "01000100";
 static const char kPlayerDs1[] = "c000000000400000000000";
-// m_GamerCard (ds2 member 7: u32 total XP, 4 x u8 one per kind of match) and the start of m_SkinData.
 static const char kPlayerDs2First[] = "88000000000000000089ff029ffc";
 static const char kPlayerDs2Second[] = "8468404030017fc080";
 static const char kPlayerDs2Third[] = "9408";
@@ -1221,13 +1221,48 @@ void Peer::bit_field(uint64_t now) {
   send_msgs({update(player_, 2, bit_field_update(b))});
 }
 
+// The session member's profile, which the other games' player lists and pause menus show: {u32 pid, u32
+// Templar card, u32 emblem pattern, colour, symbol, colour, u32 0, u32 XP, statistics}, and the level as
+// a u32 six bytes before the name. The templates hold the recorded player's.
+bool fill_member(std::vector<uint8_t>& blob, const PeerConfig& c, bool profile, bool level) {
+  auto find = [&](const std::vector<uint8_t>& v) {
+    auto bits = to_bits(blob), pat = to_bits(v);
+    auto it = std::search(bits.begin(), bits.end(), pat.begin(), pat.end());
+    return it == bits.end() ? std::string::npos : size_t(it - bits.begin());
+  };
+  auto put = [&](size_t at, uint32_t v) {
+    for (int i = 0; i < 4; i++) set_bits(blob, at + 8 * i, 8, (v >> (8 * i)) & 0xff);
+  };
+  if (profile) {
+    std::vector<uint8_t> was;
+    put32(was, kTplPid);
+    put32(was, kTplCard);
+    size_t at = find(was);
+    if (at == std::string::npos) return false;
+    put(at, c.pid);
+    for (int i = 0; i < 5; i++)
+      if (c.look[i]) put(at + 32 * (1 + i), c.look[i]);
+    put(at + 32 * 7, c.xp);
+  }
+  if (level && c.level) {
+    std::vector<uint8_t> was{1, 0, 0, 0, uint8_t(std::strlen(kTplName)), 0};
+    was.insert(was.end(), kTplName, kTplName + std::strlen(kTplName));
+    size_t at = find(was);
+    if (at == std::string::npos) return false;
+    put(at, c.level);
+  }
+  return true;
+}
+
 void Peer::create_objects_a() {
   nsm_ = id_for(kClsNsm);
   chatter_ = id_for(kClsChatter);
   player_ = id_for(kClsPlayer);
   sound_ = id_for(kClsSound);
   std::string ph = pid_hex(cfg_.pid);
-  auto nsm = unhex(kNsmCreate);
+  auto nsm = unhex(kNsmCreate), info = unhex(kNsmDs2A);
+  if (!fill_member(nsm, cfg_, true, true) || !fill_member(info, cfg_, true, false))
+    LOGW("[bot %s] could not put its profile into the session member", cfg_.name.c_str());
   if (!splice_bit_string(nsm, kTplPidHex, ph) || !splice_bit_string(nsm, kTplName, cfg_.name))
     LOGW("[bot %s] could not put the name into the session member", cfg_.name.c_str());
   auto chatter = unhex(kChatterCreate);
@@ -1237,13 +1272,14 @@ void Peer::create_objects_a() {
   out.push_back(update(my_station_, 4, {0x03, 0x00}));
   out.push_back(create(nsm_, nsm));
   out.push_back(create(chatter_, chatter));
-  out.push_back(update(nsm_, 2, unhex(kNsmDs2A)));
+  out.push_back(update(nsm_, 2, info));
   send_msgs(out);
   LOGI("[bot %s] created session member %08x, chatter %08x", cfg_.name.c_str(), nsm_, chatter_);
 }
 
 void Peer::create_objects_b() {
   auto d = unhex(kNsmDs2Name);
+  fill_member(d, cfg_, false, true);
   splice_bit_string(d, kTplPidHex, pid_hex(cfg_.pid));
   splice_bit_string(d, kTplName, cfg_.name);
   send_msgs({update(nsm_, 2, d)});
@@ -1260,9 +1296,7 @@ void Peer::create_objects_c() {
   out.push_back(create(sound_, unhex(kSoundCreate)));
   out.push_back(update(nsm_, 2, {0xa4, 0x00}));
   out.push_back(update(chatter_, 2, chatter));
-  auto card = unhex(kPlayerDs2First);
-  for (int i = 0; i < 4; i++) card[1 + i] = uint8_t(cfg_.xp >> (8 * i)), card[5 + i] = cfg_.level;
-  out.push_back(update(player_, 2, card));
+  out.push_back(update(player_, 2, unhex(kPlayerDs2First)));
   out.push_back(update(nsm_, 2, {0xa0, 0x00}));
   send_msgs(out);
   LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);

@@ -550,6 +550,14 @@ static void test_bot_peer() {
   CHECK(splice_bit_string(back, "UltraAssaSSin64", "FNTwink") && splice_bit_string(back, "2524", "2523"));
   CHECK(back == H("c1000c8d4c8cc00040000001c01193951dda5b9ac008"));
   CHECK(!splice_bit_string(d, "FNTwink", "x"));
+  // Its profile: the recorded player at level 50 with 6710000 XP, against the bytes its game sent.
+  PeerConfig card;
+  card.pid = 9507, card.level = 50, card.xp = 6710000;
+  d = H("c1000c8d4c8cc00040000001c01193951dda5b9ac008");
+  CHECK(fill_member(d, card, false, true) && d == H("c1000c8d4c8cc00c80000001c01193951dda5b9ac008"));
+  d = H("a60c8c94000391f02482abc2857c000003fdca4dc728000003fc00000000000000019c00000008");
+  CHECK(fill_member(d, card, true, false) &&
+        d == H("a60c8c94000391f02482abc2857c000003fdca4dc728000003fc00000003c18998019c00000008"));
   // Character pick: handle first (an extra byte before it crashed the host's handler).
   CHECK(skin_pick_args(0x05c00201, 0x3f) ==
         H("0102c0053f3d000f00000000000000000000000000000000000000000000000000000000891d0f0065230f000000000000000000aaf0a1"
