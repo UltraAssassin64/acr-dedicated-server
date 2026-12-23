@@ -443,11 +443,13 @@ class Peer {
   int hide_step_ = 0;                     // 1 getting in, 2 inside, 3 getting out
   uint64_t hide_at_ = 0, hide_stay_ = 0;
   float hide_from_[3] = {0, 0, 0};
-  void hit(uint64_t now, uint32_t victim, const float* at, bool stun);
+  void hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s = 0);
   bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < 2000; }
   uint64_t hit_at_ = 0;                   // our last own attack
   uint32_t hit_victim_ = 0;
   bool hit_stun_ = false, stun_told_ = true;
+  bool poison(uint64_t now, uint32_t victim, const float* at);
+  uint64_t poison_until_ = 0;             // our victim drops then
   uint64_t strike_at_ = 0;                // when we act on the chance we have now (0 = no chance yet)
   uint32_t strike_victim_ = 0;
   uint64_t fight_at_ = 0;

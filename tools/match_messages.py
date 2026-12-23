@@ -337,7 +337,7 @@ def moments(log, side, sent, received):
             if method == 124 and side.station != 1:
                 begin("respawn" if spawned else "spawn", ms)
                 spawned = True
-            elif method == 40 and u32(args, 0) == side.player:
+            elif method == 40 and u32(args, 0) == side.player and args[14:18] == b"\0" * 4:  # else poisoned: dies later
                 hit = args
             elif method == 90 and u32(args, 4) == side.player:
                 hit = args[4:8] + args[12:]

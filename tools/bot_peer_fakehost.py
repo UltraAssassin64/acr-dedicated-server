@@ -87,11 +87,11 @@ SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pi
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
 # FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
-# RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s, a smoke bomb at 21 s and leaves a
+# POISON=1: a player poisons the bot at 14 s, which works 6.5 s later. RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s, a smoke bomb at 21 s and leaves a
 # tripwire bomb at its feet at 28 s. CLOSURE=1: the host shuts the breakers with that ability, not by passing them.
 RUNNER=os.environ.get("RUNNER"); used=[0]
 KEEP=float(os.environ.get("KEEP","1.5"))  # how close a pursuer comes
-FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]
+FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]; poisoned=[]
 def fight_step(dt):
     if RUNNER and hunted[0]:  # round in circles, a little slower than the bot runs
         a=time.time()*4.0/18; fight_pos[0]=18*math.cos(a); fight_pos[1]=18*math.sin(a)
@@ -368,9 +368,15 @@ while time.time()<t_end:
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
         rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
-    while verdicts and time.time()-verdicts[0][0]>0.45:  # the real host answers a hit after 0.45 s
+    while verdicts and time.time()-verdicts[0][0]>(6.5 if verdicts[0][1][18]==0x26 else 0.45):  # the real host answers a hit after 0.45 s, a poison when it works
         a=verdicts.pop(0)[1]
         rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<I",0x05c00101)+a[:4]+a[6:10]+a[4:]+b"\x01")
+    if t_join and os.environ.get("POISON") and not poisoned and time.time()-t_join>14 and jsig is not None:
+        poisoned.append(struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<fIf",500,0,506.5)+bytes.fromhex("26000090109000000000370967080000700868080000ff8100000000000100")); poisoned.append(time.time())
+        print("POISON the bot"); rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+poisoned[0])
+    if len(poisoned)==2 and time.time()-poisoned[1]>6.5:
+        poisoned.append(1); print("the poison works")
+        rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<If",0x05c00101,506.5)+poisoned[0][4:]+b"\x01")
     if t_join and not os.environ.get("NOKILL") and not killed[0] and time.time()-t_join>9 and jsig is not None:
         killed[0]=True; print("KILL the bot")
         expect[0]=0

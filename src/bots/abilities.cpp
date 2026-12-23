@@ -95,6 +95,9 @@ const AbilityInfo* ability_info(uint32_t id, int craft) {
       {{kAbilityMorph, "morph", 15, 60, 0, 3.2f, 480, 0},
        {kAbilityMorph, "morph", 15, 55, 0, 3.6f, 480, 0},
        {kAbilityMorph, "morph", 15, 45, 0, 4.0f, 480, 0}},
+      {{kAbilityPoison, "poison", 22, 90, 6.5f, 1.5f, 6470, 0},
+       {kAbilityPoison, "poison", 22, 80, 5.0f, 1.5f, 4970, 0},
+       {kAbilityPoison, "poison", 22, 75, 3.5f, 1.5f, 3470, 0}},
   };
   for (auto& a : all)
     if (a[0].id == id) return &a[std::max(0, std::min(2, craft))];
@@ -110,6 +113,7 @@ static const Loadout kLoadouts[] = {
     {"Stalker", {kAbilityDisguise, kAbilityKnives}},
     {"Runner", {kAbilityClosure, kAbilitySmoke}},
     {"Chaser", {kAbilityKnives, kAbilityFirecrackers}},
+    {"Poisoner", {kAbilityPoison, kAbilityDisguise}},
     {"Escape artist", {kAbilitySmoke, kAbilityKnives}},
     {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}},
 };
@@ -165,6 +169,8 @@ std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const Abi
     w.f32(ability_info(id, craft)->seconds), w.f32(use.now_s);
     w.u8(uint8_t(use.breakers.size()));
     for (uint32_t b : use.breakers) w.u32(b);
+  } else if (on && id == kAbilityPoison) {
+    w.u16(4), w.f32(ability_info(id, craft)->seconds);
   } else {
     w.u16(0);
   }

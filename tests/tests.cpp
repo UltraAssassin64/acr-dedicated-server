@@ -724,6 +724,17 @@ static void test_abilities() {
   CHECK(ability_args(kAbilitySmoke, false, user) == H("0000358177460080e00280"));
   CHECK(ability_args(kAbilityFirecrackers, true, user) == H("0000ad0177460080e00280"));
   CHECK(ability_args(kAbilityKnives, true, user, knives) == H("14000101c0050100c005333333400000a04200000040b80177460080e00280"));
+  CHECK(ability_args(kAbilityPoison, true, user) == H("04000000d040b08177460080e00280"));
+  {
+    // The same poison: the hit, 6.5 s before the victim drops. The recorded one also names the third player.
+    float at;
+    std::memcpy(&at, H("fec41544").data(), 4);
+    auto hit = hit_args(user2, at, {53.84f, 112.44f, 1.76f}, {54.54f, 111.87f, 1.76f}, 105, 70, false, false, 6.5f);
+    auto want = H("0102c0052b00fec4154400000000fe641744260000901090000000000815ec2b00004e15b32b0000ff6946000000000100");
+    want[32] = hit[32], want[38] = hit[38];  // height
+    want[41] = hit[41], want[42] = hit[42];  // the way it faced, not of length 1 there
+    CHECK(hit == want && hit_delay(hit) == 6.5f && !is_stun(hit) && hit_delay(hit_args(1, 9, {}, {1, 0, 0}, 1, 0, false)) == 0);
+  }
   CHECK(ability_args(kAbilityKnives, false, user) == H("0000380177460080e00280"));
   CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
   CHECK(knife_slow_args(0) == H("0000000000000000") && ability_sound_args(kKnifeSound, victim) == H("07000100c005"));

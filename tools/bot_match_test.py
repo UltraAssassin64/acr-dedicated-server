@@ -39,6 +39,8 @@ RUNS = {
     "stops at chase breakers shut with an ability": ({"FIGHT": "kill", "BREAKERS": "shut", "CLOSURE": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "disguises itself and leaves a tripwire bomb": ({"FIGHT": "stun", "SET": "trapper", "KEEP": "9", "TAKEN": "42", "SWAP": "48", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "poisons its target": ({"FIGHT": "kill", "SET": "poisoner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "poisoned, dies later": ({"POISON": "1", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -216,12 +218,24 @@ def check_abilities(log, env):
             shut = [a.hex() for _, a in calls(129) if a[2:6] == b"\0\0\xa0\x40"]
             if not shut or not calls(128):
                 out["should have shut chase breakers: %s" % uses] = 1
+        elif env["SET"] == "poisoner":
+            hits = [ms for ms, a in calls(40) if a[18] == 0x26 and a[14:18] != b"\0" * 4]
+            on = [ms for ms, ability in ons if ability == 2364408417]
+            if not on or len(hits) != len(on) or any(abs(a - b) > 200 for a, b in zip(hits, on)):
+                out["should have poisoned its target: %s, %s" % (uses, hits)] = 1
+            if any(hits[0] < ms < hits[0] + 6500 for ms, _ in calls(40)[:]) if hits else False:
+                out["attacked again before the poison worked"] = 1
         elif not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
             if 2308572799 not in [a for _, a in ons] or 2364408405 in done and faces != [0x48, 0x42, 0x48]:
                 out["should have left a tripwire bomb, and shown the other player's character and its own again: %s %s" % (uses, faces)] = 1
+    if "POISON" in env:
+        hit = next((ms for ms, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 40), 0)
+        died = [ms for ms, _ in calls(28)]
+        if not died or not 6300 < died[0] - hit < 9500:
+            out["should have died 6.5 s after it was poisoned: %s" % [ms - hit for ms in died]] = 1
     if "USED" in env:
         slowed = calls(31)
         if [a.hex() for _, a in slowed] != ["341351e70100c005", "00" * 8] or not 4500 < slowed[1][0] - slowed[0][0] < 5300:

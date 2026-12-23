@@ -1048,7 +1048,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
         tell_spawned(args);  // AnswerSpawnPointToDuplica
       } else if (method == 40 && args.size() >= 4 && player_ && rd32(args, 0) == player_) {
-        on_hit(target, args);  // M2All_WantsKill naming our player
+        // M2All_WantsKill naming our player. Poisoned: we go on until the host says that it works.
+        if (hit_delay(args) > 0) LOGI("[bot %s] poisoned by %08x, %.1f s to live", cfg_.name.c_str(), target, double(hit_delay(args)));
+        else on_hit(target, args);
       } else if (method == 90 && args.size() >= 12 && player_) {
         // M2A_DispatchConflictResolution, the host's verdict: {u32 attacker, u32 victim, f32 time, then
         // WantsKill's args after the victim, u8 verdict}. Tells us about a hit whose WantsKill never reached
@@ -1445,7 +1447,7 @@ void Peer::forget_match() {
   watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
   breakers_.clear(), passing_ = passed_ = 0;
   hidden_.clear(), hiding_ = tucked_ = pushed_ = checking_ = false, looks_ = hide_step_ = 0;
-  hit_at_ = strike_at_ = 0, stun_told_ = true, down_until_.clear(), suspects_.clear(), noticed_.clear();
+  hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
   route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = nav_checked_at_ = 0, on_nav_ = false;
 }
@@ -3211,7 +3213,7 @@ bool Peer::can_hit(uint32_t player, uint64_t now, float reach, float* at, bool s
   return std::hypot(at[0] - body_.x, at[1] - body_.y) <= reach && std::fabs(at[2] - body_.z) < 1;
 }
 
-void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun) {
+void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s) {
   float fx = host_fx_, fy = host_fy_;
   for (const Peer* o : all_peers())
     if (o->player_ == victim) fx = o->body_.fx, fy = o->body_.fy;
@@ -3229,8 +3231,8 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun) {
   goal_at_ = 0;
   send_msgs({rmc_call(0x207, player_, 40, hit_args(victim, session_time(now), {body_.x, body_.y, body_.z},
                                                    {at[0], at[1], at[2]}, fx, fy, stun,
-                                                   hidden_.count(victim) != 0))});
-  LOGI("[bot %s] tries to %s %08x from %.1f m", cfg_.name.c_str(), stun ? "stun" : "kill", victim, double(d));
+                                                   hidden_.count(victim) != 0, poison_s))});
+  LOGI("[bot %s] tries to %s %08x from %.1f m", cfg_.name.c_str(), stun ? "stun" : poison_s > 0 ? "poison" : "kill", victim, double(d));
 }
 
 // Kills our contract target within reach, and stuns a pursuer within reach once we are sure who it is.
@@ -3307,7 +3309,8 @@ void Peer::fight(uint64_t now) {
     std::copy(at, at + 3, best);
   }
   // Not right after our own spawn or last attack.
-  if (now - spawned_at_ < 8000 || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) victim = 0;
+  if (now - spawned_at_ < 8000 || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000) || (now < poison_until_ && !stun))
+    victim = 0;
   if (!victim) {
     strike_at_ = 0;
     return;
@@ -3320,8 +3323,23 @@ void Peer::fight(uint64_t now) {
   }
   if (now < strike_at_) return;
   strike_at_ = 0;
-  hit(now, victim, best, stun);
+  if (stun || !poison(now, victim, best)) hit(now, victim, best, stun);
   if (stun) suspects_.erase(victim), noticed_.erase(victim);
+}
+
+// A kill of a target that is within reach, by poison if we have it: it drops only later, and nobody saw us do it.
+bool Peer::poison(uint64_t now, uint32_t victim, const float* at) {
+  for (auto& a : abilities_) {
+    if (!a.info || a.info->id != kAbilityPoison || now < a.ready_at || hidden_.count(victim)) continue;
+    if (std::hypot(at[0] - body_.x, at[1] - body_.y) > a.info->strength || !roll(skill_.abilities)) continue;
+    a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+    a.off_at = now + a.info->on_ms;
+    poison_until_ = now + uint64_t(a.info->seconds * 1000) + 1000;  // the host's answer takes a moment
+    hit(now, victim, at, false, a.info->seconds);
+    send_msgs({rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(kAbilityPoison, true, player_, {}, cfg_.craft))});
+    return true;
+  }
+  return false;
 }
 
 // ---- abilities ----
@@ -3361,7 +3379,7 @@ void Peer::use_abilities(uint64_t now) {
   if (hunting) td = std::hypot(t[0] - me[0], t[1] - me[1]);
   bool flees = runs(contract_target_);
   for (auto& a : abilities_) {
-    if (!a.info || now < a.ready_at || now < declined_[a.info->id]) continue;
+    if (!a.info || a.info->id == kAbilityPoison || now < a.ready_at || now < declined_[a.info->id]) continue;  // poison: in fight
     uint32_t at = 0;
     const float* where = nullptr;
     if (a.info->id == kAbilityKnives) {

@@ -11,8 +11,11 @@ struct Spot {
 
 // M2All_WantsKill (RMC 40) on the attacker's player: a kill, or a stun of a pursuer. `fx, fy` is the way
 // the victim faces; its game picks the animation from it and from the flags.
+// `poison_s`: poisoned, so it dies that much later.
 std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
-                              float fy, bool stun, bool in_spot = false);
+                              float fy, bool stun, bool in_spot = false, float poison_s = 0);
+// How long after the hit the victim drops: 0, or the delay of a poison.
+float hit_delay(const std::vector<uint8_t>& wants_kill_args);
 
 // m_BlendData alone in a NetPlayer ds2 update: 100100, then u32 (0 = not blended). False = another update.
 bool read_blend(const std::vector<uint8_t>& ds2, bool* blended);

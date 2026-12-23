@@ -29,7 +29,7 @@ struct AbilityInfo {
   int level;              // a player unlocks it at this level
   float cooldown;         // s
   float seconds;          // how long it works
-  float strength;         // knives: speed left in %; clouds, Closure, Morph: radius of the full effect
+  float strength;         // knives: speed left in %; clouds, Closure, Morph: radius of the full effect; poison: reach
   uint64_t on_ms;         // from the "on" message to the "off" one
   uint64_t cloud_ms;      // how long its object exists; 0 = has none. A tripwire bomb: once it went off
 };

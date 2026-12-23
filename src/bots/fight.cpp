@@ -11,7 +11,7 @@ static void put(std::vector<uint8_t>& b, uint32_t v, int bytes) {
 }
 
 std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx,
-                              float fy, bool stun, bool in_spot) {
+                              float fy, bool stun, bool in_spot, float poison_s) {
   float len = std::hypot(fx, fy);
   if (len < 0.01f) fx = 1, fy = 0, len = 1;
   fx /= len, fy /= len;
@@ -20,6 +20,7 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   bool behind = fx * (victim_at.x - attacker.x) + fy * (victim_at.y - attacker.y) > 0;
   uint32_t flags = stun ? 0x98100008u : behind ? 0x90140105u : 0x90140507u;
   if (in_spot) flags = 0x90140401u;  // the victim sits in a hiding spot, the attacker stands beside it
+  if (poison_s > 0) flags = 0x90109000u;
   std::vector<uint8_t> a;
   put(a, victim, 4);
   put(a, 43, 2);
@@ -27,8 +28,10 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   std::memcpy(&t, &now_s, 4);
   put(a, t, 4);
   put(a, 0, 4);
-  put(a, 0, 4);
-  put(a, stun ? 1 : in_spot ? 0x11 : 0, 1);  // kind
+  float end_s = poison_s > 0 ? now_s + poison_s : 0;
+  std::memcpy(&t, &end_s, 4);
+  put(a, t, 4);
+  put(a, poison_s > 0 ? 0x26 : stun ? 1 : in_spot ? 0x11 : 0, 1);  // kind
   put(a, in_spot ? 0x40 : 0, 1);
   put(a, flags, 4);
   put(a, 0, 4);
@@ -40,6 +43,14 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   put(a, 0, 4);
   put(a, 1, 2);
   return a;
+}
+
+float hit_delay(const std::vector<uint8_t>& args) {
+  if (args.size() < 18) return 0;
+  float at, end;
+  std::memcpy(&at, &args[6], 4);
+  std::memcpy(&end, &args[14], 4);
+  return end > at && end - at < 30 ? end - at : 0;
 }
 
 bool read_blend(const std::vector<uint8_t>& d, bool* blended) {
