@@ -1,7 +1,10 @@
 #include "bots/hiding.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <sstream>
 
 namespace acr::bots {
 
@@ -42,6 +45,49 @@ std::vector<uint8_t> hide_leave(float dx, float dy) {
   }
   a.insert(a.end(), 8, 0);
   return a;
+}
+
+// The jump ends with the object's id.
+bool same_object(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+  return a.size() == b.size() && a.size() >= 4 && std::equal(a.end() - 4, a.end(), b.end() - 4);
+}
+
+bool add_spot(std::vector<HidingSpot>& spots, const HidingSpot& s) {
+  for (auto& k : spots) {
+    float d = std::hypot(k.x - s.x, k.y - s.y);
+    if (same_object(k.jump, s.jump)) {
+      if (d < 0.3f && std::fabs(k.z - s.z) < 0.5f && k.jump == s.jump) return false;
+      k = s;
+      return true;
+    }
+    if (d < 1.0f && std::fabs(k.z - s.z) < 2) return false;
+  }
+  spots.push_back(s);
+  return true;
+}
+
+std::string spot_text(const HidingSpot& s) {
+  char b[64];
+  std::snprintf(b, sizeof b, "spot %.2f %.2f %.2f ", s.x, s.y, s.z);
+  std::string out = b;
+  for (uint8_t v : s.jump) std::snprintf(b, sizeof b, "%02x", v), out += b;
+  return out + "\n";
+}
+
+std::vector<HidingSpot> read_spots(const std::string& text) {
+  std::vector<HidingSpot> out;
+  std::istringstream in(text);
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream l(line);
+    std::string what, hex;
+    HidingSpot s;
+    if (!(l >> what >> s.x >> s.y >> s.z >> hex) || what != "spot" || hex.size() < 12 || hex.size() > 128 || hex.size() % 2 ||
+        hex.compare(0, 4, "0461") || hex.find_first_not_of("0123456789abcdef") != std::string::npos)
+      continue;
+    for (size_t i = 0; i < hex.size(); i += 2) s.jump.push_back(uint8_t(std::stoul(hex.substr(i, 2), nullptr, 16)));
+    add_spot(out, s);
+  }
+  return out;
 }
 
 }  // namespace acr::bots

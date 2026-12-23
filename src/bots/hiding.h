@@ -2,6 +2,7 @@
 // Hiding spots (haystacks and the like) in the peer messages. The game has "interact" messages, but the
 // recordings show it uses S2C_Transition for these: in, inside about 1 s later, and the same for getting out.
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace acr::bots {
@@ -26,5 +27,12 @@ struct HidingSpot {
   float x = 0, y = 0, z = 0;
   std::vector<uint8_t> jump;
 };
+
+bool same_object(const std::vector<uint8_t>& jump, const std::vector<uint8_t>& other);  // both into the same spot
+// Adds a spot a player used. The same object again only corrects its place. False if nothing is new.
+bool add_spot(std::vector<HidingSpot>& spots, const HidingSpot& s);
+// A spot as a line of text, and back; read_spots skips lines that make no sense.
+std::string spot_text(const HidingSpot& s);
+std::vector<HidingSpot> read_spots(const std::string& text);
 
 }  // namespace acr::bots

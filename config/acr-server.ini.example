@@ -74,3 +74,8 @@ bot_attack = off
 # on: also climb wherever else the map allows (no climbing animations there yet). off: on foot only.
 # Server window: bot climb learned|on|off
 bot_climb = learned
+# How good and how willing bots are: easy, normal or hard. Single dials (0-100) can follow, e.g. "hard hide=20":
+# breakers, climbs, hide = how often a chased bot uses a chase breaker, a climb, a hiding spot;
+# check = how often it looks into a hiding spot; notice = how fast it notices a pursuer; reaction = how fast it hits.
+# Server window: bot difficulty easy|normal|hard, bot difficulty hide 80
+bot_difficulty = normal

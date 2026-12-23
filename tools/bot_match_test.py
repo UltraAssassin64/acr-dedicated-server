@@ -31,6 +31,7 @@ RUNS = {
     "repeats a climb saved in an earlier match": ({"BREAKERS": "none", "SAVED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills a target it saw hide": ({"FIGHT": "kill", "HIDE": "saw", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "searches for a hidden target": ({"FIGHT": "kill", "HIDE": "lost", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "hides from its pursuer": ({"CHASE": "1", "TUCK": "1", "HOST_AT": "-55,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers the host closed": ({"FIGHT": "kill", "BREAKERS": "shut", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -79,29 +80,36 @@ end
 
 
 def run(server, tmp, n, env, out):
+    longer = 12 if "CLIMBER" in env else 0  # it may have to walk to the climb first
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
-        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env:
+        if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
+            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d\n" % (100 if "TUCK" in env else 0))
             flat_map(os.path.join(folder, "flat.txt"))
         if "CLIMB" in env:
             f.write("bot_climb = on\n")
+    if "TUCK" in env:
+        os.makedirs(os.path.join(folder, "data", "spots"))
+        with open(os.path.join(folder, "data", "spots", "flat.txt"), "w") as f:
+            for i in range(30):
+                f.write("spot %d %d 0 0461070700012400%02x000000\n" % (-20 + i % 6 * 15, -30 + i // 6 * 15, i + 1))
     if "SAVED" in env:
         os.makedirs(os.path.join(folder, "data", "climbs"))
         with open(os.path.join(folder, "data", "climbs", "flat.txt"), "w") as f:
             f.write(SAVED_CLIMB)
     dump = os.path.join(folder, "dump.txt")
     with open(os.path.join(folder, "host.txt"), "w") as host_out, open(os.path.join(folder, "server.txt"), "w") as srv_out:
-        host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), "42"],
+        host = subprocess.Popen([sys.executable, os.path.join(HERE, "bot_peer_fakehost.py"), str(port), str(42 + longer)],
                                 env={**os.environ, **env, "DUMP": dump}, stdout=host_out, stderr=subprocess.STDOUT)
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot join 1"), (36, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot join 1"), (36 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -159,6 +167,10 @@ def main():
     with open(mm.PROFILE) as f:
         profile = mm.json.load(f)
     logs, failed = {}, False
+    if len(sys.argv) > 2:  # only the scenes with this in their name
+        only = {name: v for name, v in RUNS.items() if sys.argv[2] in name}
+        RUNS.clear()
+        RUNS.update(only)
     with tempfile.TemporaryDirectory() as tmp:
         threads = [threading.Thread(target=run, args=(server, tmp, n, env, logs)) for n, (env, _) in enumerate(RUNS.values())]
         for t in threads:
@@ -223,6 +235,15 @@ def main():
                     hit = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
                     if not hit or not 6000 <= hit[0] - shut <= 17000:
                         problems["should have waited 6 s at the closed chase breaker: %s" % [h - shut for h in hit]] = 1
+            if "TUCK" in env:
+                # Out of sight into the hay; 3 s later the host jumps into the same one, which pushes the bot out.
+                moves = [(ms, m[17 + 6], m[17 + 12:17 + 14].hex()) for ms, who, m in log
+                         if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+                if [e[1:] for e in moves[:4]] != [(1, "0461"), (0, "1804"), (1, "180f"), (0, "1811")] or \
+                        not 2800 <= moves[2][0] - moves[0][0] <= 4500:
+                    problems["should have hidden until it was pushed out: %s" % moves] = 1
+            if "HIDE" in env and not os.path.exists(os.path.join(tmp, str(n), "data", "spots", "flat.txt")):
+                problems["didn't save the hiding spot"] = 1
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
@@ -252,7 +273,7 @@ def main():
                 for part in ("host.txt", "server.txt"):
                     with open(os.path.join(tmp, str(n), part), errors="replace") as f:
                         print("  --- %s\n%s" % (part, "".join(f.readlines()[-25:])))
-    if not failed:
+    if not failed and len(sys.argv) < 3:
         for mistake, log in broken_copies(logs[0]):
             if not mm.check(log, 2, profile)[0]:
                 print("PROBLEM the check didn't notice: " + mistake)

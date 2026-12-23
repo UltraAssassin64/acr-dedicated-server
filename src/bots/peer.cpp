@@ -1140,7 +1140,7 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   hit_time_ = at;
   hit_seen_ = true;
   hide_step_ = 0;
-  checking_ = false;
+  checking_ = tucked_ = pushed_ = false;
   end_chase(stun ? "stunned" : "killed");
   if (stun) {
     stunned_at_ = now_;
@@ -1183,6 +1183,7 @@ void Peer::end_chase(const char* why) {
   if (!chaser_) return;
   LOGI("[bot %s] chase over: %s", cfg_.name.c_str(), why);
   chaser_ = 0;
+  hiding_ = false;
   route_.clear();
   route_i_ = 0;
   goal_at_ = 0;
@@ -1196,7 +1197,7 @@ void Peer::chase_timer(uint64_t now) {
   if (player_pos(chaser_, q)) {
     float me[3] = {body_.x, body_.y, body_.z};
     float d = std::hypot(q[0] - me[0], q[1] - me[1]);
-    if (d < 8 || (d < 25 && (!on_nav_ || nav_walkable(nav_map().graph(), me, q)))) seen_at_ = now;
+    if (!tucked_ && (d < 8 || (d < 25 && (!on_nav_ || nav_walkable(nav_map().graph(), me, q))))) seen_at_ = now;
   }
   if (now - seen_at_ < kEscapeMs || !game_info_) return;
   send_msgs({rmc_call(0x3007, game_info_, 71, escape_args(chaser_, player_, 6, 2, session_time(now), 1))});
@@ -1948,6 +1949,13 @@ float Peer::near_ = 40;
 bool Peer::attack_ = false;
 bool Peer::climb_ = false;
 bool Peer::learn_climbs_ = true;
+std::string Peer::spot_dir_;
+Skill Peer::skill_;
+
+bool Peer::roll(int percent) {
+  seed_ = seed_ * 1103515245u + 12345u;
+  return int((seed_ >> 16) % 100) < percent;
+}
 
 // Where a player is, by handle: the host's, or another bot of this server.
 void Peer::on_player_update(uint32_t player, uint8_t ds, const std::vector<uint8_t>& d) {
@@ -2098,7 +2106,7 @@ bool Peer::nav_new_goal(uint64_t now) {
   goal_at_ = now;
   route_.clear();
   route_i_ = 0;
-  if (go_climb(now, nullptr)) return true;
+  if (roll(skill_.climbs) && go_climb(now, nullptr)) return true;
   float p[3];
   for (int i = 0; i < 10; i++) {
     if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
@@ -2113,7 +2121,9 @@ bool Peer::nav_new_goal(uint64_t now) {
 // Runs from `from`: the spot 25-70 m away that gains the most distance without passing close by it.
 bool Peer::nav_flee(uint64_t now, const float* from) {
   goal_at_ = now;
-  if (nav_breaker(from) || go_climb(now, from)) return true;
+  if (roll(skill_.hide) && nav_hide(from)) return true;
+  if (roll(skill_.breakers) && nav_breaker(from)) return true;
+  if (roll(skill_.climbs) && go_climb(now, from)) return true;
   float p[3], best[3] = {0, 0, 0}, top = -1e9f;
   float ax = body_.x - from[0], ay = body_.y - from[1], al = std::max(0.1f, float(std::hypot(ax, ay)));
   for (int i = 0; i < 200; i++) {
@@ -2187,7 +2197,25 @@ void Peer::nav_step(uint64_t now, float dt) {
   } else if (flee) {
     chasing_ = false;
     run = true;
-    if (route_i_ * 3 >= route_.size() && now - goal_at_ >= 500) nav_flee(now, q);
+    bool done = route_i_ * 3 >= route_.size();
+    if (hiding_) {
+      float d = std::hypot(check_.x - body_.x, check_.y - body_.y);
+      if (d < 2.2f || (done && d < 4)) {
+        hiding_ = false;
+        if (!in_view(q)) {
+          tucked_ = true;
+          LOGI("[bot %s] hides at %.1f %.1f", cfg_.name.c_str(), check_.x, check_.y);
+          jump_in(now);
+          return;
+        }
+        done = true, goal_at_ = 0;  // its pursuer would see it: run on
+        route_.clear();
+        route_i_ = 0;
+      } else if (done) {
+        hiding_ = false;
+      }
+    }
+    if (done && now - goal_at_ >= 500) nav_flee(now, q);
   } else if (come || hunt) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     // Bots after the same player stop in a row, not inside each other.
@@ -2597,14 +2625,20 @@ bool Peer::nav_breaker(const float* from) {
 
 // ---- hiding spots ----
 
-// The spots of this map from its file, and those players used; shared by all bots.
-static std::vector<HidingSpot>& hiding_spots() {
+// The spots of this map from its file, and those players used, also in earlier matches; shared by all bots.
+// The second kind is kept in `dir`, in a file named like the map's navmesh dump.
+static std::vector<HidingSpot>& hiding_spots(const std::string& dir) {
   static std::vector<HidingSpot> spots;
   static std::string map;
   if (map != nav_map().path()) {
     map = nav_map().path(), spots.clear();
     for (auto& h : nav_map().hay()) spots.push_back({h.x, h.y, h.z, hide_enter(h.id)});
-    if (!spots.empty()) LOGI("[bot] %zu hiding spots known on this map", spots.size());
+    size_t used = 0;
+    if (!dir.empty() && !map.empty()) {
+      std::ifstream f((std::filesystem::path(dir) / nav_map().name).string(), std::ios::binary);
+      for (auto& s : read_spots({std::istreambuf_iterator<char>(f), {}})) add_spot(spots, s), used++;
+    }
+    if (!spots.empty()) LOGI("[bot] %zu hiding spots known on this map, %zu seen in use before", spots.size(), used);
   }
   return spots;
 }
@@ -2623,6 +2657,9 @@ void Peer::on_hide_move(uint32_t player, const std::vector<uint8_t>& args) {
   float p[3];
   switch (read_hide_move(args, &jump)) {
     case HideMove::Enter: {
+      // Into the spot we are in: whoever is inside gets pushed out.
+      if (hide_step_ && hide_step_ < 3 && player_pos(player, p) && far_from(check_, p[0], p[1]) < 5 && same_object(jump, check_.jump))
+        pushed_ = true;
       Hidden h;
       h.jump = jump;
       if (placed_ && !dead_ && player_pos(player, p) && in_view(p)) {
@@ -2639,11 +2676,16 @@ void Peer::on_hide_move(uint32_t player, const std::vector<uint8_t>& args) {
       auto it = hidden_.find(player);
       if (it == hidden_.end() || !player_pos(player, p)) return;
       it->second.inside = true;
-      for (auto& s : hiding_spots())
-        if (far_from(s, p[0], p[1]) < 1.5f) return;
-      hiding_spots().push_back({p[0], p[1], p[2], it->second.jump});
-      LOGI("[bot %s] learned a hiding spot at %.1f %.1f %.1f (%zu known)", cfg_.name.c_str(), p[0], p[1], p[2],
-           hiding_spots().size());
+      auto& known = hiding_spots(spot_dir_);
+      HidingSpot s{p[0], p[1], p[2], it->second.jump};
+      if (!add_spot(known, s)) return;
+      LOGI("[bot %s] learned a hiding spot at %.1f %.1f %.1f (%zu known)", cfg_.name.c_str(), p[0], p[1], p[2], known.size());
+      if (!on_nav_ || spot_dir_.empty()) return;  // without the map's navmesh we can't tell which map it is
+      std::error_code ec;
+      std::filesystem::create_directories(spot_dir_, ec);
+      std::ofstream f((std::filesystem::path(spot_dir_) / nav_map().name).string(), std::ios::app | std::ios::binary);
+      f << spot_text(s);
+      if (!f.flush()) LOGW("[bot %s] could not save the hiding spot in %s", cfg_.name.c_str(), spot_dir_.c_str());
       break;
     }
     case HideMove::Leave:
@@ -2658,12 +2700,8 @@ void Peer::on_hide_move(uint32_t player, const std::vector<uint8_t>& args) {
 // Whether to look into a hiding spot now. Most of the time bots don't: only when a pursuer they had noticed
 // jumped in before their eyes, or when their target must be close but is nowhere to be seen.
 void Peer::consider_spots(uint64_t now) {
-  if (checking_ || now - considered_at_ < 4000 || !on_nav_ || hiding_spots().empty()) return;
+  if (checking_ || now - considered_at_ < 4000 || !on_nav_ || hiding_spots(spot_dir_).empty()) return;
   considered_at_ = now;
-  auto chance = [&](uint32_t percent) {
-    seed_ = seed_ * 1103515245u + 12345u;
-    return (seed_ >> 16) % 100 < percent;
-  };
   const HidingSpot* pick = nullptr;
   float q[3];
   if (attack_) {
@@ -2671,8 +2709,8 @@ void Peer::consider_spots(uint64_t now) {
       Hidden& h = e.second;
       if (!h.saw || !h.pursuer || !h.inside || h.considered || !player_pos(e.first, q)) continue;
       h.considered = true;
-      if (!chance(50)) continue;
-      for (auto& s : hiding_spots())
+      if (!roll(skill_.check)) continue;
+      for (auto& s : hiding_spots(spot_dir_))
         if (far_from(s, q[0], q[1]) < 1.5f) pick = &s;
     }
   }
@@ -2682,11 +2720,11 @@ void Peer::consider_spots(uint64_t now) {
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     bool unsure = hides ? !h->second.saw : !in_view(q);
     if (!hides || d >= 15) looks_ = 0;
-    if (unsure && d < 15 && (chance(hides ? 50 : 10) || (hides && ++looks_ >= 3))) {
+    if (unsure && d < 15 && (roll(hides ? skill_.check : skill_.check / 5) || (hides && skill_.check >= 50 && ++looks_ >= 3))) {
       looks_ = 0;
       // Any known spot nearby will do: the bot doesn't know which one.
       std::vector<const HidingSpot*> near;
-      for (auto& s : hiding_spots())
+      for (auto& s : hiding_spots(spot_dir_))
         if (far_from(s, body_.x, body_.y) < 20) near.push_back(&s);
       seed_ = seed_ * 1103515245u + 12345u;
       if (!near.empty()) pick = near[(seed_ >> 16) % near.size()];
@@ -2702,9 +2740,31 @@ void Peer::consider_spots(uint64_t now) {
   LOGI("[bot %s] checks the hiding spot at %.1f %.1f", cfg_.name.c_str(), check_.x, check_.y);
 }
 
+// Chased: heads for a hiding spot it reaches well before whoever is after it.
+bool Peer::nav_hide(const float* from) {
+  const HidingSpot* best = nullptr;
+  float top = 40;
+  for (auto& s : hiding_spots(spot_dir_)) {
+    float d = far_from(s, body_.x, body_.y);
+    if (d < 5 || d > top || d + 8 > far_from(s, from[0], from[1])) continue;
+    bool taken = false;
+    float p[3];
+    for (auto& h : hidden_) taken |= player_pos(h.first, p) && far_from(s, p[0], p[1]) < 1.5f;
+    for (const Peer* o : all_peers()) taken |= o != this && (o->hide_step_ || o->hiding_) && far_from(s, o->check_.x, o->check_.y) < 1.5f;
+    if (!taken) top = d, best = &s;
+  }
+  if (!best) return false;
+  float at[3] = {best->x, best->y, best->z};
+  if (!nav_go(at)) return false;
+  check_ = *best;
+  hiding_ = true;
+  LOGI("[bot %s] running for the hiding spot at %.1f %.1f", cfg_.name.c_str(), check_.x, check_.y);
+  return true;
+}
+
 // Jumps into check_. Whoever is inside gets pushed out: its own game does that when it sees us come in.
 void Peer::jump_in(uint64_t now) {
-  checking_ = false;
+  checking_ = pushed_ = false;
   hide_step_ = 1;
   hide_at_ = now;
   hide_from_[0] = body_.x, hide_from_[1] = body_.y, hide_from_[2] = body_.z;
@@ -2715,7 +2775,7 @@ void Peer::jump_in(uint64_t now) {
   send_msgs({rmc_call(0x3007, player_, 41, unhex("010001")), transition(1, session_time(now), check_.jump)});
 }
 
-// In (1 s), a look round (1.5-4 s), and out again on the side it came from.
+// In (1 s), a look round (1.5-4 s) or a stay out of sight (10-20 s), and out again on the side it came from.
 void Peer::hide_step(uint64_t now) {
   body_.speed = 0;
   body_.gait = 0x08;
@@ -2731,9 +2791,10 @@ void Peer::hide_step(uint64_t now) {
     hide_step_ = 2;
     hide_at_ = now;
     seed_ = seed_ * 1103515245u + 12345u;
-    hide_stay_ = 1500 + (seed_ >> 16) % 2500;
+    hide_stay_ = tucked_ ? 10000 + (seed_ >> 16) % 10000 : 1500 + (seed_ >> 16) % 2500;
     send_msgs({transition(0, session_time(now), hide_inside())});
   } else if (hide_step_ == 2) {
+    if (pushed_) hide_stay_ = std::min(hide_stay_, t + 200), pushed_ = false, seen_at_ = now;  // as the Deck did
     if (t < hide_stay_) return;
     hide_step_ = 3;
     hide_at_ = now;
@@ -2747,6 +2808,7 @@ void Peer::hide_step(uint64_t now) {
     between(spot, hide_from_, (float(t) - 100) / float(kHideOutMs - 100));
     if (t < kHideOutMs) return;
     hide_step_ = 0;
+    tucked_ = false;
     goal_at_ = 0;
     send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), transition(0, session_time(now), hide_out())});
   }
@@ -2836,7 +2898,7 @@ void Peer::fight(uint64_t now) {
         if (o->player_ == c.first) s.running = o->running_;
     }
     Suspicion& su = suspects_[c.first];
-    su.see(s, me, dt);
+    su.see(s, me, dt * float(skill_.notice) / 50.0f);
     if (c.first == chaser_) su.chased();
     bool sure = su.level() >= 0.6f;
     if (sure != noticed_[c.first]) {
@@ -2870,7 +2932,7 @@ void Peer::fight(uint64_t now) {
   if (!strike_at_ || strike_victim_ != victim) {
     seed_ = seed_ * 1103515245u + 12345u;
     strike_victim_ = victim;
-    strike_at_ = now + (stun ? 350 : 500) + (seed_ >> 16) % 900;
+    strike_at_ = now + uint64_t(float((stun ? 350 : 500) + (seed_ >> 16) % 900) * skill_.delay());
     return;
   }
   if (now < strike_at_) return;

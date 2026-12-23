@@ -11,6 +11,7 @@
 #include "bots/climbs.h"
 #include "bots/fight.h"
 #include "bots/hiding.h"
+#include "bots/skill.h"
 #include "bots/link.h"
 #include "bots/move.h"
 #include "bots/navgraph.h"
@@ -111,6 +112,9 @@ class Peer {
   // right animations (on), or stay where they can walk (off).
   static void set_climb(const std::string& mode) { climb_ = mode == "on", learn_climbs_ = mode != "off"; }
   static void set_climb_dir(const std::string& dir) { climb_dir_ = dir; }  // where learned climbs are kept
+  static void set_spot_dir(const std::string& dir) { spot_dir_ = dir; }    // where learned hiding spots are kept
+  static void set_skill(const Skill& s) { skill_ = s; }
+  static const Skill& skill() { return skill_; }
   static const char* climb() { return climb_ ? "on" : learn_climbs_ ? "learned" : "off"; }
   std::string status() const;
   // The host answered "not now" (0x80650002: its game blocks joins while it is busy, e.g. loading).
@@ -287,7 +291,9 @@ class Peer {
   bool in_view(const float* p) const;
   // climbing and freerunning
   static bool climb_, learn_climbs_;
-  static std::string climb_dir_;
+  static std::string climb_dir_, spot_dir_;
+  static Skill skill_;
+  bool roll(int percent);  // true that often
   std::map<uint32_t, ClimbWatch> watches_;            // by player handle
   std::set<const LearnedClimb*> tried_;
   std::shared_ptr<const LearnedClimb> climb_next_;    // on the way to its start
@@ -327,6 +333,10 @@ class Peer {
   void on_hide_move(uint32_t player, const std::vector<uint8_t>& args);
   void consider_spots(uint64_t now);
   void jump_in(uint64_t now);
+  bool nav_hide(const float* from);       // away from `from`, to a spot it can jump into
+  bool hiding_ = false;                   // on the way to check_ to hide there
+  bool tucked_ = false;                   // in there to hide, not to look
+  bool pushed_ = false;                   // somebody else jumped in: we have to get out
   void hide_step(uint64_t now);
   bool checking_ = false;                 // on the way to check_
   HidingSpot check_;

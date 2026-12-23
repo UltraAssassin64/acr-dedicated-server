@@ -140,6 +140,11 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
   {
     bots::Peer::set_attack(c.bot_attack == "on");
     bots::Peer::set_climb(c.bot_climb);
+    bots::Peer::set_spot_dir((std::filesystem::path(c.data_dir) / "spots").string());
+    bots::Skill skill;
+    std::string wrong;
+    if (!bots::set_skill(c.bot_difficulty, &skill, &wrong)) LOGW("[bot] bot_difficulty: %s", wrong.c_str());
+    bots::Peer::set_skill(skill);
     bots::Peer::set_climb_dir((std::filesystem::path(c.data_dir) / "climbs").string());
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
     std::error_code ec;
@@ -489,6 +494,7 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("commands: bot join [n | name ...]  bot leave [name | all]  bots  bot host ip:port | auto  "
          "bot log on|off  bot skin on|off|<hex id..>  bot pose walk|stand|mirror|idle  bot nav [file|folder]  bot nav import <the game's multi folder>  "
          "bot come [name|all]  bot bring [name|all]  bot near <metres>|off  bot attack on|off  bot climb learned|on|off");
+    LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|reaction <0-100>] ...");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
@@ -570,6 +576,16 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("[bot] climbing %s", mode == "learned" ? "learned: bots repeat the climbs they saw players do on this map"
                               : mode == "on"    ? "on: learned climbs, and wherever else the map allows (no animations there yet)"
                                                 : "off: bots stay on foot");
+  } else if (sub == "difficulty") {
+    std::string text, wrong;
+    for (auto& a : args) text += a + " ";
+    bots::Skill skill = bots::Peer::skill();
+    if (!bots::set_skill(text, &skill, &wrong)) {
+      LOGW("[bot] %s", wrong.c_str());
+      return;
+    }
+    bots::Peer::set_skill(skill);
+    LOGI("[bot] difficulty: %s", bots::skill_text(skill).c_str());
   } else if (sub == "attack") {
     if (!args.empty()) bots::Peer::set_attack(args[0] == "on");
     LOGI("[bot] attacks %s", bots::Peer::attack() ? "on: bots kill their target and stun a pursuer they notice"

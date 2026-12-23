@@ -639,7 +639,31 @@ static void test_forge() {
   CHECK(hide_enter(0x9af91e9b) == std::vector<uint8_t>({4, 0x61, 7, 7, 0, 1, 0x24, 0, 0x9b, 0x1e, 0xf9, 0x9a}));
 }
 
+static void test_spots_and_skill() {
+  using namespace acr::bots;
+  std::vector<HidingSpot> spots{{10, 20, 0, hide_enter(0x11223344)}};
+  CHECK(!add_spot(spots, {10.1f, 20, 0, hide_enter(0x11223344)}));   // known
+  CHECK(!add_spot(spots, {10.5f, 20, 0, hide_enter(5)}));            // the same place
+  CHECK(add_spot(spots, {12, 20, 0, hide_enter(0x11223344)}));       // the same object, better placed
+  CHECK(add_spot(spots, {-3.25f, 7, 1.5f, hide_enter(0xfa1e9b01)}));
+  CHECK(spots.size() == 2 && spots[0].x == 12);
+  auto back = read_spots("junk\nspot 1 2\nspot 1 2 3 zz\nspot 1 2 3 0461\n" + spot_text(spots[0]) + spot_text(spots[1]));
+  CHECK(back.size() == 2 && back[1].x == -3.25f && back[1].z == 1.5f && back[1].jump == spots[1].jump);
+
+  Skill s;
+  std::string wrong;
+  CHECK(set_skill("normal", &s, &wrong) && skill_text(s) == skill_text(Skill{}));
+  CHECK(set_skill("Hard, hide=20 notice 0", &s, &wrong) && s.breakers == 90 && s.hide == 20 && s.notice == 0);
+  Skill before = s;
+  for (const char* bad : {"easy hide=101", "easy hide", "easy fast=3", "hide=x", "hide=-1"}) {
+    CHECK(!set_skill(bad, &s, &wrong) && !wrong.empty() && skill_text(s) == skill_text(before));
+  }
+  s.reaction = 50;
+  CHECK(std::fabs(s.delay() - 1.0f) < 0.001f);
+}
+
 int main() {
+  test_spots_and_skill();
   test_forge();
   test_climbs();
   test_friend_requests();
