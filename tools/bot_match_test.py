@@ -35,9 +35,12 @@ RUNS = {
     "closes chase breakers behind it": ({"CHASE": "1", "BREAKERS": "run", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stops at chase breakers the host closed": ({"FIGHT": "kill", "BREAKERS": "shut", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stuns a pursuer that runs at it": ({"FIGHT": "stun", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "shuts chase breakers with an ability": ({"FIGHT": "kill", "RUNNER": "1", "BREAKERS": "run", "SET": "gatekeeper", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "stops at chase breakers shut with an ability": ({"FIGHT": "kill", "BREAKERS": "shut", "CLOSURE": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "disguises itself and leaves a tripwire bomb": ({"FIGHT": "stun", "SET": "trapper", "KEEP": "9", "TAKEN": "42", "SWAP": "48", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
-    "hit by knives and a smoke bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
 
@@ -159,24 +162,35 @@ def check_abilities(log, env):
         knives = [ms for ms, ability in ons if ability == 2364408432]
         if any(sum(1 for _, on, ability in uses if not on and ability == a) < sum(1 for _, x in ons if x == a) for _, a in ons):
             out["didn't say that an ability ended: %s" % uses] = 1
-        if len(clouds[18]) != len(ons) - len(knives) or len(clouds[4]) != len(clouds[18]):
+        bombs = [ability for _, ability in ons if ability in (2364408427, 2364408410, 2308572799)]
+        if len(clouds[18]) != len(bombs) or len(clouds[4]) != len(clouds[18]):
             out["wrong number of smoke bombs or firecrackers: %s, %s" % (uses, clouds)] = 1
         if env["SET"] == "escape":
             hits = [ms for ms, _ in calls(30)]
             if not knives or len(hits) != len(knives) or not all(300 < h - k < 800 for h, k in zip(hits, knives)):
                 out["should have thrown knives that hit: %s, %s" % (uses, hits)] = 1
+        elif env["SET"] == "gatekeeper":
+            shut = [a.hex() for _, a in calls(129) if a[2:6] == b"\0\0\xa0\x40"]
+            if not shut or not calls(128):
+                out["should have shut chase breakers: %s" % uses] = 1
         elif not clouds[18]:
             out["threw nothing"] = 1
+        if env["SET"] == "trapper":
+            faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
+            if 2308572799 not in [a for _, a in ons] or 2364408405 in [a for _, a in ons] and faces != [0x48, 0x42, 0x48]:
+                out["should have left a tripwire bomb, and shown the other player's character and its own again: %s %s" % (uses, faces)] = 1
     if "USED" in env:
         slowed = calls(31)
         if [a.hex() for _, a in slowed] != ["341351e70100c005", "00" * 8] or not 4500 < slowed[1][0] - slowed[0][0] < 5300:
             out["should have been slowed by the knives for 4.8 s: %s" % slowed] = 1
         states = [(ms, m[17 + 13]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
-        at = {s: ms for ms, s in states}
+        at = {}
+        for ms, s in states:
+            at.setdefault(s, ms)
         if not {0x19, 0x2b, 0x2c, 0x2d, 0x51, 0x79} <= set(at) or not 2500 < at[0x79] - at[0x51] < 3300:
             out["should have stumbled, then coughed for 3 s: %s" % states] = 1
-        if not any(who == "R" and m[0] == 2 and m[5:7] == b"\x02\x86" for _, who, m in log):
-            out["never said that it was in the smoke"] = 1
+        if sum(who == "R" and m[0] == 2 and m[5:7] == b"\x02\x86" for _, who, m in log) < 2:
+            out["never said that it was in the smoke, or caught by the tripwire bomb"] = 1
     return out
 
 
@@ -225,7 +239,7 @@ def main():
             wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"))
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
-            elif wanted_stun is not None and "RUNNER" not in env and (not hits or any(
+            elif wanted_stun is not None and "RUNNER" not in env and "KEEP" not in env and (not hits or any(
                     h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > 2.4 for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
@@ -266,7 +280,7 @@ def main():
                     problems["named the wrong chase breaker"] = 1
                 steps = "".join(str(e[2]) for e in ours)
                 # Walking through one doesn't close it, running does.
-                if env["BREAKERS"] == "run" and not re.fullmatch(r"(02)*023(023?)*0?", steps):
+                if env["BREAKERS"] == "run" and "SET" not in env and not re.fullmatch(r"(02)*023(023?)*0?", steps):
                     problems["should have closed a chase breaker behind it: %s" % ours] = 1
                 if env["BREAKERS"] == "shut":
                     shut = max([e[0] for e in triggers("S")], default=0)

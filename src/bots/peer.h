@@ -311,6 +311,7 @@ class Peer {
     Cloud cloud;
     uint64_t from = 0, until = 0;
     bool done = false;       // had its effect on us
+    bool off = false;        // a tripwire bomb that went off
   };
   Ability abilities_[2];
   uint32_t clouds_made_ = 0;
@@ -328,6 +329,15 @@ class Peer {
   void ability_timers(uint64_t now);
   bool runs(uint32_t player) const;  // by its own state flags
   void throw_ability(uint64_t now, Ability& a, uint32_t target, const float* at);
+  void quiet_ability(uint64_t now, Ability& a);  // one without a throw: Disguise, Closure, Morph
+  std::vector<uint32_t> open_breakers(float reach) const;  // ids around us
+  bool player_near(const float* p, float reach, uint32_t except) const;
+  void on_active_abilities(const std::vector<uint8_t>& ds2);
+  uint64_t costume_at_ = 0;               // when to change what our body looks like
+  uint8_t costume_ = 0;                   // the character it wears then
+  bool costume_on_ = false;               // a disguise, not our own
+  std::map<uint32_t, bool> disguised_;    // players in a disguise now -> we fell for it
+  std::set<uint32_t> closing_;            // players whose Closure is on now
   void on_knives(uint32_t user, float seconds);
   void on_cloud(uint32_t obj, const Cloud& c);
   bool throwing(uint64_t now) const { return throw_at_ && now - throw_at_ < 700; }

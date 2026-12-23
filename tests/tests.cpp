@@ -674,15 +674,17 @@ static void test_spots_and_skill() {
 // Against what a real player's game sent and showed (positions and session times are the match's own).
 static void test_abilities() {
   using namespace acr::bots;
-  const uint32_t user = 0x05c00101, victim = 0x05c00001;
+  const uint32_t user = 0x05c00101, victim = 0x05c00001, user2 = 0x05c00201;
+  AbilityUse knives;
+  knives.target = victim;
   auto H = [](const char* h) { return acr::bots::unhex(h); };
   CHECK(ability_args(kAbilitySmoke, true, user) == H("0000b58177460080e00280"));
   CHECK(ability_args(kAbilitySmoke, false, user) == H("0000358177460080e00280"));
   CHECK(ability_args(kAbilityFirecrackers, true, user) == H("0000ad0177460080e00280"));
-  CHECK(ability_args(kAbilityKnives, true, user, victim) == H("14000101c0050100c005333333400000a04200000040b80177460080e00280"));
+  CHECK(ability_args(kAbilityKnives, true, user, knives) == H("14000101c0050100c005333333400000a04200000040b80177460080e00280"));
   CHECK(ability_args(kAbilityKnives, false, user) == H("0000380177460080e00280"));
   CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
-  CHECK(knife_slow_args(0) == H("0000000000000000") && knife_sound_args(victim) == H("07000100c005"));
+  CHECK(knife_slow_args(0) == H("0000000000000000") && ability_sound_args(kKnifeSound, victim) == H("07000100c005"));
   // The last 21 bits after the values are left over from something else in the game: not compared.
   auto same = [](std::vector<uint8_t> a, std::vector<uint8_t> b) {
     if (a.size() != b.size() || a.size() < 3) return false;
@@ -711,11 +713,47 @@ static void test_abilities() {
   auto t = H("e5702c43"), l = H("27c53c40");
   std::memcpy(&when, t.data(), 4), std::memcpy(&left, l.data(), 4);
   CHECK(smoke_stun_update(when, left, user) == stun);
+  // Disguise, tripwire bomb, Closure and Morph.
+  CHECK(ability_args(kAbilityDisguise, true, user2) == H("0000aa8177460081600280"));
+  CHECK(ability_args(kAbilityMorph, true, user2) == H("0000af0177460081600280"));
+  CHECK(ability_args(kAbilityTripwire, false, user2) == H("00003f834d448081600280"));
+  CHECK(ability_sound_args(kClosureSound, user2) == H("0e000102c005"));
+  CHECK(disguise_update(0x35, true) == H("8935ff038180") && disguise_update(0x41, false) == H("8941ff048180"));
+  auto trap = H("010001c0ac8eda48800020205800a00000080000040800000408000000000000140819e600");
+  CHECK(read_cloud(trap, &c) && c.kind == kTripwireCloud && c.radius == 2 && c.inner == 2.5f && c.seconds == 2.5f && c.delay == 5);
+  CHECK(same(cloud_data(make_cloud(kAbilityTripwire, c.at, user2)), trap));
+  auto trapped = H("8677e7ce11346d86d0190000000040b00140");
+  {
+    // Its two times, from bit 10 on.
+    auto word = [&](size_t bit) {
+      uint8_t b[4];
+      for (size_t i = 0; i < 4; i++) b[i] = uint8_t(trapped[bit / 8 + i] << bit % 8 | trapped[bit / 8 + i + 1] >> (8 - bit % 8));
+      float f;
+      std::memcpy(&f, b, 4);
+      return f;
+    };
+    when = word(10), left = word(42);
+  }
+  CHECK(std::fabs(left - 2.433f) < 0.001f && smoke_stun_update(when, left, user2, kTripwireCloud) == trapped);
+  AbilityUse shut;
+  shut.breakers = {0xd1a189c4, 0xd1a18a05, 0xc4c42c09};
+  auto when_shut = H("134b5d44");
+  std::memcpy(&shut.now_s, when_shut.data(), 4);
+  CHECK(ability_args(kAbilityClosure, true, user2, shut) == H("15000000a040134b5d4403c489a1d1058aa1d1092cc4c4be834d448081600280"));
+  CHECK(ability_args(kAbilityClosure, false, user2, shut) == H("00003e834d448081600280"));
+  std::vector<ActiveAbility> on;
+  CHECK(read_active_abilities(H("cd800113c0bba3028030016bcf01a20040b0015dc1a6a24040b0015f41a6a24040b0014000281004d2d75100f12268744162a874424b313100"), &on));
+  CHECK(on.size() == 4 && on[3].id == kAbilityClosure && on[3].user == user2 && on[3].breakers == shut.breakers);
+  CHECK(read_active_abilities(H("c84000d3c0bba30280300153c0bba30040b0015500bba30040b0014040b0017682800180"), &on));
+  CHECK(on.size() == 3 && on[2].id == kAbilityDecoy && on[2].user == user2);
+  CHECK(read_active_abilities(H("c8400113c0bba3028030015e41a6a24040b00153c0bba30040b0015540bba30040b00140"), &on));
+  CHECK(on.size() == 4 && on[3].id == kAbilityDisguise && on[3].user == user2 && on[0].user == 0x05c0000a);
+  CHECK(!read_active_abilities(H("c8400113c0bba302803001"), &on) && on.empty() && !read_active_abilities({}, &on));
   // Sets: only what the level has unlocked, crafting from 30 on, and never far above the real players.
   for (int level = 1; level <= 50; level++)
     for (uint32_t seed = 0; seed < 12; seed++)
       for (uint32_t id : pick_loadout(level, seed, {})->abilities) CHECK(!id || ability_info(id)->level <= level);
-  CHECK(!pick_loadout(5, 0, {})->abilities[0] && pick_loadout(12, 3, {})->abilities[0] == kAbilityFirecrackers);
+  CHECK(!pick_loadout(4, 0, {})->abilities[0] && pick_loadout(7, 3, {})->abilities[0] == kAbilityDisguise && pick_loadout(9, 3, {})->abilities[1]);
   std::vector<const Loadout*> taken;
   for (int i = 0; i < 3; i++) taken.push_back(pick_loadout(50, uint32_t(i), taken));
   CHECK(taken[0] != taken[1] && taken[1] != taken[2] && taken[0] != taken[2] && taken[0]->abilities[1]);

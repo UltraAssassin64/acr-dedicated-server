@@ -83,6 +83,18 @@ const AbilityInfo* ability_info(uint32_t id, int craft) {
       {{kAbilityFirecrackers, "firecrackers", 11, 75, 4.0f, 5.0f, 4030, 4080},
        {kAbilityFirecrackers, "firecrackers", 11, 70, 4.5f, 5.5f, 4530, 4580},
        {kAbilityFirecrackers, "firecrackers", 11, 60, 5.0f, 6.0f, 5030, 5080}},
+      {{kAbilityDisguise, "a disguise", 5, 60, 15, 0, 15000, 0},
+       {kAbilityDisguise, "a disguise", 5, 55, 18, 0, 18000, 0},
+       {kAbilityDisguise, "a disguise", 5, 45, 20, 0, 20000, 0}},
+      {{kAbilityTripwire, "a tripwire bomb", 9, 90, 2.5f, 2.0f, 500, 4070},
+       {kAbilityTripwire, "a tripwire bomb", 9, 80, 2.5f, 2.1f, 500, 4070},
+       {kAbilityTripwire, "a tripwire bomb", 9, 75, 2.5f, 2.2f, 500, 4070}},
+      {{kAbilityClosure, "closure", 9, 50, 5.0f, 20, 5000, 0},
+       {kAbilityClosure, "closure", 9, 45, 5.8f, 25, 5800, 0},
+       {kAbilityClosure, "closure", 9, 40, 6.5f, 30, 6500, 0}},
+      {{kAbilityMorph, "morph", 15, 60, 0, 3.2f, 480, 0},
+       {kAbilityMorph, "morph", 15, 55, 0, 3.6f, 480, 0},
+       {kAbilityMorph, "morph", 15, 45, 0, 4.0f, 480, 0}},
   };
   for (auto& a : all)
     if (a[0].id == id) return &a[std::max(0, std::min(2, craft))];
@@ -91,7 +103,12 @@ const AbilityInfo* ability_info(uint32_t id, int craft) {
 
 // Only abilities bots can use; more sets follow with more abilities.
 static const Loadout kLoadouts[] = {
-    {"Beginner", {kAbilityFirecrackers, 0}},
+    {"Beginner", {kAbilityDisguise, 0}},
+    {"Trapper", {kAbilityTripwire, kAbilityDisguise}},
+    {"Gatekeeper", {kAbilityClosure, kAbilityFirecrackers}},
+    {"Blender", {kAbilityDisguise, kAbilityMorph}},
+    {"Stalker", {kAbilityDisguise, kAbilityKnives}},
+    {"Runner", {kAbilityClosure, kAbilitySmoke}},
     {"Chaser", {kAbilityKnives, kAbilityFirecrackers}},
     {"Escape artist", {kAbilitySmoke, kAbilityKnives}},
     {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}},
@@ -136,19 +153,53 @@ int playing_level(int bot_level, int players_level) {
   return bot_level > 0 && players_level > 0 ? std::min(bot_level, players_level + 10) : bot_level;
 }
 
-std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, uint32_t target, int craft) {
+std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use, int craft) {
   Writer w;
   if (on && id == kAbilityKnives) {
     const AbilityInfo* a = ability_info(id, craft);
     w.u16(20);
-    w.u32(user), w.u32(target);
+    w.u32(user), w.u32(use.target);
     w.f32(a->seconds), w.f32(a->strength), w.f32(kKnifeRecovery);
+  } else if (on && id == kAbilityClosure) {
+    w.u16(uint16_t(9 + 4 * use.breakers.size()));
+    w.f32(ability_info(id, craft)->seconds), w.f32(use.now_s);
+    w.u8(uint8_t(use.breakers.size()));
+    for (uint32_t b : use.breakers) w.u32(b);
   } else {
     w.u16(0);
   }
   w.bit(on);
   w.u32(id), w.u32(user);
   return w.out;
+}
+
+// {bits 11, u16 length, u8 count, count x {u32 ability, u32 user, the ability's own data}}. The data carries no
+// length of its own, so everything has to add up.
+bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAbility>* out) {
+  out->clear();
+  if (ds2.empty() || (ds2[0] & 0xc0) != 0xc0) return false;
+  Reader r{ds2};
+  r.at = 2;
+  size_t length = r.u16(), start = r.at;
+  int count = r.u8();
+  while (r.ok && count-- > 0) {
+    ActiveAbility a;
+    a.id = r.u32(), a.user = r.u32();
+    if (a.id == kAbilityKnives) {
+      r.at += 20 * 8;
+    } else if (a.id == kAbilityDecoy) {
+      r.at += 8 * 8;
+    } else if (a.id == kAbilityPoison) {
+      r.at += 4 * 8;
+    } else if (a.id == kAbilityClosure) {
+      r.at += 8 * 8;
+      for (int n = r.u8(); r.ok && n > 0; n--) a.breakers.push_back(r.u32());
+    }
+    out->push_back(a);
+  }
+  if (r.ok && r.at - start == length * 8) return true;
+  out->clear();
+  return false;
 }
 
 Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft) {
@@ -159,6 +210,10 @@ Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft) {
   if (ability == kAbilityFirecrackers) c.kind = kFirecrackerCloud, c.radius = 12, c.slow = a->seconds, c.delay = 0;
   else c.radius = a->strength;
   c.inner = a->strength;
+  if (ability == kAbilityTripwire) {
+    static const float arming[] = {5.0f, 4.2f, 3.5f};
+    c.kind = kTripwireCloud, c.inner = 2.5f, c.delay = arming[std::max(0, std::min(2, craft))];
+  }
   c.seconds = a->seconds;
   return c;
 }
@@ -186,7 +241,7 @@ bool read_cloud(const std::vector<uint8_t>& data, Cloud* c) {
   c->at.z = float(int16_t(r.u16())) / kCloudUnit;
   c->user = r.u32();
   c->radius = r.f32(), c->inner = r.f32(), c->seconds = r.f32(), c->slow = r.f32(), c->delay = r.f32();
-  return r.ok && (c->kind == kSmokeCloud || c->kind == kFirecrackerCloud) && c->radius > 0 && c->radius < 50 &&
+  return r.ok && (c->kind == kSmokeCloud || c->kind == kFirecrackerCloud || c->kind == kTripwireCloud) && c->radius > 0 && c->radius < 50 &&
          c->seconds > 0 && c->seconds < 30 && c->delay >= 0 && c->delay < 10;
 }
 
@@ -200,28 +255,32 @@ std::vector<uint8_t> knife_hit_args(uint32_t user, int craft) {
 
 std::vector<uint8_t> knife_slow_args(uint32_t user) { return two(user ? kKnifeEffect : 0, user); }
 
-std::vector<uint8_t> knife_sound_args(uint32_t victim) {
+std::vector<uint8_t> ability_sound_args(uint16_t sound, uint32_t at) {
   Writer w;
-  w.u16(7), w.u32(victim);
+  w.u16(sound), w.u32(at);
   return w.out;
 }
 
-std::vector<uint8_t> smoke_stun_update(float now_s, float seconds, uint32_t user) {
+std::vector<uint8_t> smoke_stun_update(float now_s, float seconds, uint32_t user, uint8_t kind) {
   Writer w;
   // 1, then the skip code for member 24.
   for (char b : {1, 0, 0, 0, 0, 1, 1, 0, 0, 1}) w.bit(b != 0);
   w.f32(now_s), w.f32(seconds);
-  w.u32(0x4e);
+  w.u32(kind == kTripwireCloud ? 0x64 : 0x4e);
   w.u32(user);
   w.zeros(6);
   return w.out;
+}
+
+std::vector<uint8_t> disguise_update(uint8_t character, bool on) {
+  return {0x89, character, 0xff, uint8_t(on ? 3 : 4), 0x81, 0x80};
 }
 
 std::vector<uint8_t> throw_state(uint32_t ability, uint32_t target, float dx, float dy, float dz) {
   Writer w;
   w.u8(0x04);
   if (ability != kAbilityKnives) {
-    w.u8(ability == kAbilitySmoke ? 0x26 : 0x27);
+    w.u8(ability == kAbilitySmoke ? 0x26 : ability == kAbilityTripwire ? 0x28 : 0x27);
     for (uint8_t b : {0x07, 0x07, 0x00, 0x01, 0x18, 0, 0, 0, 0, 0}) w.u8(b);
     return w.out;
   }

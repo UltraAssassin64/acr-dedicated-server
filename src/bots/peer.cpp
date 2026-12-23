@@ -1055,6 +1055,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       if (rd32(m, 1) >> 22 == kClsPlayer && rd32(m, 1) != host_player_ && rd32(m, 1) != player_ && m.size() > 6)
         on_player_update(rd32(m, 1), m[5], {m.begin() + 6, m.end()});
+      if (rd32(m, 1) >> 22 == kClsAbilities && m.size() > 6 && m[5] == 2) on_active_abilities({m.begin() + 6, m.end()});
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
         if (read_skins_used({m.begin() + 6, m.end()}, skins_used_)) on_skins_used(out);
@@ -1110,6 +1111,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       break;
     case kDelete: {
       if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1));
+      if (m.size() >= 5)
+        if (auto c = clouds_.find(rd32(m, 1)); c != clouds_.end() && c->second.cloud.kind == kTripwireCloud) clouds_.erase(c);
       uint32_t obj = rd32(m, 1);
       others_.erase(obj);
       if (obj && obj == my_station_) {
@@ -2971,7 +2974,10 @@ void Peer::fight(uint64_t now) {
     noticed_.erase(it->first);
     it = suspects_.erase(it);
   }
-  if (!victim && contract_target_ && !hunters.count(contract_target_) && can_hit(contract_target_, now, hidden_.count(contract_target_) ? 2.4f : 2.0f, at, false)) {
+  auto fooled = disguised_.find(contract_target_);
+  if (!victim && contract_target_ && !hunters.count(contract_target_) &&
+      (fooled == disguised_.end() || !fooled->second || runs(contract_target_)) &&
+      can_hit(contract_target_, now, hidden_.count(contract_target_) ? 2.4f : 2.0f, at, false)) {
     victim = contract_target_;
     std::copy(at, at + 3, best);
   }
@@ -2997,6 +3003,8 @@ void Peer::fight(uint64_t now) {
 
 constexpr float kThrowMetres = 2.1f;   // a smoke bomb or firecrackers land this far ahead of the thrower
 constexpr float kKnifeMin = 3, kKnifeMax = 12;  // a guess: the recorded throws were all from close by
+
+constexpr uint64_t kTrapMs = 60000;    // a guess: how long a tripwire bomb waits for somebody
 
 // Looks for a use for one of them, five times a second.
 void Peer::use_abilities(uint64_t now) {
@@ -3039,6 +3047,21 @@ void Peer::use_abilities(uint64_t now) {
       // Stops a pursuer that is nearly there, or a target about to be killed that could still stun us.
       if (hunter && hd < 4) at = hunter, where = h;
       else if (hunting && td < 4) at = contract_target_, where = t;
+    } else if (a.info->id == kAbilityDisguise) {
+      // Before anybody chases us: a pursuer looks for somebody else, a target sees nobody it knows.
+      if (hunter && !chaser_ && hd > 6) at = hunter, where = h;
+      else if (hunting && !flees && !chaser_ && td > 8 && td < 25) at = contract_target_, where = t;
+    } else if (a.info->id == kAbilityMorph) {
+      // Hides us among people who look the same.
+      if (hunter && !chaser_ && hd > 4 && hd < 15) at = hunter, where = h;
+    } else if (a.info->id == kAbilityTripwire) {
+      // Left for a pursuer who is still far enough for it to be armed in time.
+      if (hunter && !chaser_ && hd > 6 && hd < 20) at = hunter, where = h;
+    } else if (a.info->id == kAbilityClosure) {
+      // Shuts the way behind us, or in front of a target that runs.
+      if (chaser_ && hunter == chaser_ && hd > 3) at = hunter, where = h;
+      else if (hunting && flees && td > 4 && td < 20) at = contract_target_, where = t;
+      if (at && open_breakers(a.info->strength).empty()) at = 0;
     } else {
       // Dazzles from further away.
       if (hunter && hd > 2 && hd < 9) at = hunter, where = h;
@@ -3049,7 +3072,8 @@ void Peer::use_abilities(uint64_t now) {
       declined_[a.info->id] = now + 5000;
       continue;
     }
-    throw_ability(now, a, at, where);
+    if (a.info->cloud_ms || a.info->id == kAbilityKnives) throw_ability(now, a, at, where);
+    else quiet_ability(now, a);
     return;
   }
 }
@@ -3060,6 +3084,83 @@ bool Peer::runs(uint32_t player) const {
   for (const Peer* o : all_peers())
     if (o->player_ == player) bits = o->bits_;
   return (bits & 0x04) != 0;
+}
+
+std::vector<uint32_t> Peer::open_breakers(float reach) const {
+  std::vector<uint32_t> ids;
+  for (auto& e : breakers_) {
+    const Breaker* b = find_breaker(e.second);
+    if (b && b->world && !(b->closed_at && now_ - b->closed_at < kShutMs) && e.first != passing_ &&
+        std::hypot(b->x - body_.x, b->y - body_.y) <= reach && ids.size() < 30)
+      ids.push_back(b->id);
+  }
+  return ids;
+}
+
+bool Peer::player_near(const float* p, float reach, uint32_t except) const {
+  auto near = [&](const float* q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= reach && std::fabs(p[2] - q[2]) < 3; };
+  std::set<uint32_t> players{host_player_};
+  for (auto& o : others_) players.insert(o.first);
+  for (const Peer* o : all_peers())
+    if (o != this && o->spawned_ && o->placed_ && !o->dead_) players.insert(o->player_);
+  for (uint32_t player : players) {
+    float q[3];
+    if (player != except && player_pos(player, q) && near(q)) return true;
+  }
+  float me[3] = {body_.x, body_.y, body_.z};
+  return player_ != except && spawned_ && placed_ && !dead_ && near(me);
+}
+
+void Peer::quiet_ability(uint64_t now, Ability& a) {
+  uint32_t id = a.info->id;
+  AbilityUse use;
+  if (id == kAbilityDisguise) {
+    // Somebody else of this match: that character is loaded in every game for sure.
+    std::vector<uint8_t> faces;
+    for (auto& u : skins_used_)
+      if (u.skin != cfg_.skin && !u.players.empty()) faces.push_back(u.skin);
+    if (faces.empty() || !cfg_.skin) {
+      declined_[id] = now + 10000;
+      return;
+    }
+    roll(1);
+    costume_ = faces[(seed_ >> 16) % faces.size()];
+    costume_on_ = true;
+    costume_at_ = now + 340;
+  } else if (id == kAbilityClosure) {
+    use.now_s = session_time(now);
+    use.breakers = open_breakers(a.info->strength);
+    for (uint32_t b : use.breakers)
+      if (Breaker* k = find_breaker(b)) k->closed_at = now, k->closed_by = player_;
+  }
+  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.off_at = now + a.info->on_ms;
+  std::vector<std::vector<uint8_t>> out{rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft))};
+  if (id == kAbilityClosure) out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kClosureSound, player_)));
+  send_msgs(out);
+  LOGI("[bot %s] uses %s", cfg_.name.c_str(), a.info->name);
+}
+
+// What everybody has switched on, as the host tells it with every change.
+void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
+  std::vector<ActiveAbility> list;
+  if (!read_active_abilities(ds2, &list)) return;
+  std::set<uint32_t> disguised, closing;
+  for (auto& a : list) {
+    if (a.user == player_) continue;
+    if (a.id == kAbilityDisguise) {
+      disguised.insert(a.user);
+      if (!disguised_.count(a.user)) disguised_[a.user] = !roll(skill_.notice);
+    } else if (a.id == kAbilityClosure) {
+      closing.insert(a.user);
+      if (closing_.count(a.user)) continue;
+      for (uint32_t id : a.breakers)
+        if (Breaker* b = find_breaker(id)) b->closed_at = now_, b->closed_by = a.user;
+      LOGI("[bot %s] %08x shut %zu chase breakers", cfg_.name.c_str(), a.user, a.breakers.size());
+    }
+  }
+  closing_ = closing;
+  for (auto it = disguised_.begin(); it != disguised_.end();) it = disguised.count(it->first) ? std::next(it) : disguised_.erase(it);
 }
 
 void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float* at) {
@@ -3076,16 +3177,18 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
     float reach = std::min(kThrowMetres, std::max(0.7f, d));
     Cloud c = make_cloud(id, {body_.x + body_.fx * reach, body_.y + body_.fy * reach, at[2] + 1.28f}, player_, cfg_.craft);
     a.cloud = id_for(kClsCloud) + clouds_made_++ % 200;
-    a.gone_at = now + a.info->cloud_ms;
+    a.gone_at = now + (id == kAbilityTripwire ? kTrapMs : a.info->cloud_ms);
     out.push_back(create(a.cloud, cloud_data(c)));
     for (Peer* o : all_peers())
-      if (o != this) o->on_cloud(a.cloud, c);
+      if (o != this || id == kAbilityTripwire) o->on_cloud(a.cloud, c);
   } else {
     knife_victim_ = target;
     knife_step_ = 1;
   }
+  AbilityUse use;
+  use.target = target;
   // Class 30's first object: the host's ability manager.
-  out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, target, cfg_.craft)));
+  out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft)));
   out.push_back(transition(1, session_time(now), throw_state(id, target, body_.fx, body_.fy, d > 0.1f ? (at[2] - body_.z) / d : 0)));
   send_msgs(out);
   LOGI("[bot %s] uses %s on %08x, %.1f m away", cfg_.name.c_str(), a.info->name, target, double(d));
@@ -3094,11 +3197,21 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
 // What follows a throw, and what others' abilities do to us.
 void Peer::ability_timers(uint64_t now) {
   std::vector<std::vector<uint8_t>> out;
+  if (costume_at_ && now >= costume_at_) {
+    costume_at_ = 0;
+    out.push_back(update(player_, 2, disguise_update(costume_, costume_on_)));
+  }
   for (auto& a : abilities_) {
+    bool disguise = a.off_at && a.info->id == kAbilityDisguise;
+    // A disguise ends with a kill, a stun or our own death.
+    if (disguise && (dead_ || stun_step_ || busy_hitting(now))) a.off_at = now;
     if (a.off_at && now >= a.off_at) {
       a.off_at = 0;
+      if (disguise) costume_ = cfg_.skin, costume_on_ = false, costume_at_ = now + 340;
       out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(a.info->id, false, player_)));
     }
+    if (auto c = clouds_.find(a.cloud); a.cloud && c != clouds_.end() && c->second.off)
+      a.gone_at = std::min(a.gone_at, c->second.until - uint64_t(c->second.cloud.seconds * 1000) + a.info->cloud_ms);
     if (a.cloud && now >= a.gone_at) {
       out.push_back({kDelete});
       put32(out.back(), a.cloud);
@@ -3119,7 +3232,7 @@ void Peer::ability_timers(uint64_t now) {
     auto it = down_until_.find(knife_victim_);
     if (player_pos(knife_victim_, p) && !hidden_.count(knife_victim_) && (it == down_until_.end() || now >= it->second)) {
       out.push_back(rmc_call(0x807, knife_victim_, 30, knife_hit_args(player_, cfg_.craft)));
-      out.push_back(rmc_call(0x807, sound_, 128, knife_sound_args(knife_victim_)));
+      out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kKnifeSound, knife_victim_)));
       for (Peer* o : all_peers())
         if (o->player_ == knife_victim_) o->on_knives(player_, ability_info(kAbilityKnives, cfg_.craft)->seconds);
     }
@@ -3154,16 +3267,25 @@ void Peer::ability_timers(uint64_t now) {
     }
     const Cloud& c = s.cloud;
     float p[3] = {c.at.x, c.at.y, c.at.z - 1.28f};
+    if (c.kind == kTripwireCloud && !s.off) {
+      // Once armed it waits for the first one who gets near, except for who left it there.
+      if (now < s.from || !player_near(p, c.inner, c.user)) {
+        ++it;
+        continue;
+      }
+      s.off = true;
+      s.until = now + uint64_t(c.seconds * 1000);
+    }
     if (!s.done && now >= s.from && c.user != player_ && spawned_ && placed_ && !down && !hide_step_ && !climbing_ && !leaping_ &&
         std::hypot(p[0] - body_.x, p[1] - body_.y) <= c.radius && std::fabs(p[2] - body_.z) < 3) {
       float left = float(s.until - now) / 1000.0f;
-      if (c.kind == kSmokeCloud) {
+      if (c.kind != kFirecrackerCloud) {
         s.done = true;
         dazed_until_ = s.until;
         throw_at_ = 0, knife_step_ = 0;
-        out.push_back(update(player_, 2, smoke_stun_update(session_time(now), left, c.user)));
+        out.push_back(update(player_, 2, smoke_stun_update(session_time(now), left, c.user, c.kind)));
         out.push_back(transition(1, session_time(now), smoke_victim_state()));
-        LOGI("[bot %s] in the smoke of %08x for %.1f s", cfg_.name.c_str(), c.user, double(left));
+        LOGI("[bot %s] in the %s of %08x for %.1f s", cfg_.name.c_str(), c.kind == kSmokeCloud ? "smoke" : "tripwire bomb", c.user, double(left));
       } else if ((p[0] - body_.x) * body_.fx + (p[1] - body_.y) * body_.fy > 0 && in_view(p)) {
         s.done = true;  // only for who looks that way
         dazzled_until_ = s.until;
@@ -3193,7 +3315,7 @@ void Peer::on_cloud(uint32_t obj, const Cloud& c) {
   CloudSeen s;
   s.cloud = c;
   s.from = now_ + uint64_t(c.delay * 1000);
-  s.until = s.from + uint64_t(c.seconds * 1000);
+  s.until = s.from + (c.kind == kTripwireCloud ? kTrapMs : uint64_t(c.seconds * 1000));
   clouds_[obj] = s;
 }
 

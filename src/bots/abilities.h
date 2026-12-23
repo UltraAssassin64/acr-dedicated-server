@@ -1,6 +1,6 @@
 #pragma once
-// Abilities in the peer messages: throwing knives, smoke bombs and firecrackers, as recorded between two real
-// players. Who uses one tells the host (RMC 129), then announces what it does: a cloud is an object of its own
+// Abilities in the peer messages, as recorded between two real players: throwing knives, smoke bombs,
+// firecrackers, tripwire bombs, Disguise, Closure and Morph. Who uses one tells the host (RMC 129), then announces what it does: a cloud is an object of its own
 // (class 29) and each game works out by itself whether its player stands in it; knives name their victim.
 #include <cstdint>
 #include <string>
@@ -11,7 +11,13 @@
 namespace acr::bots {
 
 enum : uint32_t {
+  kAbilityClosure = 2308572797u,
+  kAbilityTripwire = 2308572799u,
+  kAbilityDecoy = 2364408404u,
+  kAbilityDisguise = 2364408405u,
   kAbilityFirecrackers = 2364408410u,
+  kAbilityMorph = 2364408414u,
+  kAbilityPoison = 2364408417u,
   kAbilitySmoke = 2364408427u,
   kAbilityKnives = 2364408432u,
 };
@@ -22,10 +28,10 @@ struct AbilityInfo {
   const char* name;
   int level;              // a player unlocks it at this level
   float cooldown;         // s
-  float seconds;          // how long it works on its victims
-  float strength;         // knives: speed left in %; clouds: radius of the full effect
+  float seconds;          // how long it works
+  float strength;         // knives: speed left in %; clouds, Closure, Morph: radius of the full effect
   uint64_t on_ms;         // from the "on" message to the "off" one
-  uint64_t cloud_ms;      // how long its object exists; 0 = has none
+  uint64_t cloud_ms;      // how long its object exists; 0 = has none. A tripwire bomb: once it went off
 };
 const AbilityInfo* ability_info(uint32_t id, int craft = 0);  // null = one bots can't use
 
@@ -44,27 +50,44 @@ int craft_level(int level);
 // Bots play up to 10 levels above the average real player of the match, so beginners don't meet the best sets.
 int playing_level(int bot_level, int players_level);
 
-// R2M_AbilityActivation (RMC 129). `target` only matters for knives.
-std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, uint32_t target = 0, int craft = 0);
+// What only some abilities carry in their "on" message.
+struct AbilityUse {
+  uint32_t target = 0;             // knives
+  float now_s = 0;                 // Closure: session time
+  std::vector<uint32_t> breakers;  // Closure: ids of the chase breakers it shuts
+};
+// R2M_AbilityActivation (RMC 129).
+std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use = {}, int craft = 0);
 
-// A smoke bomb or firecrackers on the ground.
+// The host's list of what is switched on right now, perks too (ds2 of the ability manager, without its header).
+struct ActiveAbility {
+  uint32_t id = 0, user = 0;
+  std::vector<uint32_t> breakers;  // Closure
+};
+bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAbility>* out);  // false: not such a list
+
+// A smoke bomb, firecrackers or a tripwire bomb on the ground.
 struct Cloud {
-  uint8_t kind = 1;  // 1 smoke, 3 firecrackers
+  uint8_t kind = 1;  // 1 smoke, 3 firecrackers, 5 tripwire bomb
   Spot at;
   uint32_t user = 0;
-  float radius = 3.2f, inner = 3.2f, seconds = 3.0f, slow = 0, delay = 0.65f;
+  float radius = 3.2f, inner = 3.2f, seconds = 3.0f, slow = 0, delay = 0.65f;  // tripwire: inner = who sets it off
 };
-constexpr uint8_t kSmokeCloud = 1, kFirecrackerCloud = 3;
+constexpr uint8_t kSmokeCloud = 1, kFirecrackerCloud = 3, kTripwireCloud = 5;
 Cloud make_cloud(uint32_t ability, const Spot& at, uint32_t user, int craft = 0);
 std::vector<uint8_t> cloud_data(const Cloud& c);                       // the create message, after its master and flag
 bool read_cloud(const std::vector<uint8_t>& data, Cloud* c);  // false: something else
 
 std::vector<uint8_t> knife_hit_args(uint32_t user, int craft = 0);  // RMC 30, to the victim's player
 std::vector<uint8_t> knife_slow_args(uint32_t user);   // RMC 31, from the victim's game; 0 = over
-std::vector<uint8_t> knife_sound_args(uint32_t victim);  // RMC 128, on the user's sound object
+// RMC 128, on the user's sound object.
+std::vector<uint8_t> ability_sound_args(uint16_t sound, uint32_t at);
+constexpr uint16_t kKnifeSound = 7, kClosureSound = 14;
 
-// NetPlayer ds2 member 24, alone: stunned from `now_s` on by `user`'s smoke.
-std::vector<uint8_t> smoke_stun_update(float now_s, float seconds, uint32_t user);
+// NetPlayer ds2 member 24, alone: stunned from `now_s` on by `user`'s smoke or tripwire bomb.
+std::vector<uint8_t> smoke_stun_update(float now_s, float seconds, uint32_t user, uint8_t kind = kSmokeCloud);
+// NetPlayer ds2 member 8, alone: the character a body shows from now on, in a disguise or back in its own.
+std::vector<uint8_t> disguise_update(uint8_t character, bool on);
 
 // State bytes of the S2C_Transitions that go with them.
 std::vector<uint8_t> throw_state(uint32_t ability, uint32_t target, float dx, float dy, float dz);

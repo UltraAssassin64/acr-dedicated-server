@@ -87,15 +87,17 @@ SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pi
 HOST_AT=[float(v) for v in os.environ["HOST_AT"].split(",")] if os.environ.get("HOST_AT") else None
 hunted=[False]
 # FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
-# RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s and a smoke bomb at 21 s.
+# RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s, a smoke bomb at 21 s and leaves a
+# tripwire bomb at its feet at 28 s. CLOSURE=1: the host shuts the breakers with that ability, not by passing them.
 RUNNER=os.environ.get("RUNNER"); used=[0]
+KEEP=float(os.environ.get("KEEP","1.5"))  # how close a pursuer comes
 FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]
 def fight_step(dt):
     if RUNNER and hunted[0]:  # round in circles, a little slower than the bot runs
         a=time.time()*4.0/18; fight_pos[0]=18*math.cos(a); fight_pos[1]=18*math.sin(a)
     if FIGHT!="kill" and bot_pos and hunted[0]:
         dx,dy=bot_pos[-1][0]-fight_pos[0],bot_pos[-1][1]-fight_pos[1]; d=(dx*dx+dy*dy)**.5
-        go=min((5.0 if FIGHT=="stun" else 1.7)*dt,max(0,d-1.5))
+        go=min((5.0 if FIGHT=="stun" else 1.7)*dt,max(0,d-KEEP))
         if go>0: fight_pos[0]+=dx/d*go; fight_pos[1]+=dy/d*go
     return fight_pos[0],fight_pos[1],0.0
 # HIDE=saw: the target jumps into a hiding spot when the bot is 8 m away. HIDE=lost: before the bot has a body.
@@ -126,7 +128,13 @@ def pass_breakers(steps,el):  # the host is at each of them in turn, all in a mo
 def breaker_tick(el):
     if BREAKERS=="run" and not shut_at[0] and el>9: shut_at[0]=time.time(); pass_breakers((0,2),el)
     if BREAKERS=="shut" and not shut_at[0] and bot_pos and (bot_pos[-1][0]**2+bot_pos[-1][1]**2)**.5<10:
-        shut_at[0]=time.time(); print("SHUT"); pass_breakers((0,2,3),el)
+        shut_at[0]=time.time(); print("SHUT")
+        if os.environ.get("CLOSURE"): pass_breakers((0,2),el); active_closure(el)
+        else: pass_breakers((0,2,3),el)
+def active_closure(el):  # the ability manager's list with one entry
+    data=struct.pack("<IIffB",2308572797,0x05c00001,5.0,100+el,len(ring))+b"".join(struct.pack("<I",breaker_id(i)) for i in range(len(ring)))
+    bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
+    rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 def handle(m):
     global t_join
@@ -287,7 +295,7 @@ while time.time()<t_end:
         if HIDE: hide_tick()
         if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
-        if BREAKERS=="run": pos=(0.0,0.0,0.0)
+        if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") else 0))
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>2.5: tucked[0]=(tucked[0][0],tucked[0][1],bot_pos[-1])
         if TUCK and len(tucked)==1 and len(tucked[0])==3 and tucked[0][2]: pos=(tucked[0][2][0],tucked[0][2][1],0.0)
@@ -305,11 +313,11 @@ while time.time()<t_end:
         if used[0]==0 and time.time()-t_join>14:
             used[0]=1; print("KNIVES at the bot")
             rsend(bytes.fromhex("0a4501070800000100c0000101c0051e00341351e733333340000000400100c005"))
-        if used[0]==1 and time.time()-t_join>21:
-            used[0]=2; print("SMOKE on the bot at", bot_pos[-1])
-            bits="".join(f"{b:08b}" for b in b"\x01\0")+"000"+"".join(f"{b:08b}" for b in b"\x0e\x01"+struct.pack("<hhhI5f",int(bot_pos[-1][0]*200),int(bot_pos[-1][1]*200),256,0x05c00001,3.2,3.2,3.0,0.0,0.65))
+        if used[0]==1 and time.time()-t_join>21 or used[0]==2 and time.time()-t_join>28:
+            used[0]+=1; print("SMOKE" if used[0]==2 else "TRIPWIRE BOMB", "on the bot at", bot_pos[-1])
+            bits="".join(f"{b:08b}" for b in b"\x01\0")+"000"+"".join(f"{b:08b}" for b in (b"\x0e\x01" if used[0]==2 else b"\x0e\x05")+struct.pack("<hhhI5f",int(bot_pos[-1][0]*200),int(bot_pos[-1][1]*200),256,0x05c00001,*((3.2,3.2,3.0,0.0,0.65) if used[0]==2 else (2.0,2.5,2.5,0.0,0.2))))
             bits+="0"*(37*8-len(bits))
-            rsend(b"\x12"+struct.pack("<II",0x07400001,HOST)+b"\x02"+int(bits,2).to_bytes(37,"big"))
+            rsend(b"\x12"+struct.pack("<II",0x07400000+used[0]-1,HOST)+b"\x02"+int(bits,2).to_bytes(37,"big"))
     if t_join and os.environ.get("RESYNC") and not resynced[0] and time.time()-t_join>26 and jsig is not None:
         resynced[0]=True; print("ASK for a resync"); resync()
     if t_join and os.environ.get("CHASE") and not chased[0] and time.time()-t_join>14 and jsig is not None:
