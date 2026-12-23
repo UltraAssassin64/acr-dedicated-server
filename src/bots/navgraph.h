@@ -503,6 +503,19 @@ inline bool nav_shut(const std::vector<NavShut>* shut, const float* a, const flo
   return false;
 }
 
+// A closed gate stands between a and b, so nobody reaches through. Someone with their back to it is still in reach.
+inline bool nav_gate_between(const std::vector<NavShut>& shut, const float* a, const float* b) {
+  constexpr float kHalf = 1.5f;  // half a gate's width, on the generous side: the map data has no width
+  float dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
+  if (l < 1e-4f) return false;
+  for (auto& s : shut) {
+    float f = ((s.x - a[0]) * dx + (s.y - a[1]) * dy) / l;
+    if (f <= 0 || f >= 1) continue;
+    if (std::hypot(a[0] + dx * f - s.x, a[1] + dy * f - s.y) < kHalf && fabsf(a[2] + (b[2] - a[2]) * f - s.z) < 2.5f) return true;
+  }
+  return false;
+}
+
 constexpr float kNavRoom = 0.5f;  // how far routes keep from walls where there is space (players: 0.4 m in 99 of 100)
 
 // The shortest line from a to b through the shared edges `via` (nb entries, in order), appended to out without a.

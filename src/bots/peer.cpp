@@ -3095,6 +3095,7 @@ void Peer::on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>&
   learn_breaker(b);
   if (t.step == 3) {
     Breaker* k = find_breaker(t.id);
+    if (now_ - k->closed_at > 1000) LOGI("[bot %s] %08x closed the chase breaker at %.1f, %.1f", cfg_.name.c_str(), t.player, k->x, k->y);
     k->closed_at = now_;
     k->closed_by = t.player;
   }
@@ -3405,7 +3406,12 @@ bool Peer::can_hit(uint32_t player, uint64_t now, float reach, float* at, bool s
   if (other != others_.end() && (other->second.pos.acting || now - other->second.at > 1000)) return false;
   for (const Peer* o : all_peers())
     if (o->player_ == player && (o->stun_step_ || o->hide_step_ || !o->spawned_)) return false;
-  return std::hypot(at[0] - body_.x, at[1] - body_.y) <= reach && std::fabs(at[2] - body_.z) < 1;
+  if (std::hypot(at[0] - body_.x, at[1] - body_.y) > reach || std::fabs(at[2] - body_.z) >= 1) return false;
+  // Not through a closed chase breaker, nor through a wall. Off the navmesh (hay, a ledge) walls aren't known.
+  float me[3] = {body_.x, body_.y, body_.z}, z;
+  if (nav_gate_between(shut_places(), me, at)) return false;
+  return !on_nav_ || h != hidden_.end() || !nav_map().height(me[0], me[1], me[2], 1.2f, &z) ||
+         !nav_map().height(at[0], at[1], at[2], 1.2f, &z) || nav_walkable(nav_map().graph(), me, at);
 }
 
 void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s) {

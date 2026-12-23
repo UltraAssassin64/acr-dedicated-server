@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "services/rewards.h"
+#include "bots/navgraph.h"
 #include "bots/abilities.h"
 #include "bots/climbs.h"
 #include "bots/forge.h"
@@ -968,7 +969,17 @@ static void test_abilities() {
   CHECK(playing_level(50, 10) == 20 && playing_level(12, 50) == 12 && playing_level(40, 0) == 40);
 }
 
+static void test_gate_between() {
+  using namespace acr::bots;
+  std::vector<NavShut> gate{{10, 0, 0, 1}};
+  float a[3] = {9, 0, 0}, b[3] = {10.9f, 0.3f, 0}, c[3] = {9.7f, 0.2f, 0}, up[3] = {10.9f, 0, 6}, low[3] = {9, 0, 6};
+  CHECK(nav_gate_between(gate, a, b) && nav_gate_between(gate, b, a));  // one on each side
+  CHECK(!nav_gate_between(gate, a, c));                                // both on this side, one with its back to it
+  CHECK(!nav_gate_between(gate, low, up) && !nav_gate_between({}, a, b));
+}
+
 int main() {
+  test_gate_between();
   test_abilities();
   test_own_ports();
   test_rewards();
