@@ -41,6 +41,7 @@ RUNS = {
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a well hidden pursuer alone": ({"FIGHT": "calm", "NOKILL": "1"}, {"join", "spawn", "leave"}),
 }
 
@@ -297,6 +298,12 @@ def main():
             if "HIDE" in env and not os.path.exists(os.path.join(tmp, str(n), "data", "spots", "flat.txt")):
                 problems["didn't save the hiding spot"] = 1
             problems.update(check_abilities(log, env))
+            if "TEAM" in env:
+                # The team opposite the host's, a character, then a spawn point, one at the start of each round.
+                asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))
+                         for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (103, 122)]
+                if asked != [(103, "0100")] + [(122, (2, 7))] * 3:
+                    problems["should have picked team 2 and spawned three times: %s" % asked] = 1
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]

@@ -230,6 +230,55 @@ bool read_skins_used(const std::vector<uint8_t>& blob, std::vector<SkinUse>& out
   return false;
 }
 
+// {u16 length, u8 count, count x {u8 team, u32 its first player, u8 how many more may join, u8 n, n x u32 player}},
+// also at any bit offset.
+bool read_teams(const std::vector<uint8_t>& blob, std::vector<Team>& out) {
+  const size_t bits = blob.size() * 8;
+  for (size_t at = 0; at + 24 <= bits; at++) {
+    auto byte = [&](size_t i) {
+      size_t bit = at + 8 * i, k = bit / 8, s = bit % 8;
+      return uint8_t(s ? blob[k] << s | blob[k + 1] >> (8 - s) : blob[k]);
+    };
+    auto word = [&](size_t i) { return uint32_t(byte(i)) | uint32_t(byte(i + 1)) << 8 | uint32_t(byte(i + 2)) << 16 | uint32_t(byte(i + 3)) << 24; };
+    size_t len = byte(0) | byte(1) << 8, n = byte(2), p = 3, end = 2 + len;
+    if (n < 1 || n > 4 || at + 8 * end > bits) continue;
+    std::vector<Team> v;
+    for (; v.size() < n && p + 7 <= end;) {
+      Team t;
+      t.id = byte(p);
+      size_t players = byte(p + 6);
+      if (t.id > 3 || word(p + 1) >> 22 != kClsPlayer || players > 8 || p + 7 + 4 * players > end) break;
+      p += 7;
+      for (size_t i = 0; i < players; i++, p += 4) t.players.push_back(word(p));
+      if (std::any_of(t.players.begin(), t.players.end(), [](uint32_t h) { return h >> 22 != kClsPlayer; })) break;
+      v.push_back(t);
+    }
+    if (v.size() != n || p != end) continue;
+    out = v;
+    return true;
+  }
+  return false;
+}
+
+uint8_t smaller_team(const std::vector<Team>& teams, uint32_t host_player) {
+  size_t size[2] = {0, 0};
+  uint8_t host = 0;
+  for (auto& t : teams) {
+    if (t.id > 1) continue;
+    size[t.id] = t.players.size();
+    if (std::find(t.players.begin(), t.players.end(), host_player) != t.players.end()) host = t.id;
+  }
+  return size[0] == size[1] ? uint8_t(1 - host) : uint8_t(size[1] < size[0]);
+}
+
+int read_game_phase(const std::vector<uint8_t>& d) {
+  // Alone in the update, or behind the contracts.
+  int v = -1;
+  if (d.size() == 2 && d[0] == 0x90) v = d[1];
+  else if (d.size() > 4 && (d[0] & 0xc0) == 0xc0 && ((d[d.size() - 2] & 0x3f) == 0x2c)) v = d.back();
+  return v >= 0 && v % 4 == 0 && v / 4 >= 2 && v / 4 <= 6 ? v / 4 : 0;
+}
+
 static std::string pid_hex(uint32_t pid) {
   char s[16];
   std::snprintf(s, sizeof s, "%X", pid);
@@ -928,6 +977,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         game_info_ = obj;
         // Joining a running match: the characters in use are part of the create.
         if (read_skins_used({m.begin() + 5, m.end()}, skins_used_)) on_skins_used(out);
+        if (read_teams({m.begin() + 5, m.end()}, teams_)) on_teams();
       } else if (cls == kClsCloud) {
         Cloud c;
         if (m.size() > 10 && read_cloud({m.begin() + 10, m.end()}, &c)) on_cloud(obj, c);
@@ -970,6 +1020,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         on_knives(rd32(args, 12), seconds);
       }
       if (method == kOnTrigger && target >> 22 == kClsBreaker) on_trigger(target, rd32(m, 7), args);
+      if ((method == 87 || method == 88) && target >> 22 == kClsGameInfo) team_mode_ = true;  // only sent in team modes
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
         tell_respawned(args);
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
@@ -1055,6 +1106,15 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       if (rd32(m, 1) >> 22 == kClsPlayer && rd32(m, 1) != host_player_ && rd32(m, 1) != player_ && m.size() > 6)
         on_player_update(rd32(m, 1), m[5], {m.begin() + 6, m.end()});
+      if (rd32(m, 1) == host_player_ && host_player_ && m.size() > 6 && m[5] == 2 && m[6] == 0x89) host_spawned_ = true;
+      if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2) {
+        std::vector<uint8_t> d(m.begin() + 6, m.end());
+        if (int phase = read_game_phase(d); phase && phase != game_phase_) game_phase_ = phase, game_phase_at_ = now_;
+        if (d[0] == 0x89 && read_teams(d, teams_)) on_teams();
+        // Teams swap sides after a round: 9c ends one, 9e starts the next, b0 1b the first.
+        if (d[0] == 0x9c && team_mode_) break_ = true;
+        if ((d[0] == 0x9e || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b)) && team_mode_) break_ = false, round_at_ = now_ + 90;
+      }
       if (rd32(m, 1) >> 22 == kClsAbilities && m.size() > 6 && m[5] == 2) on_active_abilities({m.begin() + 6, m.end()});
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
@@ -1316,15 +1376,78 @@ void Peer::create_objects_c() {
   LOGI("[bot %s] created player %08x, sound %08x", cfg_.name.c_str(), player_, sound_);
 }
 
+void Peer::on_teams() {
+  team_mode_ = true;
+  for (auto& t : teams_)
+    if (std::find(t.players.begin(), t.players.end(), player_) != t.players.end() && player_ && !team_in_) {
+      team_in_ = now_;
+      LOGI("[bot %s] in team %d", cfg_.name.c_str(), t.id + 1);
+    }
+}
+
+bool Peer::same_team(uint32_t a, uint32_t b) const {
+  for (auto& t : teams_) {
+    auto has = [&](uint32_t p) { return std::find(t.players.begin(), t.players.end(), p) != t.players.end(); };
+    if (has(a)) return has(b);
+  }
+  return false;
+}
+
+// The way from the lobby into the match, in the steps real players took: team, character, ready, spawn.
+void Peer::lobby_step(uint64_t now) {
+  if (team_mode_ && !ready1_sent_ && !skin_sent_ && lobby() && now - state_at_ >= 1000) {
+    ready1_sent_ = true;
+    send_msgs({update(nsm_, 2, {0xa0, 0x00}), update(player_, 2, unhex("9406"))});
+  }
+  if (team_mode_ && !team_in_ && game_info_ && !teams_.empty() && now - state_at_ >= 2000 && (!team_at_ || now - team_at_ >= 3000)) {
+    // Count other bots that have just picked too.
+    auto teams = teams_;
+    for (const Peer* o : all_peers()) {
+      if (o == this || !o->team_at_ || o->team_in_ || now - o->team_at_ > 3000) continue;
+      auto t = std::find_if(teams.begin(), teams.end(), [&](const Team& e) { return e.id == o->team_pick_; });
+      if (t == teams.end()) teams.push_back({o->team_pick_, {}}), t = teams.end() - 1;
+      t->players.push_back(o->player_);
+    }
+    team_pick_ = smaller_team(teams, host_player_);
+    team_at_ = now;
+    std::vector<uint8_t> a;
+    put32(a, player_);
+    a.push_back(team_pick_), a.push_back(0);
+    send_msgs({rmc_call(0x587, game_info_, 103, a)});
+    LOGI("[bot %s] picked team %d", cfg_.name.c_str(), team_pick_ + 1);
+  }
+  if (!cfg_.skin) return;
+  if (!ready4_sent_ && skin_sent_ && now - spawn_at_ >= 3000) {
+    ready4_sent_ = true;
+    send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
+  }
+  // In a running match right away; in the lobby when the host's own player spawns.
+  if (ready4_sent_ && !spawn_asked_ && spawn_mgr_ && (!lobby() || host_spawned_)) ask_spawn(1);
+  // Team modes hand out new spawn points when a round starts.
+  if (round_at_ && now >= round_at_ && spawned_ && spawn_mgr_ && !respawn_asked_) {
+    round_at_ = 0;
+    round_step_ = 1;
+    respawn_asked_ = true;
+    ask_spawn(2);
+  }
+  if (round_step_ == 2 && now - respawned_at_ >= 250) {
+    round_step_ = 0;
+    post_respawn_step_ = 1, respawned_at_ = now;
+    send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
+               rmc_call(0x207, player_, 17, unhex("01"))});
+  }
+}
+
+// `reason`: 1 = the first spawn, 2 = a new round, 5 = after a death.
 void Peer::ask_spawn(uint32_t reason) {
   spawn_asked_ = true;
-  if (reason == 1) send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
-  // AskSpawnPointToServer: {u32 station index, u32 0, u32 0, u32 1 (first spawn, 5 = respawn), u32 player, u32 count}
+  // AskSpawnPointToServer: {u32 station index, u32 0, u32 2 = everybody spawns now (team modes), u32 1 (first spawn,
+  // 5 = respawn; always 7 in the recorded team mode), u32 player, u32 count}
   std::vector<uint8_t> a;
   put32(a, my_station_ & 0x3fffff);
   put32(a, 0);
-  put32(a, 0);
-  put32(a, reason);
+  put32(a, team_mode_ && reason != 5 ? 2 : 0);
+  put32(a, team_mode_ ? 7 : reason);
   put32(a, player_);
   put32(a, ++spawn_requests_);
   send_msgs({rmc_call(0x587, spawn_mgr_, 122, a)});
@@ -1353,6 +1476,17 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   placed_ = false;  // a new spot on the trail, announced again
   place_body(now_);
   uint32_t ms = uint32_t(session_time(now_) * 1000.0f);
+  if (round_step_ == 1) {
+    round_step_ = 2;
+    post_respawn_step_ = 0;
+    bits_ = 0;
+    route_.clear(), route_i_ = 0;
+    stun_step_ = 0, chaser_ = 0;
+    send_msgs({rmc_call(0x587, spawn_mgr_, 123, t), rmc_call(0x3007, player_, 41, unhex("010001")),
+               rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms)),
+               update(player_, 2, unhex("b000"))});
+    return;
+  }
   // The Deck's order: TellServerSpawnIsDone, S2C_PostRespawn, bit field 0x80; then
   // WantsNotifyGameplayInfo, S2C_Transition (0x13), PerformBehindLook, SetMoveReplicationMode.
   send_msgs({rmc_call(0x587, spawn_mgr_, 123, t),
@@ -1520,7 +1654,7 @@ void Peer::timers(uint64_t now) {
       if (d.empty()) d = unhex(kPlayerDs1);
       send_msgs({update(player_, 1, d)}, false);
     }
-    if (skin_sent_ && !spawn_asked_ && spawn_mgr_ && now - spawn_at_ >= 3000) ask_spawn(1);
+    lobby_step(now);
     // After spawning the Deck moved its m_PlayerReadyData (ds2 member 4: u8 state, 1 bit) to
     // 5 (skins + crowd ready), then 6 (in game) with m_BitFieldData 0. The host only gives
     // contracts to players in state 6.
@@ -1618,7 +1752,8 @@ void Peer::timers(uint64_t now) {
       move_mode_sent_ = true;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
-    if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000) {
+    if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000 && (!team_mode_ || (team_in_ && now - team_in_ >= 1000)) &&
+        game_phase_ != 2 && game_phase_ != 3 && now - game_phase_at_ >= 1500) {
       skin_sent_ = true;
       spawn_at_ = now;
       std::vector<uint8_t> locked;
@@ -3276,7 +3411,7 @@ void Peer::ability_timers(uint64_t now) {
       s.off = true;
       s.until = now + uint64_t(c.seconds * 1000);
     }
-    if (!s.done && now >= s.from && c.user != player_ && spawned_ && placed_ && !down && !hide_step_ && !climbing_ && !leaping_ &&
+    if (!s.done && now >= s.from && c.user != player_ && !same_team(c.user, player_) && spawned_ && placed_ && !down && !hide_step_ && !climbing_ && !leaping_ &&
         std::hypot(p[0] - body_.x, p[1] - body_.y) <= c.radius && std::fabs(p[2] - body_.z) < 3) {
       float left = float(s.until - now) / 1000.0f;
       if (c.kind != kFirecrackerCloud) {

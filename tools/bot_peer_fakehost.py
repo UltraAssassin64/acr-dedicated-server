@@ -112,6 +112,19 @@ def hide_tick():
             hide_step[0]=1; hide_at[0]=time.time(); print("HOST HIDES")
             host_transition(1,bytes.fromhex("04610707000124009b1ef99a"))
     elif hide_step[0]==1 and time.time()-hide_at[0]>1: hide_step[0]=2; host_transition(0,b"\x18\x04")
+# TEAM=1: a private Manhunt lobby. Team select with the host in team 0, character select, the match, a second round at 30 s.
+TEAM=os.environ.get("TEAM"); team_step=[0,0.0,False]
+def gi(h): rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+bytes.fromhex(h))
+def team_list(*players): return "89"+struct.pack("<HB",1+11*len(players),len(players)).hex()+"".join(struct.pack("<BIBBI",t,p,3,1,p).hex() for t,p in players)+"00"
+def team_tick(el):
+    step,at,picked=team_step; now=time.time()
+    def to(n): team_step[0]=n; team_step[1]=now; print("LOBBY step", n)
+    if step==0: gi("c08000002c08"); gi(team_list((0,0x05c00001))); to(1)
+    if step==2: gi("900c"); gi("9010"); to(3)
+    if step==4 and now-at>5: gi("8a01e020000000"); rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("893fff000000")); to(5)
+    if step==5 and now-at>1.5: gi("b01b00d4a50140000000002c04"); gi("9014"); to(6)
+    if step==6 and el>28: gi("9c0000000000000002c0b800000000"); to(7)
+    if step==7 and el>31: gi("9eb520400000000002c080"); to(8)
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]
 BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
 ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
@@ -161,8 +174,12 @@ def handle(m):
             cls=tgt&0x3fffff
             rsend(bundle([b"\x02"+struct.pack("<I",tgt)+b"\x01"+bytes.fromhex("01020000feff3f00"),
                           b"\x0b"+struct.pack("<H",call)+bytes.fromhex("01000600")+struct.pack("<II",0x101,0x201)]))
+        elif meth==103:
+            print("TEAM PICK", m[17:].hex(), "in step", team_step[0])
+            if team_step[0]==1: gi(team_list((0,0x05c00001),(m[21],0x05c00101))); team_step[0]=2
         elif meth==102:
             print("SKIN PICK", m.hex())
+            if team_step[0]==3: team_step[0]=4; team_step[1]=time.time()
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
         elif meth==40:
             a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
@@ -288,6 +305,7 @@ def climb_tick(el):
             f=(t-p[0])/(q[0]-p[0]); return tuple(p[k]+(q[k]-p[k])*f for k in (1,2,3))
 while time.time()<t_end:
     if second and t_join and time.time()-t_join>12: second.tick(time.time()-t_join)
+    if TEAM and t_join and time.time()-t_join>1 and jsig is not None: team_tick(time.time()-t_join)
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None:
         last_host[0]=time.time(); host_walk[0]+=0.2
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)

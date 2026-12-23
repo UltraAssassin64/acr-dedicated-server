@@ -749,6 +749,16 @@ static void test_abilities() {
   CHECK(read_active_abilities(H("c8400113c0bba3028030015e41a6a24040b00153c0bba30040b0015540bba30040b00140"), &on));
   CHECK(on.size() == 4 && on[3].id == kAbilityDisguise && on[3].user == user2 && on[0].user == 0x05c0000a);
   CHECK(!read_active_abilities(H("c8400113c0bba302803001"), &on) && on.empty() && !read_active_abilities({}, &on));
+  // Team lobby.
+  std::vector<Team> teams;
+  CHECK(read_teams(H("89170002000100c00503010100c005010101c00503010101c00500"), teams));
+  CHECK(teams.size() == 2 && teams[0].id == 0 && teams[1].id == 1 && teams[1].players == std::vector<uint32_t>{user});
+  CHECK(smaller_team(teams, victim) == 1 && smaller_team(teams, user) == 0);
+  teams[1].players.push_back(user2);
+  CHECK(smaller_team(teams, victim) == 0 && smaller_team({teams[0]}, victim) == 1);
+  CHECK(!read_teams(H("888900023f0f0000000000000000"), teams));
+  CHECK(read_game_phase(H("900c")) == 3 && read_game_phase(H("9014")) == 5 && read_game_phase(H("c08000002c08")) == 2);
+  CHECK(read_game_phase(H("c34000400040008040300140407001" "6c14")) == 5 && !read_game_phase(H("c080000000")) && !read_game_phase(H("b01b00d4a50140000000002c04")));
   // Sets: only what the level has unlocked, crafting from 30 on, and never far above the real players.
   for (int level = 1; level <= 50; level++)
     for (uint32_t seed = 0; seed < 12; seed++)

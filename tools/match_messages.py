@@ -128,7 +128,7 @@ LAYOUTS = """
 119 O2O_SendPunkBusterData a:t=buf b:t=u32 c:t=bit
 120 O2O_SendPunkBusterKick a:t=u32 b:t=buf
 121 O2O_SendMarkAsPbCheater
-122 AskSpawnPointToServer station_index:index=u32 b=u32 c=u32 reason:t=u32 player:h=u32 count:t=u32
+122 AskSpawnPointToServer station_index:index=u32 b=u32 all=u32 reason:t=u32 player:h=u32 count:t=u32
 123 TellServerSpawnIsDone place:t=ref
 124 AnswerSpawnPointToDuplica place:t=ref b:t=u32 c=bit
 125 C2H_SendUpdatedCustomization a:t=u8 b:t=buf

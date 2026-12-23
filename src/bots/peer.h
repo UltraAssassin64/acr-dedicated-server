@@ -54,6 +54,18 @@ struct SkinUse {
 };
 // Finds that list in an update or a create of NetGameInfo, at any bit offset. False = no list there.
 bool read_skins_used(const std::vector<uint8_t>& blob, std::vector<SkinUse>& out);
+
+// One team of a team mode. Before anybody picked, the list only has the host's.
+struct Team {
+  uint8_t id = 0;                 // 0 or 1
+  std::vector<uint32_t> players;  // player handles
+};
+bool read_teams(const std::vector<uint8_t>& blob, std::vector<Team>& out);
+// Which one to pick: the smaller, and against the host's when both have as many.
+uint8_t smaller_team(const std::vector<Team>& teams, uint32_t host_player);
+// What the lobby or match is doing: 2 and 3 team select, 4 character select, 5 the match. 0 = this update of
+// NetGameInfo doesn't say.
+int read_game_phase(const std::vector<uint8_t>& ds2);
 struct ContractList {
   bool ok = false;
   std::vector<std::pair<uint32_t, uint32_t>> list;  // hunter -> target
@@ -209,6 +221,23 @@ class Peer {
   int clock_sent_ = 0;
   uint64_t last_clock_ = 0, last_ds1_ = 0;
   bool skin_sent_ = false;
+  // lobby and team modes
+  int game_phase_ = 0;          // 0 = the host hasn't said
+  uint64_t game_phase_at_ = 0;
+  bool team_mode_ = false;
+  std::vector<Team> teams_;
+  uint64_t team_at_ = 0;        // when we asked for one
+  uint8_t team_pick_ = 0;
+  uint64_t team_in_ = 0;        // when the host put us in one
+  bool ready1_sent_ = false, ready4_sent_ = false;
+  bool host_spawned_ = false;
+  bool break_ = false;          // between two rounds
+  uint64_t round_at_ = 0;       // when to ask for this round's spawn point
+  int round_step_ = 0;
+  bool lobby() const { return game_phase_ >= 2 && game_phase_ <= 4; }
+  void on_teams();
+  void lobby_step(uint64_t now);
+  bool same_team(uint32_t a, uint32_t b) const;
   bool card_sent_ = false;
   std::vector<SkinUse> skins_used_;  // characters in use, as the host last said
   void on_skins_used(std::vector<std::vector<uint8_t>>& out);
@@ -341,7 +370,7 @@ class Peer {
   void on_knives(uint32_t user, float seconds);
   void on_cloud(uint32_t obj, const Cloud& c);
   bool throwing(uint64_t now) const { return throw_at_ && now - throw_at_ < 700; }
-  bool out_of_action(uint64_t now) const { return now < dazed_until_; }
+  bool out_of_action(uint64_t now) const { return now < dazed_until_ || break_; }
   float pace(uint64_t now) const { return knifed_step_ && now - knifed_at_ < knifed_ms_ ? 0.8f : 1.0f; }
   // climbing and freerunning
   static bool climb_, learn_climbs_;
