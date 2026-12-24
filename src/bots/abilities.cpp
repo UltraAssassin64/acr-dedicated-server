@@ -306,7 +306,7 @@ bool read_cloud(const std::vector<uint8_t>& data, Cloud* c) {
   Reader r{data};
   r.at = 16 + 3;
   if (r.u8() != 0x0e) return false;
-  c->kind = r.u8();
+  c->kind = r.u8() | 1;  // 0, 2 and 4 are the same clouds, thrown with nobody in their range yet
   c->at.x = float(int16_t(r.u16())) / kCloudUnit;
   c->at.y = float(int16_t(r.u16())) / kCloudUnit;
   c->at.z = float(int16_t(r.u16())) / kCloudUnit;

@@ -378,7 +378,7 @@ while time.time()<t_end:
             rsend(bytes.fromhex("0a4501070800000100c0000101c0051e00341351e733333340000000400100c005"))
         if used[0]==1 and time.time()-t_join>21 or used[0]==2 and time.time()-t_join>28:
             used[0]+=1; print("SMOKE" if used[0]==2 else "TRIPWIRE BOMB", "on the bot at", bot_pos[-1])
-            bits="".join(f"{b:08b}" for b in b"\x01\0")+"000"+"".join(f"{b:08b}" for b in (b"\x0e\x01" if used[0]==2 else b"\x0e\x05")+struct.pack("<hhhI5f",int(bot_pos[-1][0]*200),int(bot_pos[-1][1]*200),256,0x05c00001,*((3.2,3.2,3.0,0.0,0.65) if used[0]==2 else (2.0,2.5,2.5,0.0,0.2))))
+            bits="".join(f"{b:08b}" for b in b"\x01\0")+"000"+"".join(f"{b:08b}" for b in (b"\x0e\x00" if used[0]==2 else b"\x0e\x05")+struct.pack("<hhhI5f",int(bot_pos[-1][0]*200),int(bot_pos[-1][1]*200),256,0x05c00001,*((3.2,3.2,3.0,0.0,0.65) if used[0]==2 else (2.0,2.5,2.5,0.0,0.2))))
             bits+="0"*(37*8-len(bits))
             rsend(b"\x12"+struct.pack("<II",0x07400000+used[0]-1,HOST)+b"\x02"+int(bits,2).to_bytes(37,"big"))
     if t_join and FINISH and not finish_at[0] and bot_pos and time.time()-t_join>14 and jsig is not None:

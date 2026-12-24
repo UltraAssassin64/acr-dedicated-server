@@ -1169,6 +1169,9 @@ static void test_abilities() {
   auto fire = H("010001c069857ecac00020203800a000080820001408000010080000100800000000000000");
   Cloud c;
   CHECK(read_cloud(smoke, &c) && c.kind == kSmokeCloud && c.user == user && std::fabs(c.radius - 3.2f) < 0.001f);
+  auto missed = smoke;  // thrown with nobody in range: kind 0
+  missed[4] &= 0xdf;
+  CHECK(missed != smoke && read_cloud(missed, &c) && c.kind == kSmokeCloud && c.user == user);
   CHECK(std::fabs(c.seconds - 3) < 0.001f && std::fabs(c.delay - 0.65f) < 0.001f && std::fabs(c.at.z - 1.28f) < 0.02f);
   CHECK(c.thrown_ms == 171732 % 65536);  // thrown 171.732 s into the session
   CHECK(cloud_data(make_cloud(kAbilitySmoke, c.at, user, 0, 171.732f)) == smoke);
