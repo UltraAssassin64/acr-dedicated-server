@@ -24,6 +24,9 @@ const HookSite kShopUpdate = {"Shop.Update", 0x00ba2380, 6, {0x55, 0x8b, 0xec, 0
 // as login does. The answer replaces the local record and raises the event that reloads level,
 // prestige and unlocks; the delegate then redraws the player's panel. False = a request is running.
 const HookSite kFetchProfile = {"Profile.Fetch", 0x007dd0a0, 10, {0x55, 0x8b, 0xec, 0x83, 0xb9, 0x00, 0xee, 0x00, 0x00, 0x01}, -1};
+// thiscall(entity, const float matrix[16], int 1) [ret 8]: Entity::SetTransform, what a respawn moves a character with.
+const uint32_t kPlaceEntity = 0x01762d70;
+const uint32_t kOwnEntityPtr = 0x02778d0c;     // -> our own character, its matrix at 0x10
 const uint32_t kProfileFetched = 0x00780fb0;  // what login passes: cdecl(state, record index)
 const uint32_t kCallPlain = 0x007f4c30;       // how a delegate calls a plain function
 const uint32_t kShopCredits = 0x40;            // u32 balance
@@ -59,7 +62,7 @@ struct Profile {
 
 // As the server's match_<name> lines and GET /acr/match name them. The dials: page_dials() in src/bots/skill.cpp.
 #define ACR_DIALS "notice", "stealth", "reaction", "abilities", "breakers", "climbs", "hide", "check"
-const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "set", ACR_DIALS, "reset"};
+const char* const kMatchNames[kMatchFields] = {"bots", "difficulty", "attack", "near", "set", ACR_DIALS, "bring", "reset"};
 const char* const kBotNames[kBotFields] = {"own", "difficulty", "attack", "set", ACR_DIALS};
 #undef ACR_DIALS
 struct Bot {
@@ -80,6 +83,10 @@ std::atomic<uint32_t> g_applied{0};      // revision the game has loaded
 std::atomic<uint32_t> g_wanted{0};
 std::atomic<bool> g_in_match{false}, g_signed_in{false}, g_gave_up{false};
 std::atomic<DWORD> g_match_seen{0}, g_watched{0};
+struct Teleport {
+  uint32_t number = 0;
+  float to[3] = {};
+} g_teleport;                            // guarded by g_lock: the last one the server asked for (its `tp`)
 std::string g_rules_mark;                // of the rules this game has; only used under g_lock
 bool g_installed = false;
 
@@ -108,6 +115,24 @@ bool in_match() {
   return reinterpret_cast<Fn>(game_addr(site::kGetLocalPlayer))(reinterpret_cast<void*>(mgr)) != nullptr;
 }
 
+// Moves our own character, as the game's own code places one: an entity's matrix, the position in its last row.
+void teleport_tick() {
+  static uint32_t done = 0;
+  EnterCriticalSection(&g_lock);
+  Teleport t = g_teleport;
+  LeaveCriticalSection(&g_lock);
+  if (t.number == done) return;
+  uint32_t me = rd(game_addr(kOwnEntityPtr));
+  if (!me || readable_bytes(reinterpret_cast<const void*>(me + 0x10)) < 64) return;  // dead or loading: until the server gives up
+  done = t.number;
+  alignas(16) static float m[16];
+  memcpy(m, reinterpret_cast<const void*>(me + 0x10), sizeof m);
+  memcpy(m + 12, t.to, sizeof t.to);
+  using Fn = void(__thiscall*)(void*, const float*, int);
+  reinterpret_cast<Fn>(game_addr(kPlaceEntity))(reinterpret_cast<void*>(me), m, 1);
+  CLOG_I("teleport: moved to %.2f %.2f %.2f, as the server asked", t.to[0], t.to[1], t.to[2]);
+}
+
 bool fetch_profile() {
   uint32_t online = rd(game_addr(kOnlinePtr));
   if (!online) return false;
@@ -127,7 +152,7 @@ void on_shop_update(void*, const uint32_t* regs) {
   DWORD now = GetTickCount();
   bool match = in_match();
   g_in_match = match;
-  if (match) g_match_seen = now;
+  if (match) g_match_seen = now, teleport_tick();
   static bool levels_changed = false;  // by the rules: the game works out level and unlocks when it gets the profile
   if (rules_tick(match)) levels_changed = true;
   if (levels_changed && !match && fetch_profile()) levels_changed = false;
@@ -221,7 +246,7 @@ Match read_match(const std::string& text, DWORD at) {
       if (line) m.bots.push_back(b);
     }
   }
-  m.known = found == kMatchFields - 1;
+  m.known = found == kMatchFields - 2;  // not "bring" and "reset"
   return m;
 }
 
@@ -254,6 +279,7 @@ int update(const std::string& change, std::string& text) {
   const std::string answer = text;
   std::istringstream in(text);
   bool seen = false;
+  Teleport tp;
   for (std::string line; std::getline(in, line);) {
     size_t sp = line.find(' ');
     if (sp == std::string::npos) continue;
@@ -264,6 +290,7 @@ int update(const std::string& change, std::string& text) {
     else if (k == "level") p.level = atoi(v.c_str());
     else if (k == "credits") p.credits = strtoul(v.c_str(), nullptr, 10);
     else if (k == "text") p.text = v;
+    else if (k == "teleport" && sscanf(v.c_str(), "%u %f %f %f", &tp.number, &tp.to[0], &tp.to[1], &tp.to[2]) != 4) tp.number = 0;
   }
   if (!seen) return 0;
   text = p.text;
@@ -275,6 +302,7 @@ int update(const std::string& change, std::string& text) {
     else g_applied = 0, g_wanted = 0;  // no edits, or the server restarted
   }
   keep_match(m);
+  if (tp.number && g_in_match) g_teleport = tp;
   LeaveCriticalSection(&g_lock);
   follow_rules(answer);
   return code;
@@ -453,6 +481,7 @@ void bot_change(const std::string& name, const int want[kBotFields]) {
 }
 
 void bot_remove(const std::string& name) { send_later("&bot=" + escape(name) + "&remove=1"); }
+void bot_bring(const std::string& name) { send_later("&bot=" + escape(name) + "&bring=1"); }
 void bot_add() { send_later("&add=1"); }
 
 std::string profile_command(const std::vector<std::string>& a) {

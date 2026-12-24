@@ -1495,7 +1495,7 @@ void Peer::forget_match() {
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
   clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear();
-  teleport_step_ = 0;
+  teleport_step_ = 0, brought_ = false, bring_until_ = 0;
   throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = 0;
   costume_at_ = 0, costume_on_ = false;
   watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
@@ -1967,6 +1967,7 @@ void Peer::timers(uint64_t now) {
     fight(now);
     use_abilities(now);
     ability_timers(now);
+    bring_timer(now);
     teleport_timer(now);
     bit_field(now);
     // m_uploadQualities (ds2 member 16) every 10 s, as the Deck did all match long.
@@ -2487,7 +2488,7 @@ void Peer::come(bool now_here) {
     return;
   }
   if (now_here) {
-    nav_place(now_, 8, 15);
+    bring();
   } else {
     coming_until_ = now_ + 90000;
     route_.clear();
@@ -4741,13 +4742,51 @@ bool Peer::find_landing(const float* from, float reach, float* out) {
   return best > 0;
 }
 
+void Peer::bring(const float* at) {
+  bring_until_ = now_ + 30000;
+  bring_there_ = at != nullptr;
+  if (at) std::copy(at, at + 3, bring_at_);
+}
+
+void Peer::bring_timer(uint64_t now) {
+  if (!bring_until_) return;
+  if (now > bring_until_ || !on_nav_ || cfg_.pose != 0) {
+    LOGW("[bot %s] could not be teleported: %s", cfg_.name.c_str(), !on_nav_ || cfg_.pose != 0 ? "no navmesh for this map" : "it was busy all the time");
+    bring_until_ = 0;
+    return;
+  }
+  if (!spawned_ || !placed_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || teleport_step_ || finish_ || !host_pos_.has_pos ||
+      throwing(now) || out_of_action(now) || busy_hitting(now) || now - respawned_at_ < 2000)
+    return;
+  const float reach = bring_there_ ? 18.0f : near_ > 0 ? std::max(near_, 10.0f) : 25.0f;
+  float to[3] = {host_pos_.x, host_pos_.y, host_pos_.z};
+  if (bring_there_) std::copy(bring_at_, bring_at_ + 3, to);
+  float p[3], best = -1e9f;
+  for (int i = 0; i < 4000; i++) {
+    if (!nav_map().random_point(seed_, p)) break;
+    float d = std::hypot(p[0] - to[0], p[1] - to[1]);
+    if (d < 4 || d > reach || player_near(p, 3, player_)) continue;
+    // On the same level if there is one, and not all in one place.
+    float sc = std::min(nearest_bot(p[0], p[1]), 25.0f) - 3 * std::fabs(p[2] - to[2]);
+    if (sc > best) best = sc, std::copy(p, p + 3, landing_);
+  }
+  bring_until_ = 0;
+  if (best < -1e8f) {
+    LOGW("[bot %s] could not be teleported: no free ground within %.0f m of you", cfg_.name.c_str(), double(reach));
+    return;
+  }
+  coming_until_ = 0;
+  brought_ = true;
+  teleport_step_ = 2, teleport_at_ = now;
+}
+
 // As recorded: 53 {3} when the time is up, one second later 53 {4}, and like a respawn at the new place.
 // Killed or stunned before that, it is called off with 53 {0}.
 void Peer::teleport_timer(uint64_t now) {
   if (!teleport_step_) return;
   if (dead_ || stun_step_ || break_) {
-    if (teleport_step_ < 3) send_msgs({rmc_call(0x207, player_, 53, {0})});
-    teleport_step_ = 0;
+    if (teleport_step_ < 3 && !brought_) send_msgs({rmc_call(0x207, player_, 53, {0})});
+    teleport_step_ = 0, brought_ = false;
     return;
   }
   if (now < teleport_at_) return;
@@ -4759,12 +4798,13 @@ void Peer::teleport_timer(uint64_t now) {
     body_.x = landing_[0], body_.y = landing_[1], body_.z = landing_[2];
     route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = 0;
     uint32_t ms = uint32_t(session_time(now) * 1000.0f);
-    send_msgs({rmc_call(0x207, player_, 53, {4}), rmc_call(0x3007, player_, 41, unhex("010001")),
+    if (!brought_) send_msgs({rmc_call(0x207, player_, 53, {4})});
+    send_msgs({rmc_call(0x3007, player_, 41, unhex("010001")),
                rmc_call(0x207, player_, 27, post_respawn_args(body_.x, body_.y, body_.z, body_.fx, body_.fy, ms, true)),
                rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f))});
     LOGI("[bot %s] teleported to %.1f, %.1f, %.1f", cfg_.name.c_str(), body_.x, body_.y, body_.z);
   } else {
-    teleport_step_ = 0;
+    teleport_step_ = 0, brought_ = false;
     send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), transition(1, session_time(now), unhex("060a0e08000900000000000000"))});
   }
 }

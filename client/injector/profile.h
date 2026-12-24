@@ -19,8 +19,8 @@ bool profile_now(int out[3]);
 void profile_change(int level, int prestige, int credits);
 // The settings for all bots and those of each bot in the match, as the server last gave them, in the order of kMatchNames
 // and kBotNames (profile.cpp). False while signed out or if the server doesn't let this player change them. The last
-// one, "reset", is always 0: 1 puts all game rules back to standard.
-constexpr int kMatchFields = 14;
+// two are always 0: "bring" 1 teleports all bots near the host, "reset" 1 puts all game rules back to standard.
+constexpr int kMatchFields = 15;
 constexpr int kBotFields = 12;
 bool match_now(int out[kMatchFields]);
 bool bot_now(const std::string& name, int out[kBotFields]);  // also false if no bot in the match has that name
@@ -30,6 +30,7 @@ void match_change(const int want[kMatchFields]);
 void rules_change(const std::map<uint32_t, int>& want);
 void bot_change(const std::string& name, const int want[kBotFields]);
 void bot_remove(const std::string& name);
+void bot_bring(const std::string& name);  // teleports it near the host
 void bot_add();
 // A menu page is showing these settings: ask the server every second for a while instead of every three.
 void match_watch();

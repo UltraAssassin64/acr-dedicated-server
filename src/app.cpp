@@ -28,6 +28,7 @@
 #include "bots/forge.h"
 #include "bots/nav.h"
 #include "bots/peer.h"
+#include "bots/spots.h"
 #include <deque>
 #include <sstream>
 
@@ -99,6 +100,17 @@ struct App::Impl {
   std::string rule_values, rules_mark;  // GET /acr/rules, and what tells the games that it changed
   void update_rule_values();
   std::string mark_text() const { return rule_values.empty() ? "" : "rules " + rules_mark + "\n"; }
+  // `tp`: where a player's own game is to put its character. Only that game can; it asks every few seconds.
+  struct Teleport {
+    uint32_t number;
+    float to[3];
+    std::chrono::steady_clock::time_point until;
+  };
+  std::map<uint32_t, Teleport> teleports;  // by player
+  uint32_t teleport_number = 0;
+  size_t test_spot = 0;  // of the test tour, from 1
+  void teleport(const std::vector<std::string>& args);
+  std::string teleport_text(const std::string& query, uint32_t ip);
   std::string match_change(const std::string& query, uint32_t ip, bool may_edit, int& code);
   const bots::Loadout* bot_set = nullptr;  // `bot set`: every bot gets this one (null = by level)
   struct BotOptions {
@@ -175,7 +187,7 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     std::string text = d_->profiles.http(query, ip, console, code);
     // The game asks for this every few seconds: its match settings page shows what came with it.
     if (code == 200 && edit_allowed(d_->ctx.cfg.match_edit, ip)) text += d_->match_text();
-    if (code == 200) text += d_->mark_text();
+    if (code == 200) text += d_->mark_text() + d_->teleport_text(query, ip);
     return text;
   };
   d_->http->on_match = [this](const std::string& query, uint32_t ip, bool console, int& code) {
@@ -844,9 +856,9 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
   if (auto b = q.find("bot"); b != q.end()) {
     bot = ctx.store.by_name(b->second);
     if (!bot || !bot->bot) return "error no such bot\n";
-    fields.insert(fields.end(), {{"own", 0}, {"remove", 1}});
+    fields.insert(fields.end(), {{"own", 0}, {"bring", 1}, {"remove", 1}});
   } else {
-    fields.insert(fields.end(), {{"bots", 7}, {"add", 1}, {"near", 500}, {"reset", 1}});
+    fields.insert(fields.end(), {{"bots", 7}, {"add", 1}, {"near", 500}, {"bring", 1}, {"reset", 1}});
   }
   for (auto& [name, most] : fields) {
     auto it = q.find(name);
@@ -887,6 +899,7 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
     if (has("attack")) change += want["attack"] ? " attack on" : " attack off";
     if (!change.empty()) run_command("bot options " + bot->name + change);
     if (const bots::Loadout* set = has("set") ? bots::loadout_at(want["set"]) : nullptr) run_command("bot options " + bot->name + " set " + set->name);
+    if (want["bring"]) run_command("bot bring " + bot->name);
     if (want["remove"]) {
       for (size_t i = retries.size(); i-- > 0;)
         if (retries[i].cfg.pid == bot->pid) give_back_skin(retries[i].cfg.skin), retries.erase(retries.begin() + i);
@@ -926,7 +939,145 @@ std::string App::Impl::match_change(const std::string& query, uint32_t ip, bool 
     for (size_t i = peers.size(); i-- > 0 && more < 0;)
       if (!peers[i]->leaving()) peers[i]->leave(), more++;
   }
+  if (want["bring"]) run_command("bot bring all");
   return match_text() + mark_text();
+}
+
+std::string App::Impl::teleport_text(const std::string& query, uint32_t ip) {
+  const Account* who = profiles.asker(query, ip);
+  auto it = who ? teleports.find(who->pid) : teleports.end();
+  if (it == teleports.end()) return "";
+  if (std::chrono::steady_clock::now() > it->second.until) {
+    teleports.erase(it);
+    return "";
+  }
+  char line[96];
+  const Teleport& t = it->second;
+  std::snprintf(line, sizeof line, "teleport %u %.2f %.2f %.2f\n", t.number, double(t.to[0]), double(t.to[1]), double(t.to[2]));
+  return line;
+}
+
+// tp <player|me> <x> <y> [z] | <lantern|leap|lift|...> <n> [roof] | <bot or host>, or tp spots [kind].
+void App::Impl::teleport(const std::vector<std::string>& args) {
+  static const char* usage = "tp <player|me> <x> <y> [height], tp <player|me> <lantern|leap|rope|pole|ladder|lift> <number> [roof], tp spots [kind], "
+                             "tp tests, tp <player|me> next|again|test <number> [ground]";
+  bots::NavMap& map = bots::nav_map();
+  auto lower = [](std::string s) {
+    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+  };
+  if (args.empty()) {
+    LOGI("[tp] %s", usage);
+    return;
+  }
+  if (lower(args[0]) == "spots") {
+    if (map.spots().empty()) LOGW("[tp] no spots known: %s", map.loaded() ? "this map's file was read by an older server" : "start a match with a bot first");
+    for (auto& [kind, all] : map.spots()) {
+      if (args.size() > 1 && lower(args[1]) != kind) continue;
+      std::string text;
+      for (size_t i = 0; i < all.size(); i++) {
+        char one[64];
+        std::snprintf(one, sizeof one, "%s%zu: %.0f, %.0f, %.0f", i ? "  " : "", i + 1, double(all[i].x), double(all[i].y), double(all[i].z));
+        text += one;
+      }
+      LOGI("[tp] %s  %s", kind.c_str(), text.c_str());
+    }
+    return;
+  }
+  if (lower(args[0]) == "tests") {
+    auto tests = bots::test_spots(map);
+    if (tests.empty()) LOGW("[tp] no test spots: %s", map.loaded() ? "this map has none" : "start a match with a bot first");
+    for (size_t i = 0; i < tests.size(); i++)
+      LOGI("[tp] test %zu, %s at %.0f, %.0f, %.0f: %s", i + 1, tests[i].move.c_str(), double(tests[i].at[0]), double(tests[i].at[1]),
+           double(tests[i].at[2]), tests[i].todo.c_str());
+    return;
+  }
+  const Account* who = nullptr;
+  if (lower(args[0]) == "me") {
+    const GameSession* match = nullptr;
+    for (auto& kv : ctx.sessions->all)
+      if (kv.second.type == 1 && kv.second.host && ctx.is_online(kv.second.host) && (!match || kv.second.id > match->id)) match = &kv.second;
+    if (match) who = ctx.store.by_pid(match->host);
+  } else {
+    who = ctx.store.by_name(args[0]);
+  }
+  if (!who || who->bot || !ctx.is_online(who->pid)) {
+    LOGW("[tp] %s", lower(args[0]) == "me" ? "nobody hosts a match here" : (args[0] + " is not a player who is online here").c_str());
+    return;
+  }
+  Teleport t{0, {0, 0, 0}, {}};
+  auto number = [](const std::string& s, float* out) {
+    char* end = nullptr;
+    *out = std::strtof(s.c_str(), &end);
+    return !s.empty() && !*end && std::isfinite(*out) && std::fabs(*out) < 5000;
+  };
+  float n = 0;
+  bool ok = false;
+  const std::string what = args.size() > 1 ? lower(args[1]) : "";
+  if (what == "next" || what == "again" || what == "test") {
+    auto tests = bots::test_spots(map);
+    size_t at = what == "next" ? test_spot + 1 : test_spot;
+    if (what == "test") at = args.size() > 2 && number(args[2], &n) && n >= 1 ? size_t(n) : 0;
+    if (what == "next" && at > tests.size() && !tests.empty()) {
+      LOGI("[tp] that was the last test spot of this map. From the start: tp me test 1");
+      return;
+    }
+    if (at < 1 || at > tests.size()) {
+      LOGW("[tp] no such test spot (tp tests lists them)");
+      return;
+    }
+    test_spot = at;
+    const bots::TestSpot& s = tests[at - 1];
+    bool up = s.has_roof && lower(args.back()) != "ground";
+    std::copy(up ? s.roof : s.ground, (up ? s.roof : s.ground) + 3, t.to);
+    t.to[2] += 0.1f;
+    ok = true;
+    // Bots only hear about moves close to them.
+    for (auto& p : peers) p->bring(s.ground);
+    LOGI("[tp] test %zu of %zu, %s at %.0f, %.0f, %.0f: %s", at, tests.size(), s.move.c_str(), double(s.at[0]), double(s.at[1]), double(s.at[2]),
+         s.todo.c_str());
+  }
+  if (ok) {
+  } else if (args.size() >= 3 && number(args[1], &t.to[0]) && number(args[2], &t.to[1])) {
+    if (args.size() > 3) {
+      ok = number(args[3], &t.to[2]);
+    } else if (map.nearest_main(t.to[0], t.to[1], 0, t.to)) {
+      ok = true;
+      t.to[2] += 0.1f;
+    } else {
+      LOGW("[tp] this map's ground isn't known: give the height too");
+      return;
+    }
+  } else if (args.size() >= 3 && number(args[2], &n)) {
+    auto kind = map.spots().find(lower(args[1]));
+    if (kind == map.spots().end() || n < 1 || n > float(kind->second.size())) {
+      LOGW("[tp] this map has no %s %s (tp spots lists them)", args[1].c_str(), args[2].c_str());
+      return;
+    }
+    const auto& s = kind->second[size_t(n) - 1];
+    if (args.size() > 3 && lower(args[3]) == "roof") {
+      const float at[3] = {s.x, s.y, s.z};
+      if (!bots::roof_near(map, at, t.to)) {
+        LOGW("[tp] no roof known next to it");
+        return;
+      }
+      ok = true;
+    } else {
+      ok = map.nearest_main(s.x, s.y, s.z, t.to);
+    }
+    t.to[2] += 0.1f;
+  }
+  if (!ok) {
+    LOGW("[tp] %s", usage);
+    return;
+  }
+  // Goes up over a restart too: the game does each number once.
+  uint32_t clock = (uint32_t)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  teleport_number = std::max(teleport_number + 1, clock);
+  t.number = teleport_number;
+  t.until = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+  teleports[who->pid] = t;
+  LOGI("[tp] %s goes to %.1f, %.1f, %.1f within a few seconds", who->name.c_str(), double(t.to[0]), double(t.to[1]), double(t.to[2]));
 }
 
 std::string App::Impl::maps_here(const std::string& query, uint32_t ip, bool console, int& code) {
@@ -980,6 +1131,8 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("          bot options <name> [easy|normal|hard|<dial> <0-100>] [attack on|off] [set <name>|random] | reset: one bot's own settings");
     LOGI("          bonus xp|credits <multiplier> [min <n>] [max <n>]: what a match gives (ini: xp_bonus, credits_bonus; min and max until the server closes)");
     LOGI("          rules | rules <part of a name> | rule <name> <number>|standard ... | rule reset: the game's own rules (rules cooldown, rules mode.wanted, ...)");
+    LOGI("          tp <player|me> <x> <y> [height] | tp <player|me> <lantern|leap|...> <number> [roof] | tp spots: puts a player somewhere in the match");
+    LOGI("          tp tests | tp me next | tp me again | tp me test <number> [ground]: the spots for moves that bots still have to see");
     LOGI("          profile [player [level|prestige|xp|credits <n>]]");
     return;
   }
@@ -1052,6 +1205,10 @@ void App::Impl::run_command(const std::string& line) {
     for (auto& r : rules.all())
       if (rules.changed().count(r.key)) show(r), n++;
     if (!n) LOGI("[rules] all as the game has them. rules <part of a name> lists what can be changed: cooldown, mode.wanted, ability.poison, price ...");
+    return;
+  }
+  if (w[0] == "tp") {
+    teleport({w.begin() + 1, w.end()});
     return;
   }
   if (w[0] == "profile") {

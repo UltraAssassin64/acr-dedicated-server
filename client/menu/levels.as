@@ -576,13 +576,14 @@ extends(Menu.GamePages.feAcrBots, Menu.GamePages.feAcrLevels);
 P = Menu.GamePages.feAcrBots.prototype;
 
 P.Setup = function() {
-  this.m_Vars = this.MakeVars("ACR_MATCH_", ["BOTS", "DIFFICULTY", "ATTACK", "NEAR", "SET", "NOTICE", "STEALTH", "REACTION",
+  this.m_Vars = this.MakeVars("ACR_MATCH_", ["BOTS", "DIFFICULTY", "ATTACK", "NEAR", "BRING", "SET", "NOTICE", "STEALTH", "REACTION",
                                              "ABILITIES", "BREAKERS", "CLIMBS", "HIDE", "CHECK"]);
   this.Clear();
   this.Words("BOTS IN THE MATCH", ["0", "1", "2", "3", "4", "5", "6", "7"]);
   this.AddDifficulty();
   this.Words("BOTS ATTACK", ["OFF", "ON"]);
   this.Add("BOTS STAY NEAR YOU", [0, 20, 40, 80, 150], ["OFF", "20 M", "40 M", "80 M", "150 M"], 500);
+  this.Words("TELEPORT BOTS NEAR YOU", ["NO", "YES"]);
   this.AddSet(true);
   this.AddDials();
 };
@@ -1234,7 +1235,7 @@ _global.acrValue = function(name) {
   return v.RefreshAndGetVar();
 };
 
-// The lists of players (pause menu, lobby): what the game offers for a player, and for a bot BOT OPTIONS and REMOVE BOT
+// The lists of players (pause menu, lobby): what the game offers for a player, and for a bot BOT OPTIONS, TELEPORT NEAR YOU and REMOVE BOT
 // after SHOW TEMPLAR PROFILE; on a free slot ADD BOT. Only if the server lets this player change the bots.
 P = Common.Data.Components.PlayerInterractionList.prototype;
 P.acrUpdate = P.update;
@@ -1258,6 +1259,7 @@ P.update = function() {
     _global.acrPickBot(name);
     if (_global.acrValue("ACR_BOT_READY") != 1) { return; }
     ours.push(this.acrAction(100, "BOT OPTIONS"));
+    if (_global.acrValue("ACR_MATCH_BOTS") >= 0) { ours.push(this.acrAction(103, "TELEPORT NEAR YOU")); }
     ours.push(this.acrAction(101, "REMOVE BOT"));
   }
   var all = [];
@@ -1325,6 +1327,11 @@ P.CustomValidate = function(type) {
     _global.acrPickBot(name);
     var remove = new Common.Data.SimpleDataVar("ACR_BOT_REMOVE", 1, 0);
     remove.SetVar(1, 1);
+  }
+  if (action == 103) {
+    _global.acrPickBot(name);
+    var bring = new Common.Data.SimpleDataVar("ACR_BOT_BRING", 1, 0);
+    bring.SetVar(1, 1);
   }
   if (action == 102) {
     var add = new Common.Data.SimpleDataVar("ACR_BOT_ADD", 1, 0);

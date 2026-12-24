@@ -1,6 +1,7 @@
 // Navmesh for network bots: the game's own navmesh triangles, read from a dump the client
 // console writes (`nav dump <file>` in a match), turned into a route graph (navgraph.h).
 #pragma once
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,6 +39,11 @@ class NavMap {
     float x, y, z;
   };
   const std::vector<Hay>& hay() const { return hay_; }
+  // Places for a player to try a move at, by kind (lantern, leap, rope, pole, ladder, lift, and highlift for more than 12 m), each kind sorted by x, then y.
+  struct Spot {
+    float x, y, z;
+  };
+  const std::map<std::string, std::vector<Spot>>& spots() const { return spots_; }
   bool same_ground(const NavMap& o) const;  // two files of one map
   // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
   // b is not on a's walkable part.
@@ -87,6 +93,7 @@ class NavMap {
   uint32_t world_ = 0;
   int things_ = 0;  // chase breakers and hay
   std::vector<Hay> hay_;
+  std::map<std::string, std::vector<Spot>> spots_;
   std::string path_;
 };
 

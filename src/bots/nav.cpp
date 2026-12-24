@@ -305,6 +305,10 @@ bool NavMap::parse(const std::string& text) {
       things_++;
       if (w == "breaker") learn_breaker(b);
       else if (name.find("Store") == std::string::npos) hay_.push_back({b.id, b.x, b.y, b.z});
+    } else if (w == "spot") {
+      std::string kind;
+      Spot p;
+      if (s >> kind >> p.x >> p.y >> p.z) spots_[kind].push_back(p);
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
@@ -347,6 +351,8 @@ bool NavMap::parse(const std::string& text) {
   }
   if (mesh >= 0) flush();
   if (!header || in.tv.empty()) return false;
+  for (auto& kind : spots_)
+    std::sort(kind.second.begin(), kind.second.end(), [](const Spot& a, const Spot& b) { return std::tie(a.x, a.y) < std::tie(b.x, b.y); });
   for (auto& l : links) {
     std::vector<int> v;
     auto& h = l.second;
@@ -430,7 +436,7 @@ bool NavMap::level_route(const float* a, const float* b, std::vector<float>& out
 
 void NavMap::use(bool on) {
   if (on == (solids_ != nullptr) || !imported() || !more_) return;
-  things_ = 0, hay_.clear();
+  things_ = 0, hay_.clear(), spots_.clear();
   if (!on) {
     solids_.reset();
     parse(read(false));
@@ -445,7 +451,7 @@ void NavMap::use(bool on) {
   if (!s) {
     LOGW("[nav] %s: no roofs and walls, the bots stay in the streets", path_.c_str());
     more_ = false;
-    things_ = 0, hay_.clear();
+    things_ = 0, hay_.clear(), spots_.clear();
     parse(read(false));
     return;
   }

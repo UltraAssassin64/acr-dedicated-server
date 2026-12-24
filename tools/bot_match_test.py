@@ -39,6 +39,7 @@ RUNS = {
     "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "runs up a wall to a target on the roof": ({"FIGHT": "kill", "BUILDING": "house", "HOST_AT": "0,0,3.1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs a high wall from hold to hold": ({"FIGHT": "kill", "BUILDING": "tower", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "is teleported near the host": ({"MAP": "1", "BRING": "1", "HOST_AT": "-40,-40,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes a lift to a roof": ({"FIGHT": "kill", "BUILDING": "lift", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -239,7 +240,7 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
-        f.write("bot_near = %d\n" % (20 if "SAVED" in env else 40))  # near enough to the climb to get there in time
+        f.write("bot_near = %d\n" % (20 if "SAVED" in env or "BRING" in env else 40))  # near enough to the climb to get there in time
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env or "BUILDING" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
@@ -269,7 +270,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (36 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -497,7 +498,6 @@ def check_new_moves(log, env):
         if len(said) != 1 or len(said[0]) != 15 or said[0][:7].hex() != "0100c005090000" or not 1.2 < struct.unpack_from("<f", said[0], 11)[0] - struct.unpack_from("<f", said[0], 7)[0] < 1.4:
             out["should have helped its teammate up: %s" % [a.hex() for a in said]] = 1
     if "LEDGE" in env:
-        import math
         hits = calls(40)
         if not hits or hits[0][1][18:24].hex() != "162109001090":
             out["should have killed its target from the wall: %s" % [a.hex() for _, a in hits]] = 1
@@ -506,6 +506,14 @@ def check_new_moves(log, env):
             down = [ms - hits[0][0] for ms, a in calls(41) if a == b"\x01\0\x81" and ms > hits[0][0]]
             if not up or max(math.dist(p, (8, 5)) for p in up) > 0.8 or not down or not 2000 < down[0] < 3500:
                 out["should have stood on the ledge, then climbed on: %s %s" % (up, down)] = 1
+    if "BRING" in env:
+        moved = [(ms, a) for ms, a in calls(27) if a[-1] == 0x80]
+        flags = [(ms, a.hex()) for ms, a in calls(41) if moved and -50 <= ms - moved[0][0] < 400]
+        after = [p for ms, p in spots if moved and 150 < ms - moved[0][0] < 400]
+        if len(moved) != 1 or calls(53) or [a for _, a in flags] != ["010001", "010081"]:
+            out["should have been teleported once: %s %s %s" % (moved, flags, calls(53))] = 1
+        elif not after or not 3.5 < math.dist(after[0][:2], (-40, -40)) < 21:
+            out["should have landed within 20 m of the host: %s" % after[:1]] = 1
     if env.get("SET") == "ghost":
         cast, state, moved = calls(55), calls(53), calls(27)
         go = [ms for ms, a in state if a == b"\x04"]
@@ -524,7 +532,6 @@ def check_new_moves(log, env):
         elif not any(hits[0][0] + 1000 < ms < hits[0][0] + 1400 and abs(p[0] - 11) < 0.5 for ms, p in spots):
             out["didn't land on its target"] = 1
     if "CIVILIANS" in env:
-        import math
         people = [(r * math.cos(6.2832 * (i + r / 20) / n), r * math.sin(6.2832 * (i + r / 20) / n)) for r, n in ((7, 18), (9.5, 24)) for i in range(n)]
         near = min((math.dist(p, q), p) for _, p in spots for q in people)
         if near[0] < 0.6:
@@ -565,7 +572,9 @@ def main():
             # Revives, Teleport and getting onto a roof came after the profile was recorded; check_new_moves and check_building
             # know how they go.
             for p in [p for p in problems if ("BUILDING" in env and re.search("S2C_GettingRelevant > own: next is", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
-                    env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p))]:
+                    env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p) or
+                    # what the recorded teleport of a player says instead of a respawn
+                    "BRING" in env and "PostRespawn > own: b is 1" in p)]:
                 del problems[p]
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):

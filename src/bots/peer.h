@@ -145,6 +145,9 @@ class Peer {
   bool attacks_now() const { return attacks(); }
   // Calls the bot to the host's player: runs there, or (now_here) appears 8-15 m away.
   void come(bool now_here);
+  // Teleports to a spot on the ground within the `bot near` distance of the host (25 m when that is off), as soon as the
+  // bot is free to: alive and not in the middle of a kill, a climb or the like. at: near that place instead, within 18 m.
+  void bring(const float* at = nullptr);
   // All bots spawn and stroll within this many metres of the host (0 = anywhere).
   static void set_near(float m) { near_ = m; }
   static float near_host() { return near_; }
@@ -446,6 +449,11 @@ class Peer {
   bool find_landing(const float* from, float reach, float* out);  // far from `from`, with nobody near
   void teleport_timer(uint64_t now);
   int teleport_step_ = 0;                 // 1 casting, 2 gone, 3 just arrived
+  bool brought_ = false;                  // teleported by hand, not with the ability
+  bool bring_there_ = false;
+  float bring_at_[3] = {};
+  uint64_t bring_until_ = 0;              // `bring` waits that long for its moment
+  void bring_timer(uint64_t now);
   uint64_t teleport_at_ = 0;              // when that step ends
   float landing_[3] = {0, 0, 0};
   std::vector<uint32_t> open_breakers(float reach) const;  // ids around us

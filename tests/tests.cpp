@@ -665,7 +665,7 @@ static void test_forge() {
   auto u16 = [](std::string& s, uint32_t v) { s += char(v), s += char(v >> 8); };
   auto u32 = [&](std::string& s, uint32_t v) { u16(s, v & 0xffff), u16(s, v >> 16); };
   auto f32 = [&](std::string& s, float f) { uint32_t v; std::memcpy(&v, &f, 4); u32(s, v); };
-  u16(idx, 3);
+  u16(idx, 4);
   auto object = [&](uint32_t cls, uint32_t id, const std::string& name, const std::string& body) {
     u32(idx, id), u32(idx, uint32_t(12 + name.size() + body.size())), u16(idx, 0);
     u32(dat, cls), u32(dat, uint32_t(body.size())), u32(dat, uint32_t(name.size())), dat += name + body;
@@ -689,6 +689,7 @@ static void test_forge() {
   for (int i = 0; i < 12; i++) f32(group, i % 5 == 0);
   f32(group, -8), f32(group, 176), f32(group, 4.2f), f32(group, 1), u32(group, 0x1f090e42);
   object(0x3f742d26, 0x9ad0f657, "Chasebreaker_door_01A_Group_023", group);
+  object(0x3f742d26, 0x9ad0f658, "AC2MP_GEN_CornerSpinBeam_Rich Group_035", group.substr(0, group.size() - 4));
 
   std::string file = "scimitar";
   for (auto* c : {&idx, &dat}) {
@@ -707,6 +708,9 @@ static void test_forge() {
   CHECK(m.dump.find("mgr 0 id 753\nmesh 0\nv 0.000 0.000 4.200\n") != std::string::npos);
   CHECK(m.dump.find("i 0 1 2 0 2 3\n") != std::string::npos && m.dump.find("link 0 0 e8 01000000f102\n") != std::string::npos);
   CHECK(m.dump.find("breaker 9ad0f657 -8.00 176.00 4.20 Chasebreaker_door_01A_Group_023\n") != std::string::npos);
+  CHECK(m.dump.find("spot lantern -8.00 176.00 4.20\n") != std::string::npos);
+  NavMap spots;
+  CHECK(spots.parse(m.dump) && spots.spots().size() == 1 && spots.spots().at("lantern")[0].y == 176);
   // Cut off anywhere: nothing read past the end, no half map.
   for (size_t n = 0; n < file.size(); n += 7) {
     ForgeMap part;

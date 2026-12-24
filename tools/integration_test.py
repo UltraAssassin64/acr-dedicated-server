@@ -308,6 +308,15 @@ def main():
         assert "match_bots 1\n" in t and "bot_options %s " % bot[0] not in t, t
         assert "match_bots 0\n" in match("bots=0")[1]
         a.call(42, 23, u32(1, mine))
+        # Teleports: bots near the host, and a player, whose game picks it up with the profile
+        assert match("bring=1")[0] == 200 and match("bring=2")[0] == 400
+        assert "teleport " not in profile("name=Alice")[1]
+        srv.stdin.write(b"tp nobody 1 2 3\ntp Alice 1 x 3\ntp Alice lantern 1\ntp Alice 62.9 -121.8 0.5\n"); srv.stdin.flush()
+        for _ in range(50):
+            t = profile("name=Alice")[1]
+            if "teleport " in t: break
+            time.sleep(0.1)
+        assert re.search(r"^teleport \d+ 62\.90 -121\.80 0\.50$", t, re.M), t
         # A game on this PC shows the server where its map files are; only maps not known yet are read
         game = os.path.join(work, "a game"); os.makedirs(os.path.join(game, "multi"))
         open(os.path.join(game, "multi", "DataPC_Menu.forge"), "wb").write(b"scimitar, but no map")

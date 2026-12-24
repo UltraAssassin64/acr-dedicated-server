@@ -36,16 +36,17 @@ enum Value {
   kLevel, kPrestige, kCredits, kReady, kApply,
   kMatch, kMatchReady = kMatch + kMatchFields, kMatchApply,
   kRuleKey, kRuleSlot, kRuleValue, kRuleStandard, kRuleApply,
-  kBot, kBotReady = kBot + kBotFields, kBotApply, kBotPick, kBotRemove, kBotAdd,
+  kBot, kBotReady = kBot + kBotFields, kBotApply, kBotPick, kBotRemove, kBotAdd, kBotBring,
   kValues
 };
 const wchar_t* const kNames[] = {
     L"ACR_PROFILE_LEVEL", L"ACR_PROFILE_PRESTIGE", L"ACR_PROFILE_CREDITS", L"ACR_PROFILE_READY", L"ACR_PROFILE_APPLY",
     L"ACR_MATCH_BOTS", L"ACR_MATCH_DIFFICULTY", L"ACR_MATCH_ATTACK", L"ACR_MATCH_NEAR", L"ACR_MATCH_SET",
-    ACR_DIALS(L"ACR_MATCH_"), L"ACR_MATCH_RESET", L"ACR_MATCH_READY", L"ACR_MATCH_APPLY",
+    ACR_DIALS(L"ACR_MATCH_"), L"ACR_MATCH_BRING", L"ACR_MATCH_RESET", L"ACR_MATCH_READY", L"ACR_MATCH_APPLY",
     L"ACR_RULE_KEY", L"ACR_RULE_SLOT", L"ACR_RULE_VALUE", L"ACR_RULE_STANDARD", L"ACR_RULE_APPLY",
     L"ACR_BOT_OWN", L"ACR_BOT_DIFFICULTY", L"ACR_BOT_ATTACK", L"ACR_BOT_SET",
-    ACR_DIALS(L"ACR_BOT_"), L"ACR_BOT_READY", L"ACR_BOT_APPLY", L"ACR_BOT_PICK", L"ACR_BOT_REMOVE", L"ACR_BOT_ADD"};
+    ACR_DIALS(L"ACR_BOT_"), L"ACR_BOT_READY", L"ACR_BOT_APPLY", L"ACR_BOT_PICK", L"ACR_BOT_REMOVE", L"ACR_BOT_ADD",
+    L"ACR_BOT_BRING"};
 #undef ACR_DIALS
 static_assert(sizeof kNames / sizeof *kNames == kValues, "one name per value");
 int g_ids[kValues];
@@ -115,6 +116,7 @@ void __fastcall set_value(void* data, void*, int v) {
   int bot[kBotFields];
   if (which == kBotRemove && v == 1 && bot_now(g_bot, bot)) bot_remove(g_bot);
   if (which == kBotAdd && v == 1) bot_add();
+  if (which == kBotBring && v == 1 && bot_now(g_bot, bot)) bot_bring(g_bot);
 }
 
 void on_bind(void*, const uint32_t* regs) {
