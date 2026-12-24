@@ -803,6 +803,30 @@ static void test_levels() {
   CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 1 && std::fabs(way.back() - 3.1f) < 0.01f);
   CHECK(!m.level_route(street, top, way, hop, 1) && !m.walk_route(street, roof, way));
   CHECK(with(roofs, all) && m.level_route(street, top, way, hop, 1));
+  // Over the edge and down from hold to hold, where a drop is too deep: until 4.4 m are left (here to the
+  // roof 3.1 m up), and only where holds go on.
+  auto down = [&](std::initializer_list<float> heights) {
+    std::vector<float> at;
+    for (auto& h : find_hops(*m.graph(), s, holds(heights)))
+      if (h.kind == NavHop::Down && at.empty() && h.from[2] > 11)
+        for (auto& g : h.grabs) at.push_back(g.at[2]);
+    return at;
+  };
+  auto near_to = [](const std::vector<float>& a, std::initializer_list<float> b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](float x, float y) { return std::fabs(x - y) < 0.01f; });
+  };
+  CHECK(near_to(down({5.0f, 6.0f, 7.2f, 8.4f, 9.7f, 11.05f}), {11.05f, 9.7f, 8.4f}));
+  CHECK(down({7.2f, 8.4f, 11.05f}).empty() && down({7.2f, 8.4f, 9.7f}).empty());
+  // Hand over hand along an edge: only the second and third hold are longer than a grip, and only there does it go on.
+  std::vector<Hold> bent = holds({7.2f, 8.4f, 9.7f, 11.05f});
+  for (size_t i : {0, 1}) bent[i].b[0] = i ? 1.5f : -1.0f;
+  for (size_t i : {2, 3}) bent[i].a[0] = 1.2f;
+  auto sideways = find_hops(*m.graph(), s, bent);
+  auto along = std::find_if(sideways.begin(), sideways.end(), [](auto& h) {
+    return h.kind == NavHop::Climb && std::any_of(h.grabs.begin(), h.grabs.end(), [](auto& g) { return g.move == NavGrab::Side; });
+  });
+  CHECK(along != sideways.end() && along->to[0] > 0.9f && along->from[0] < 0 && with(roofs, sideways) && with(roofs, all));
+  CHECK(nav_side_steps(0.75f) == 1 && nav_side_steps(1.5f) == 2 && nav_side_steps(0.8f) == 2);
   auto up = std::find_if(m.graph()->hops.begin(), m.graph()->hops.end(), [](auto& h) { return h.kind == NavHop::Climb; });
   CHECK(up != m.graph()->hops.end() && up->grabs.size() == 4 && std::fabs(up->grabs[1].at[2] - 8.4f) < 0.01f && up->grabs[0].wall[1] > 0.99f && m.graph()->places[0].id == 0xa63f9092);
   CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 2 && !m.street(0, 0, 11.1f, 1) && m.street(2, -15, 0, 1));

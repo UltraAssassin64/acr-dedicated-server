@@ -20,7 +20,7 @@
 // A way from one level to another that isn't walking (solid.h finds them): from and to are both on the ground.
 // Something to hold on to in a climb.
 struct NavGrab {
-  enum Move : uint8_t { Catch, Reach, Leap };  // from a run up the wall, one hand after the other, a jump from the feet
+  enum Move : uint8_t { Catch, Reach, Leap, Side };  // from a run up the wall, one hand after the other, a jump from the feet, along the same edge
   uint8_t move = Reach;
   int place = -1;        // the object it belongs to (NavPlace)
   float at[3] = {};      // where the hands go
@@ -35,13 +35,14 @@ struct NavPlace {
 };
 
 struct NavHop {
-  // Up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope, off a beam into hay.
-  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap };
+  // Up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope, off a beam into hay, over
+  // the edge and down from hold to hold until one can drop.
+  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap, Down };
   uint8_t kind = Step;
   int a = -1, b = -1;  // the triangles
   float from[3] = {}, to[3] = {};
   float wall[2] = {};  // Run, Climb: which way the wall is
-  std::vector<NavGrab> grabs;  // Climb: every hold on the way up
+  std::vector<NavGrab> grabs;  // Climb, Down: every hold on the way
   uint32_t lift = 0;           // Lift: its object's id, place and first axis (`wall` = which way one jumps at it). Leap: the hay's
   float lift_at[3] = {}, lift_x[2] = {};
   float beam[3] = {};          // Leap: the root of the beam; `wall` = which way it points
@@ -733,14 +734,24 @@ inline void nav_smooth(const NavGraph* g, std::vector<float>& pts, const std::ve
   }
 }
 
+// Hand over hand along an edge: steps of up to 0.75 m, settling before, and one more step to end it.
+constexpr float kSideStep = 0.533f, kSideSettle = 0.42f, kSideEnd = 0.24f;
+inline int nav_side_steps(float metres) { return std::max(1, int(std::ceil(metres / 0.75f - 0.01f))); }
+inline float nav_side_time(float metres) { return kSideSettle + kSideStep * float(nav_side_steps(metres) + 1) + kSideEnd; }
+
 // A hop as metres of running that take as long.
 inline float nav_hop_metres(const NavHop& p) {
   float across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]), high = std::fabs(p.to[2] - p.from[2]);
   if (p.kind == NavHop::Climb && !p.grabs.empty()) {
     float s = 2.2f;  // seconds for the run up, the first catch and the pull over the top
-    for (auto& g : p.grabs) s += g.move == NavGrab::Leap ? 1.08f : g.move == NavGrab::Reach ? 0.67f : 0;
+    for (size_t i = 1; i < p.grabs.size(); i++) {
+      auto &q = p.grabs[i], &o = p.grabs[i - 1];
+      s += q.move == NavGrab::Leap ? 1.08f : q.move == NavGrab::Side ? nav_side_time(std::hypot(q.at[0] - o.at[0], q.at[1] - o.at[1])) : 0.67f;
+    }
     return across + s * 4.5f;
   }
+  if (p.kind == NavHop::Down && !p.grabs.empty())
+    return across + (1.5f + 1.07f * float(p.grabs.size() - 1) + std::sqrt(std::max(0.0f, p.grabs.back().at[2] - 1.1f - p.to[2]) / 9)) * 4.5f;
   if (p.kind == NavHop::Lift) return across + 2.6f * 4.5f;
   if (p.kind == NavHop::Leap) return (3.2f + std::sqrt(std::max(0.0f, high) / 6)) * 4.5f;  // over the beam, the fall, the hay and out of it
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);

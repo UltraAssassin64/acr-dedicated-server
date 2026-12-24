@@ -313,7 +313,7 @@ bool NavMap::parse(const std::string& text) {
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
-      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Leap) continue;
+      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Down) continue;
       h.kind = uint8_t(kind);
       if ((h.kind == NavHop::Lift || h.kind == NavHop::Leap) && !(s >> std::hex >> h.lift >> std::dec >> h.lift_at[0] >> h.lift_at[1] >> h.lift_at[2] >> h.lift_x[0] >> h.lift_x[1])) continue;
       if (h.kind == NavHop::Leap && !(s >> h.beam[0] >> h.beam[1] >> h.beam[2])) continue;
@@ -322,7 +322,7 @@ bool NavMap::parse(const std::string& text) {
         g.move = uint8_t(move);
         if (g.place >= 0 && g.place < int(places.size())) h.grabs.push_back(g);
       }
-      if (h.kind != NavHop::Climb || !h.grabs.empty()) hops.push_back(std::move(h));
+      if ((h.kind != NavHop::Climb && h.kind != NavHop::Down) || !h.grabs.empty()) hops.push_back(std::move(h));
     } else if (w == "place") {
       NavPlace p;
       s >> std::hex >> p.id >> std::dec;

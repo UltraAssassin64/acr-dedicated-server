@@ -3597,7 +3597,7 @@ void Peer::hop_step(float dt) {
     transition_at_ = session_time(now_);
     send_msgs({rmc_call(0x807, player_, 22, a)});
   };
-  if (p.kind == NavHop::Climb) {
+  if (p.kind == NavHop::Climb || p.kind == NavHop::Down) {
     // From hold to hold. Every move, its data and its timing is that of recorded climbs, where all hands lay on the
     // map's holds within a centimetre: the body hangs half a metre in front of the wall, 1.1 m below its hands.
     const auto& places = nav_map().graph()->places;
@@ -3627,133 +3627,251 @@ void Peer::hop_step(float dt) {
     };
     float h[3] = {p.from[0], p.from[1], p.from[2] + 1.0f};
     const NavGrab& first = p.grabs.front();
-    say(n++, 0, [&] {
-      let_go(false);
-      std::vector<uint8_t> a;
-      put_aim(a, h, first.wall);
-      climb_msg("440000000000000500000000000000803f00ffffffff000000008988083e", a, "0e");
-    });
-    go(h, 0, 0.16f);
-    say(n++, 0.1f, [&] { climb_msg("224100010000000000000000000000803f00ffffffff000000000e", {}, ""); });
-    say(n++, 0.17f, [&] { climb_msg("450000000000000000000000000000803f00ffffffff000000000e", {}, ""); });
-    float at = 0.3f;
-    body(first, h);
-    say(n++, at, [&] {
-      std::vector<uint8_t> a;
-      put_aim(a, h, first.wall);
-      contact(a, first, -0.23f, 0, false), contact(a, first, 0.23f, 0, false);
-      feet(a, first);
-      climb_msg("14ec71500000007d00000000000000803f00ffffffff00000000bcbbbb3e", a, "2400ff00");
-    });
-    go(h, at, at + 0.36f);
-    at += 0.383f;
-    bool stands = true, rested = false;  // the feet are on the wall; after a leap one hangs still for a moment
-    std::string state, hand;             // what the last reach ended in
-    for (size_t i = 0; i < p.grabs.size(); i++) {
-      const NavGrab& g = p.grabs[i];
-      const NavGrab* next = i + 1 < p.grabs.size() ? &p.grabs[i + 1] : nullptr;
-      if (i == 0 && (!next || next->move != NavGrab::Leap)) {
+    float over;
+    if (p.kind == NavHop::Down) {
+      // Recorded: turning round over the edge into a hang, one hold down after the other, then letting go.
+      float at = 0.55f;
+      h[0] = first.at[0] - first.wall[0] * 0.5f, h[1] = first.at[1] - first.wall[1] * 0.5f, h[2] = p.from[2];
+      say(n++, 0, [&] {
+        let_go(false);
+        std::vector<uint8_t> a;
+        put_aim(a, h, first.wall);
+        climb_msg("80bde8060000000700000000000000803f00ffffffff000000008988083f", a, "0d");
+      });
+      go(h, 0, 0.533f);
+      const float out[3] = {first.at[0] - first.wall[0], first.at[1] - first.wall[1], first.at[2] - 0.8f};
+      say(n++, at, [&] {
+        std::vector<uint8_t> a;
+        put_aim(a, out, first.wall);
+        contact(a, first, -0.25f, 0, false), contact(a, first, 0.25f, 0, false);
+        climb_msg("538c2f080000001f00000000000000803f00ffffffff000000008988083e", a, "0d");
+      });
+      go(out, at, at + 0.133f);
+      at += 0.1f;
+      body(first, h);
+      say(n++, at, [&] {
+        std::vector<uint8_t> a;
+        put_aim(a, h, first.wall);
+        contact(a, first, -0.25f, 0, false), contact(a, first, 0.25f, 0, false);
+        feet(a, first);
+        climb_msg("81bde8060000007f00000000000000803f00ffffffff0000000014c1063e", a, "1df806");
+      });
+      go(h, at, at + 0.133f);
+      at += 0.183f;
+      // Going down was only recorded from hanging by the hands, so that comes first.
+      std::string state = "35281249";
+      say(n++, at, [&] { climb_msg("9fa32d010001007a13cdcc4c3e0000c03f10" + state + "000000000b", {}, ""); });
+      for (size_t i = 1; i < p.grabs.size(); i++) {
+        const NavGrab &g = p.grabs[i], *below = i + 1 < p.grabs.size() ? &p.grabs[i + 1] : nullptr;
+        at += 0.4f;
+        body(g, h);
+        say(n++, at, [&] {
+          std::vector<uint8_t> a;
+          contact(a, g, 0, 0, false), contact(a, g, 0, 0, false);
+          for (int k = 0; k < 2; k++)
+            if (below) contact(a, *below, 0, 0, false);
+            else contact(a, g, 0, 1.2f, true);
+          climb_msg("462812490000007e17000000000000803f60ffffffff00000000", a, "0b462812494728124948281249");
+        });
+        at += 0.35f;
         say(n++, at, [&] {
           std::vector<uint8_t> a;
           put_aim(a, h, g.wall);
-          contact(a, g, 0.23f, 0, false);
-          feet(a, g);
-          climb_msg("13ec71500000007700000000000000803f20ffffffff00000000bcbbbb3e", a, "0d13ec7150");
+          climb_msg("472812490000007b17000000000000803f00ffffffff00000000abaaaa3e", a, "0b");
         });
-        at += next ? 0.05f : 0.17f;
+        go(h, at, at + 0.333f);
+        at += 0.333f;
+        state = "48281249";
+        say(n++, at, [&] { climb_msg("9fa32d010001007a17cdcc4c3e0000c03f10" + state + "000000000b", {}, ""); });
       }
-      if (!next) break;
-      float to[3];
-      body(*next, to);
-      if (next->move == NavGrab::Leap) {
-        say(n++, at, [&] {
-          std::vector<uint8_t> a;
-          contact(a, g, 0.23f, 0, false);
-          feet(a, g);
-          climb_msg("f3eb71500000007600cdcc4c3e0000803f11ffffffff00000000", a, "0d");
-        });
-        at += 0.565f;
-        say(n++, at, [&] {
-          std::vector<uint8_t> a;
-          put_aim(a, to, next->wall);
-          contact(a, *next, -0.23f, 0, false), contact(a, *next, 0.23f, 0, false);
-          feet(a, *next);
-          climb_msg("f2eb71500000007f00000000000000803f60ffffffff000000000000003f", a, "0df3eb7150f2eb7150f1eb7150");
-        });
-        go(to, at, at + 0.5f);
-        at += 0.517f;
-        say(n++, at, [&] { climb_msg("e8f206010000007a00cdcc4c3e0000803f10f1eb7150000000000d", {}, ""); });
-        rested = true;
-      } else if (stands && rested) {
-        at += 0.05f;
-        say(n++, at, [&] {
-          std::vector<uint8_t> a;
-          hands(a, *next, g);
-          climb_msg("ae2812490000007e00000000000000803f60ffffffff00000000", a, "0dae281249af281249b0281249");
-        });
-        at += 0.2f;
-        say(n++, at, [&] {
-          std::vector<uint8_t> a;
-          put_aim(a, to, next->wall);
-          climb_msg("af2812490000007b13000000000000803f00ffffffff00000000cdcccc3e", a, "0b");
-        });
-        go(to, at, at + 0.36f);
-        at += 0.383f;
-        stands = false, state = "b0281249", hand = "0b";
-      } else {
-        // Left and right hand take turns.
-        const bool one = stands, other = !stands && state != "2f281249";
-        const std::string name = one ? "f0725fd6" : other ? "b58870cc" : "b48870cc";
-        state = one || other ? "2f281249" : "35281249", hand = one ? "0b" : "0a";
-        if (one) to[0] += next->wall[1] * 0.12f, to[1] -= next->wall[0] * 0.12f;
-        say(n++, at, [&] {
-          std::vector<uint8_t> a;
-          put_aim(a, to, next->wall);
-          hands(a, *next, g);
-          climb_msg(name + "0000007f13000000000000803f40ffffffff00000000abaa2a3f", a, hand + name + state);
-        });
-        go(to, at, at + 0.6f);
-        at += 0.667f;
-        stands = false;
-      }
-      std::copy(to, to + 3, h);
-    }
-    // Over the edge: with the feet on the wall a quick pull up, else a longer one.
-    const NavGrab& last = p.grabs.back();
-    float over;
-    if (stands) {
-      h[2] = p.to[2];
-      say(n++, at, [&] {
-        std::vector<uint8_t> a;
-        put_aim(a, h, last.wall);
-        climb_msg("c5d206010000007900000000000000c03f00ffffffff00000000abaaaa3e", a, "1dfd01");
+      at += p.grabs.size() > 1 ? 0.25f : 0.4f;
+      say(n++, at, [&] { send_msgs({transition(1, session_time(now_), unhex("060708000223000500000080"))}); });
+      // The fall: 4.2 m in 0.75 s after 0.1 s.
+      const float fall = std::sqrt(std::max(0.05f, h[2] - p.to[2]) / 7.4f), f = std::max(0.0f, std::min(1.0f, (t - at - 0.1f) / fall));
+      for (int k = 0; k < 2; k++) pos[k] += (p.to[k] - pos[k]) * f;
+      pos[2] += (p.to[2] - pos[2]) * f * f;
+      over = at + 0.1f + fall;
+      say(n++, over, [&] {
+        let_go(true);
+        send_msgs({transition(1, session_time(now_), unhex("060a0e08000900000000000000"))});
       });
-      go(h, at, at + 0.32f);
-      go(p.to, at + 0.34f, at + 0.75f);
-      over = at + 0.65f;
+      over -= 0.1f;
     } else {
-      say(n++, at, [&] { climb_msg("9fa32d010001007a13cdcc4c3e0000c03f10" + state + "00000000" + hand, {}, ""); });
-      at += 0.45f;
-      h[0] = last.at[0], h[1] = last.at[1];
-      const float up[3] = {pos[0], pos[1], p.to[2]}, edge[3] = {h[0], h[1], p.to[2]};
+      say(n++, 0, [&] {
+        let_go(false);
+        std::vector<uint8_t> a;
+        put_aim(a, h, first.wall);
+        climb_msg("440000000000000500000000000000803f00ffffffff000000008988083e", a, "0e");
+      });
+      go(h, 0, 0.16f);
+      say(n++, 0.1f, [&] { climb_msg("224100010000000000000000000000803f00ffffffff000000000e", {}, ""); });
+      say(n++, 0.17f, [&] { climb_msg("450000000000000000000000000000803f00ffffffff000000000e", {}, ""); });
+      float at = 0.3f;
+      body(first, h);
       say(n++, at, [&] {
         std::vector<uint8_t> a;
-        put_aim(a, edge, last.wall);
-        climb_msg("af115f030000007904000000000000c03f00ffffffffaf115f039a99193f", a, "0d");
+        put_aim(a, h, first.wall);
+        contact(a, first, -0.23f, 0, false), contact(a, first, 0.23f, 0, false);
+        feet(a, first);
+        climb_msg("14ec71500000007d00000000000000803f00ffffffff00000000bcbbbb3e", a, "2400ff00");
       });
-      go(up, at + 0.07f, at + 0.21f);
-      go(edge, at + 0.21f, at + 0.5f);
-      go(p.to, at + 0.5f, at + 0.8f);
-      over = at + 0.51f;
+      go(h, at, at + 0.36f);
+      at += 0.383f;
+      bool stands = true, rested = false;  // the feet are on the wall; after a leap one hangs still for a moment
+      std::string state, hand;             // what the last reach ended in
+      for (size_t i = 0; i < p.grabs.size(); i++) {
+        const NavGrab& g = p.grabs[i];
+        const NavGrab* next = i + 1 < p.grabs.size() ? &p.grabs[i + 1] : nullptr;
+        if (i == 0 && (!next || next->move != NavGrab::Leap)) {
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            put_aim(a, h, g.wall);
+            contact(a, g, 0.23f, 0, false);
+            feet(a, g);
+            climb_msg("13ec71500000007700000000000000803f20ffffffff00000000bcbbbb3e", a, "0d13ec7150");
+          });
+          at += next ? 0.05f : 0.17f;
+        }
+        if (!next) break;
+        float to[3];
+        body(*next, to);
+        if (next->move == NavGrab::Leap) {
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            contact(a, g, 0.23f, 0, false);
+            feet(a, g);
+            climb_msg("f3eb71500000007600cdcc4c3e0000803f11ffffffff00000000", a, "0d");
+          });
+          at += 0.565f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            put_aim(a, to, next->wall);
+            contact(a, *next, -0.23f, 0, false), contact(a, *next, 0.23f, 0, false);
+            feet(a, *next);
+            climb_msg("f2eb71500000007f00000000000000803f60ffffffff000000000000003f", a, "0df3eb7150f2eb7150f1eb7150");
+          });
+          go(to, at, at + 0.5f);
+          at += 0.517f;
+          say(n++, at, [&] { climb_msg("e8f206010000007a00cdcc4c3e0000803f10f1eb7150000000000d", {}, ""); });
+          rested = true;
+        } else if (next->move == NavGrab::Side) {
+          // Hand over hand along the edge: the hands go first and stay a step apart, the body hangs between them.
+          say(n++, at, [&] { climb_msg("9fa32d010001007a13cdcc4c3e0000c03f10" + state + "00000000" + hand, {}, ""); });
+          at += kSideSettle;
+          const float dx = next->at[0] - g.at[0], dy = next->at[1] - g.at[1];
+          const bool right = dx * g.wall[1] - dy * g.wall[0] > 0;
+          const int steps = nav_side_steps(std::hypot(dx, dy));
+          for (int k = 0; k <= steps; k++) {
+            NavGrab old = g, now = *next;
+            for (int j = 0; j < 3; j++) {
+              float all = next->at[j] - g.at[j];
+              old.at[j] = g.at[j] + all * float(k) / float(steps), now.at[j] = g.at[j] + all * float(std::min(k + 1, steps)) / float(steps);
+            }
+            float a1[3], a2[3], mid[3];
+            body(old, a1), body(now, a2);
+            for (int j = 0; j < 3; j++) mid[j] = (a1[j] + a2[j]) / 2;
+            say(n++, at, [&] {
+              std::vector<uint8_t> a;
+              put_aim(a, mid, g.wall);
+              const NavGrab &l = right ? old : now, &r = right ? now : old;
+              contact(a, l, 0, 0, false), contact(a, r, 0, 0, false), contact(a, l, 0, 1.2f, true), contact(a, r, 0, 1.2f, true);
+              const char* from = k == steps ? (right ? "f267a201" : "f067a201") : k ? (right ? "f367a201" : "f167a201") : right ? "f6059a01" : "f5059a01";
+              climb_msg(std::string(k == steps ? "9fa32d01" : "a2a32d01") + "0001007f17cdcc4c3e0000803f10" + from + "000000008988083f", a, k == 0 || k == steps ? "13ff" : "0b");
+            });
+            go(mid, at, at + kSideStep);
+            at += kSideStep;
+          }
+          say(n++, at, [&] { climb_msg("b68e844a0000007a17000000000000803f00ffffffff000000000b", {}, ""); });
+          at += kSideEnd;
+          state = "35281249", hand = "0b";
+        } else if (g.move == NavGrab::Side) {
+          // Up again from there.
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            hands(a, *next, g);
+            climb_msg("332812490000007e17000000000000803f60ffffffff00000000", a, "0b332812493428124935281249");
+          });
+          at += 0.217f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            put_aim(a, to, next->wall);
+            climb_msg("342812490000007b17000000000000803f00ffffffff00000000cdcccc3e", a, "0b");
+          });
+          go(to, at, at + 0.4f);
+          at += 0.433f;
+          state = "35281249", hand = "0b";
+        } else if (stands && rested) {
+          at += 0.05f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            hands(a, *next, g);
+            climb_msg("ae2812490000007e00000000000000803f60ffffffff00000000", a, "0dae281249af281249b0281249");
+          });
+          at += 0.2f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            put_aim(a, to, next->wall);
+            climb_msg("af2812490000007b13000000000000803f00ffffffff00000000cdcccc3e", a, "0b");
+          });
+          go(to, at, at + 0.36f);
+          at += 0.383f;
+          stands = false, state = "b0281249", hand = "0b";
+        } else {
+          // Left and right hand take turns.
+          const bool one = stands, other = !stands && state != "2f281249";
+          const std::string name = one ? "f0725fd6" : other ? "b58870cc" : "b48870cc";
+          state = one || other ? "2f281249" : "35281249", hand = one ? "0b" : "0a";
+          if (one) to[0] += next->wall[1] * 0.12f, to[1] -= next->wall[0] * 0.12f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            put_aim(a, to, next->wall);
+            hands(a, *next, g);
+            climb_msg(name + "0000007f13000000000000803f40ffffffff00000000abaa2a3f", a, hand + name + state);
+          });
+          go(to, at, at + 0.6f);
+          at += 0.667f;
+          stands = false;
+        }
+        std::copy(to, to + 3, h);
+      }
+      // Over the edge: with the feet on the wall a quick pull up, else a longer one.
+      const NavGrab& last = p.grabs.back();
+      if (stands) {
+        h[2] = p.to[2];
+        say(n++, at, [&] {
+          std::vector<uint8_t> a;
+          put_aim(a, h, last.wall);
+          climb_msg("c5d206010000007900000000000000c03f00ffffffff00000000abaaaa3e", a, "1dfd01");
+        });
+        go(h, at, at + 0.32f);
+        go(p.to, at + 0.34f, at + 0.75f);
+        over = at + 0.65f;
+      } else {
+        if (last.move != NavGrab::Side) {
+          say(n++, at, [&] { climb_msg("9fa32d010001007a13cdcc4c3e0000c03f10" + state + "00000000" + hand, {}, ""); });
+          at += 0.45f;
+        }
+        h[0] = last.at[0], h[1] = last.at[1];
+        const float up[3] = {pos[0], pos[1], p.to[2]}, edge[3] = {h[0], h[1], p.to[2]};
+        say(n++, at, [&] {
+          std::vector<uint8_t> a;
+          put_aim(a, edge, last.wall);
+          climb_msg("af115f030000007904000000000000c03f00ffffffffaf115f039a99193f", a, "0d");
+        });
+        go(up, at + 0.07f, at + 0.21f);
+        go(edge, at + 0.21f, at + 0.5f);
+        go(p.to, at + 0.5f, at + 0.8f);
+        over = at + 0.51f;
+      }
+      say(n++, over, [&] { send_msgs({transition(0, session_time(now_), unhex("071c"))}); });
+      say(n++, over + 0.1f, [&] {
+        let_go(true);
+        send_msgs({transition(1, session_time(now_), unhex("0a0b350300000101"))});
+      });
     }
-    say(n++, over, [&] { send_msgs({transition(0, session_time(now_), unhex("071c"))}); });
-    say(n++, over + 0.1f, [&] {
-      let_go(true);
-      send_msgs({transition(1, session_time(now_), unhex("0a0b350300000101"))});
-    });
     std::copy(pos, pos + 3, &body_.x);
     size_t now_at = 0;
-    while (now_at + 1 < p.grabs.size() && body_.z > p.grabs[now_at].at[2] - 1.0f) now_at++;
+    while (now_at + 1 < p.grabs.size() && (p.kind == NavHop::Down ? body_.z < p.grabs[now_at].at[2] - 1.2f : body_.z > p.grabs[now_at].at[2] - 1.0f)) now_at++;
     body_.fx = p.grabs[now_at].wall[0], body_.fy = p.grabs[now_at].wall[1];
     hop_air_ = t < over + 0.1f;
     body_.speed = hop_air_ ? 0 : kWalkSpeed;

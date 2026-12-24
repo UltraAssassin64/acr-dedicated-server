@@ -287,7 +287,8 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
   // The way up a wall from hold to hold, from the ground at p to a roof whose edge is at `top`; (nx, ny) = away from
   // the wall. All limits are from recorded climbs: the run up the wall ends with the hands 3.8 to 4.35 m above the
   // street, one hand after the other gets 0.6 to 1.4 m further, a leap from the feet up to 3 m. Empty = no way.
-  auto climb = [&](const float* p, const float* top, float nx, float ny) {
+  // wide: also up to 3 m along the edges, to a roof that starts where it comes out: `out` gets that place.
+  auto climb = [&](const float* p, const float* top, float nx, float ny, bool wide, float* over) {
     struct Step {
       NavGrab g;
       float cost;
@@ -296,9 +297,11 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
       bool done = false;
     };
     std::vector<NavGrab> at;
-    std::vector<size_t> seen;
-    for (int cy = -1; cy <= 1; cy++)
-      for (int cx = -1; cx <= 1; cx++) {
+    std::vector<size_t> seen, edge;  // edge: which one each of them is on
+    const float aside = wide ? 3.0f : 0.6f;
+    const int cells = wide ? 2 : 1;
+    for (int cy = -cells; cy <= cells; cy++)
+      for (int cx = -cells; cx <= cells; cx++) {
         auto c = near_hold.find(square(top[0] + 2.0f * float(cx), top[1] + 2.0f * float(cy)));
         if (c == near_hold.end()) continue;
         for (size_t i : c->second) {
@@ -309,21 +312,28 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
           // Along the wall: the edge's piece in reach, and its point nearest to the way up.
           float sa = (e.a[0] - top[0]) * -ny + (e.a[1] - top[1]) * nx, sb = (e.b[0] - top[0]) * -ny + (e.b[1] - top[1]) * nx;
           float lo = std::min(sa, sb), hi = std::max(sa, sb), s = std::max(lo, std::min(hi, 0.0f));
-          float f = hi - lo > 0.01f ? (s - sa) / (sb - sa) : 0.5f;
-          NavGrab h;
-          for (int k = 0; k < 3; k++) h.at[k] = e.a[k] + (e.b[k] - e.a[k]) * f;
-          float depth = (h.at[0] - top[0]) * nx + (h.at[1] - top[1]) * ny;
-          if (std::fabs(s) > 0.6f || std::fabs(depth) > 1.2f) continue;
-          h.place = e.place;
-          h.wall[0] = -e.out[0], h.wall[1] = -e.out[1];
-          h.right = std::min(0.3f, hi - s), h.left = std::min(0.3f, s - lo);  // seen by who faces the wall: +s is to the right
-          at.push_back(h);
+          if (std::fabs(s) > aside) continue;
+          auto add = [&](float s) {
+            float f = hi - lo > 0.01f ? (s - sa) / (sb - sa) : 0.5f;
+            NavGrab h;
+            for (int k = 0; k < 3; k++) h.at[k] = e.a[k] + (e.b[k] - e.a[k]) * f;
+            float depth = (h.at[0] - top[0]) * nx + (h.at[1] - top[1]) * ny;
+            if (std::fabs(depth) > 1.2f) return;
+            h.place = e.place;
+            h.wall[0] = -e.out[0], h.wall[1] = -e.out[1];
+            h.right = std::min(0.3f, hi - s), h.left = std::min(0.3f, s - lo);  // seen by who faces the wall: +s is to the right
+            at.push_back(h), edge.push_back(i);
+          };
+          add(s);
+          for (float way : {0.75f, -0.75f})
+            for (float t = s + way; wide && std::fabs(t) <= aside && t > lo + 0.1f && t < hi - 0.1f; t += way) add(t);
         }
       }
     auto body = [](const NavGrab& h, float up, float* o) { o[0] = h.at[0] - h.wall[0] * 0.5f, o[1] = h.at[1] - h.wall[1] * 0.5f, o[2] = h.at[2] - 1.1f + up; };
     std::vector<Step> steps;
+    auto along = [&](const NavGrab& h) { return (h.at[0] - top[0]) * -ny + (h.at[1] - top[1]) * nx; };
     for (auto& h : at)
-      if (float up = h.at[2] - p[2]; up >= 3.7f && up <= 4.4f) steps.push_back({h, 0, -1, true}), steps.back().g.move = NavGrab::Catch;
+      if (float up = h.at[2] - p[2]; up >= 3.7f && up <= 4.4f && std::fabs(along(h)) <= 0.6f) steps.push_back({h, 0, -1, true}), steps.back().g.move = NavGrab::Catch;
     std::vector<NavGrab> way;
     for (;;) {
       int best = -1;
@@ -332,26 +342,78 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
       if (best < 0) return way;
       steps[size_t(best)].done = true;
       const Step now = steps[size_t(best)];
-      if (now.g.at[2] > top[2] - 0.35f) {
+      if (wide && now.cost > 12) return way;
+      if (now.g.at[2] > top[2] - 0.35f && (!wide || [&] {
+            float x = now.g.at[0] + now.g.wall[0] * 0.5f, y = now.g.at[1] + now.g.wall[1] * 0.5f;
+            int t = nav_locate(&g, x, y, now.g.at[2], 0.5f, false);
+            if (t < 0) return false;
+            over[0] = x, over[1] = y, over[2] = nav_height_in(&g, t, x, y);
+            return std::fabs(over[2] - top[2]) < 0.3f;
+          }())) {
         for (int i = best; i >= 0; i = steps[size_t(i)].from) way.push_back(steps[size_t(i)].g);
         std::reverse(way.begin(), way.end());
         return way;
       }
+      size_t mine = 0;
+      for (size_t i = 0; wide && i < at.size(); i++)
+        if (!std::memcmp(at[i].at, now.g.at, sizeof now.g.at)) mine = i;
       for (auto& h : at) {
         float up = h.at[2] - now.g.at[2], away = std::hypot(h.at[0] - now.g.at[0], h.at[1] - now.g.at[1]);
         bool reach = up >= 0.55f && up <= 1.4f && away < 0.5f, leap = now.feet && up > 1.4f && up <= 3.0f && away < 0.5f;
-        if (!reach && !leap) continue;
+        // Sideways only hanging by the hands: that's how it was recorded.
+        bool side = wide && !now.feet && now.g.move == NavGrab::Reach && away > 0.3f && edge[size_t(&h - at.data())] == edge[mine];
+        if (!reach && !leap && !side) continue;
         // About its seconds. Players leap less often than they reach, and hardly twice.
-        float cost = now.cost + (!leap ? 0.67f : now.g.move == NavGrab::Leap ? 2.8f : 1.5f) + away * 0.2f, a[3], b[3];
+        float cost = now.cost + (side ? nav_side_time(away) : !leap ? 0.67f : now.g.move == NavGrab::Leap ? 2.8f : 1.5f) + away * 0.2f, a[3], b[3];
         auto known = std::find_if(steps.begin(), steps.end(), [&](const Step& x) { return x.feet == leap && !std::memcmp(x.g.at, h.at, sizeof h.at); });
         if (known != steps.end() && (known->done || known->cost <= cost)) continue;
-        body(now.g, 0.3f, a), body(h, 1.6f, b);
+        body(now.g, 0.3f, a), body(h, side ? 0.3f : 1.6f, b);
         if (s.hit(a, b)) continue;
         Step n{h, cost, best, leap};
-        n.g.move = leap ? NavGrab::Leap : NavGrab::Reach;
+        n.g.move = side ? NavGrab::Side : leap ? NavGrab::Leap : NavGrab::Reach;
         if (known != steps.end()) *known = n;
         else steps.push_back(n);
       }
+    }
+  };
+  // Over the edge at `top` and down the wall to where a drop to the ground at p is no higher than recorded ones.
+  auto down = [&](const float* p, const float* top, float nx, float ny) {
+    std::vector<NavGrab> way;
+    float z = top[2] + 0.2f, side = 0;
+    for (;;) {
+      if (!way.empty() && way.back().at[2] - 1.1f - p[2] < 4.4f) return way;
+      const bool first = way.empty();
+      NavGrab best;
+      float most = 9;
+      for (int cy = -1; cy <= 1; cy++)
+        for (int cx = -1; cx <= 1; cx++) {
+          auto c = near_hold.find(square(top[0] + 2.0f * float(cx), top[1] + 2.0f * float(cy)));
+          if (c == near_hold.end()) continue;
+          for (size_t i : c->second) {
+            const Hold& e = holds[i];
+            if (e.out[0] * nx + e.out[1] * ny < 0.8f) continue;
+            float sa = (e.a[0] - top[0]) * -ny + (e.a[1] - top[1]) * nx, sb = (e.b[0] - top[0]) * -ny + (e.b[1] - top[1]) * nx;
+            float lo = std::min(sa, sb), hi = std::max(sa, sb), at = std::max(lo, std::min(hi, side)), f = hi - lo > 0.01f ? (at - sa) / (sb - sa) : 0.5f;
+            NavGrab h;
+            for (int k = 0; k < 3; k++) h.at[k] = e.a[k] + (e.b[k] - e.a[k]) * f;
+            float below = z - h.at[2], depth = (h.at[0] - top[0]) * nx + (h.at[1] - top[1]) * ny;
+            if (std::fabs(at - side) > 0.45f || std::fabs(at) > 0.8f || below < (first ? 0.0f : 0.95f) || below > (first ? 0.45f : 1.45f)) continue;
+            if (std::fabs(first ? depth : (h.at[0] - way.back().at[0]) * nx + (h.at[1] - way.back().at[1]) * ny) > (first ? 0.8f : 0.45f)) continue;
+            // As far down as goes; the first one is the roof's own edge.
+            float cost = std::fabs(at - side) + (first ? std::fabs(depth) + below : 1.45f - below);
+            if (cost >= most) continue;
+            h.move = first ? NavGrab::Catch : NavGrab::Reach;
+            h.place = e.place;
+            h.wall[0] = -e.out[0], h.wall[1] = -e.out[1];
+            h.right = std::min(0.3f, hi - at), h.left = std::min(0.3f, at - lo);
+            float a[3] = {h.at[0] + e.out[0] * 0.5f, h.at[1] + e.out[1] * 0.5f, z}, b[3] = {a[0], a[1], h.at[2] - 1.0f};
+            if (s.hit(a, b)) continue;
+            most = cost, best = h;
+          }
+        }
+      if (most == 9) return std::vector<NavGrab>();
+      way.push_back(best);
+      z = best.at[2], side = (best.at[0] - top[0]) * -ny + (best.at[1] - top[1]) * nx;
     }
   };
   for (size_t i = 0; i + 6 <= g.border.size(); i += 6) {
@@ -408,13 +470,18 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
               continue;
             }
             if (high <= kDrop) add(NavHop::Drop, from, top, t, low);
+            else if (auto way = down(low, e, nx, ny); !way.empty() && r > 0.6f) add(NavHop::Down, from, top, t, low)->grabs = std::move(way);
             if (r > 1.5f) continue;
             if (high <= kStep) {
               add(NavHop::Step, t, low, from, top);
             } else {
               bool run = high >= kRunLow && high <= kRunHigh;
               std::vector<NavGrab> grabs;
-              if (!run && !holds.empty()) grabs = climb(low, e, nx, ny);
+              float over2[3] = {top[0], top[1], top[2]};
+              if (!run && !holds.empty()) {
+                grabs = climb(low, e, nx, ny, false, over2);
+                if (grabs.empty()) grabs = climb(low, e, nx, ny, true, over2);
+              }
               if (!run && grabs.empty()) continue;
               // The wall is straight ahead a metre above the ground; one to run up without holds, to near its top.
               float n[3], n2[3], at, chest[3] = {x, y, z + 1.0f}, wall[3] = {x - nx * (r + 0.6f), y - ny * (r + 0.6f), z + 1.0f};
@@ -430,7 +497,9 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
                 if ((ft = nav_locate(&g, foot2[0], foot2[1], z, 0.5f, false)) >= 0) break;
               }
               if (ft < 0) continue;
-              NavHop* h = add(run ? NavHop::Run : NavHop::Climb, ft, foot2, from, top);
+              const int roof = nav_locate(&g, over2[0], over2[1], over2[2], 0.5f, false);
+              if (roof < 0) continue;
+              NavHop* h = add(run ? NavHop::Run : NavHop::Climb, ft, foot2, roof, over2);
               h->grabs = std::move(grabs);
               h->wall[0] = -n[0] / hl, h->wall[1] = -n[1] / hl;
             }

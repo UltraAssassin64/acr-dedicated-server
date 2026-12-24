@@ -43,6 +43,8 @@ RUNS = {
     "is teleported near the host": ({"MAP": "1", "BRING": "1", "HOST_AT": "-40,-40,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes a lift to a roof": ({"FIGHT": "kill", "BUILDING": "lift", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps from a roof into hay": ({"FIGHT": "kill", "BUILDING": "hay", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "climbs along an edge to where it goes on up": ({"FIGHT": "kill", "BUILDING": "side", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "climbs down from a roof and drops": ({"FIGHT": "kill", "BUILDING": "down", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -92,13 +94,13 @@ def flat_map(path, size=30, step=4.0):
         f.write("link 0 0 e8 " + struct.pack("<6H", ground, 0, 1, 0, 1, 1).hex() + "\n")
 
 
-TOWER, LEAP = (4.2, 5.4, 6.6, 7.9), (4.2, 6.9, 8.0)
+TOWER, LEAP, DOWN = (4.2, 5.4, 6.6, 7.9), (4.2, 6.9, 8.0), (8.0, 6.8, 5.5)
 
 
 def add_building(path, kind):
     """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
     house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. tower: the same, 8 m high with
-    holds at TOWER's heights. hay: a beam to leap from into hay. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
+    holds at TOWER's heights. side: the same, 1.5 m along the second one. down: a way down only, at DOWN's heights. hay: a beam to leap from into hay. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
     6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
@@ -127,9 +129,19 @@ def add_building(path, kind):
             ground = 2 * (y * 30 + x) + ((fy + 60) % 4 > (fx + 60) % 4)
             roof = first + (ty > tx)
             grabs, last = "", 0
-            for z in {"tower": TOWER, "leap": LEAP}.get(kind, ()):
-                grabs += " %d 0 %g %g %g %d %d 0.3 0.3" % (0 if not last else 2 if z - last > 1.4 else 1, -6 * dx, -6 * dy, z, dx, dy)
+            if kind == "down":
+                grabs = "".join(" %d 0 %g %g %g %d %d 0.3 0.3" % (k > 0, -6 * dx, -6 * dy, z, dx, dy) for k, z in enumerate(DOWN))
+                f.write("hop 7 %d %d %g %g 8 %g %g 0 %d %d%s\n" % (roof, ground, tx, ty, -6.9 * dx, -6.9 * dy, dx, dy, grabs))
+                continue
+            sx = sy = 0
+            for z in {"tower": TOWER, "leap": LEAP, "side": TOWER}.get(kind, ()):
+                grabs += " %d 0 %g %g %g %d %d 0.3 0.3" % (0 if not last else 2 if z - last > 1.4 else 1, -6 * dx + sx, -6 * dy + sy, z, dx, dy)
                 last = z
+                if kind == "side" and z == TOWER[1]:
+                    sx, sy = -1.5 * dy, 1.5 * dx
+                    grabs += " 3 0 %g %g %g %d %d 0.3 0.3" % (-6 * dx + sx, -6 * dy + sy, z, dx, dy)
+            tx, ty = tx + sx, ty + sy
+            roof = first + (ty > tx)
             if kind == "lift":  # its own first axis along the wall, its second one away from it
                 ax, ay = dy * -1, dx
                 grabs = " 9fcfe211 %g %g 0 %d %d" % (-6.9 * dx, -6.9 * dy, ax, ay)
@@ -154,7 +166,7 @@ def check_building(log, env):
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
         if env["BUILDING"] != "walls":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay", "down") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
@@ -183,18 +195,21 @@ def check_building(log, env):
     names = [a[13:17].hex() for _, a in moves]
     want = {"house": ["44000000", "22410001", "45000000", "c2cf0601"],
             "tower": ["44000000", "22410001", "45000000", "14ec7150", "13ec7150", "f0725fd6", "b48870cc", "b58870cc", "9fa32d01", "af115f03"],
+            "side": ["44000000", "22410001", "45000000", "14ec7150", "13ec7150", "f0725fd6", "9fa32d01", "a2a32d01", "a2a32d01", "9fa32d01", "b68e844a", "33281249", "34281249", "b58870cc", "9fa32d01", "af115f03"],
+            "down": ["80bde806", "538c2f08", "81bde806", "9fa32d01", "46281249", "47281249", "9fa32d01", "46281249", "47281249", "9fa32d01"],
             "leap": ["44000000", "22410001", "45000000", "14ec7150", "f3eb7150", "f2eb7150", "e8f20601", "ae281249", "af281249", "9fa32d01", "af115f03"]}.get(env["BUILDING"], [])
     if names[:len(want)] != want:
         out["should have climbed the wall as recorded: %s" % names] = 1
     # What a player's climb looks like: how long each move's data is, and the hands on the holds.
     sizes = {"44000000": 43, "22410001": 27, "45000000": 27, "14ec7150": 102, "13ec7150": 89, "f0725fd6": 107, "b48870cc": 107, "b58870cc": 107, "f3eb7150": 69,
-             "f2eb7150": 111, "e8f20601": 27, "ae281249": 95, "af281249": 43, "9fa32d01": 27, "af115f03": 43, "c5d20601": 45, "c2cf0601": 44}
+             "f2eb7150": 111, "e8f20601": 27, "ae281249": 95, "af281249": 43, "9fa32d01": 27, "af115f03": 43, "c5d20601": 45, "c2cf0601": 44, "a2a32d01": 100, "b68e844a": 27, "33281249": 95, "34281249": 43, "46281249": 95, "47281249": 43,
+             "80bde806": 43, "538c2f08": 71, "81bde806": 101}
     for name, (_, a) in zip(names, moves):
-        if len(a) - 13 != sizes.get(name):
+        if len(a) - 13 != (100 if name == "9fa32d01" and a[20] == 0x7f else 99 if name == "a2a32d01" and a[-1] == 0x0b else sizes.get(name)):
             out["move %s is %d bytes long" % (name, len(a) - 13)] = 1
-    holds = {"tower": TOWER, "leap": LEAP}.get(env["BUILDING"], ())
+    holds = {"tower": TOWER, "leap": LEAP, "side": TOWER, "down": DOWN}.get(env["BUILDING"], ())
     for name, (_, a) in zip(names, moves):
-        at = {"14ec7150": 42, "13ec7150": 42, "f0725fd6": 42, "b48870cc": 42, "b58870cc": 42, "f2eb7150": 42, "f3eb7150": 26, "ae281249": 26}.get(name) if holds else None
+        at = {"14ec7150": 42, "13ec7150": 42, "f0725fd6": 42, "b48870cc": 42, "b58870cc": 42, "f2eb7150": 42, "f3eb7150": 26, "ae281249": 26, "a2a32d01": 42, "33281249": 26, "46281249": 26, "538c2f08": 42, "81bde806": 42}.get(name) if holds else None
         while at and at + 27 <= len(a) and a[13 + at + 13] in (1, 2):
             x, y, z = (v / 100 for v in struct.unpack_from("<3h", a, 13 + at))
             x, y, z = 1 - y, 2 + x, 3 + z  # out of the object's own axes
