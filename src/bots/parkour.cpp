@@ -123,4 +123,129 @@ std::vector<uint8_t> leap_land(const HayPlace& hay, const float* from) {
 
 std::vector<uint8_t> leap_in_hay() { return {0x18, 0x02}; }
 
+// ---- corner lantern ----
+
+namespace {
+
+// After the hands' place: seconds, metres along the new way, metres along the old one.
+const Air kTurn[] = {{0, 0, 0},           {0.11f, 0.09f, 0.62f}, {0.21f, 0.25f, 1.23f}, {0.31f, 0.65f, 1.85f}, {0.42f, 1.08f, 2.18f},
+                     {0.52f, 1.44f, 2.13f}, {0.62f, 1.74f, 1.84f}, {0.72f, 1.91f, 1.32f}, {0.81f, 2.08f, 0.86f}};
+// Seconds, metres on, height (the body hangs at 0).
+const Air kFar[] = {{0, 0, 0.07f},        {0.04f, 0.27f, 0.14f}, {0.14f, 0.99f, 0.32f}, {0.24f, 1.56f, 0.62f}, {0.34f, 2.07f, 1.14f},
+                    {0.44f, 2.59f, 1.60f}, {0.54f, 3.14f, 1.86f}, {0.64f, 3.73f, 1.95f}, {0.74f, 4.37f, 1.79f}, {0.84f, 5.04f, 1.42f},
+                    {0.94f, 5.80f, 0.94f}, {1.04f, 6.42f, 0.47f}, {1.14f, 7.04f, -0.08f}, {1.24f, 7.66f, -0.73f}, {1.34f, 8.28f, -1.47f},
+                    {1.44f, 8.90f, -2.31f}, {1.54f, 9.52f, -3.26f}, {1.6f, 9.96f, -3.81f}};
+constexpr float kFarOnward = 6.2f, kFarFall = 9.6f;  // m/s from there on
+
+template <size_t N>
+void air_at(const Air (&a)[N], float t, float* on, float* z) {
+  size_t i = 1;
+  while (i + 1 < N && a[i].t < t) i++;
+  const float f = std::max(0.0f, std::min(1.0f, (t - a[i - 1].t) / (a[i].t - a[i - 1].t)));
+  *on = mix(a[i - 1].on, a[i].on, f), *z = mix(a[i - 1].z, a[i].z, f);
+}
+
+// The hands' place in the lantern's axes, up, and the way from the lantern to where one comes from in both.
+void put_lantern(Bytes& m, const HayPlace& l, const float* from) {
+  float d[2] = {from[0] - l.at[0], from[1] - l.at[1]};
+  const float n = std::max(0.01f, std::hypot(d[0], d[1]));
+  d[0] /= n, d[1] /= n;
+  m.at(kLanternOut, 0, -kLanternDown).way(0, 0, 1).way(d[0], d[1], 0);
+  m.way(d[0] * l.x[0] + d[1] * l.x[1], d[1] * l.x[0] - d[0] * l.x[1], 0);
+}
+
+}  // namespace
+
+void lantern_hands(const HayPlace& l, float* out) {
+  out[0] = l.at[0] + l.x[0] * kLanternOut, out[1] = l.at[1] + l.x[1] * kLanternOut, out[2] = l.at[2] - kLanternDown;
+}
+
+void turn_place(float t, const float* hands, const float* in, const float* on, const float* beam, float* out) {
+  float a, b;
+  air_at(kTurn, t, &a, &b);
+  for (int k = 0; k < 2; k++) out[k] = hands[k] + on[k] * a + in[k] * b;
+  out[2] = hands[2] - kLanternBody;
+  if (t <= kTurnLeave) return;
+  const float f = std::min(1.0f, (t - kTurnLeave) / (kTurnLand - kTurnLeave));
+  for (int k = 0; k < 3; k++) out[k] = mix(out[k], beam[k], f);
+}
+
+void far_place(float t, const float* hands, const float* in, float* out) {
+  float on, z;
+  air_at(kFar, t, &on, &z);
+  if (const float more = t - kFar[sizeof kFar / sizeof *kFar - 1].t; more > 0) on += more * kFarOnward, z -= more * kFarFall;
+  for (int k = 0; k < 2; k++) out[k] = hands[k] + in[k] * on;
+  out[2] = hands[2] - kLanternBody + z;
+}
+
+float far_time(float drop) {
+  const float z = kLanternBody - drop;
+  constexpr size_t n = sizeof kFar / sizeof *kFar;
+  for (size_t i = 8; i < n; i++)
+    if (kFar[i].z <= z) return mix(kFar[i - 1].t, kFar[i].t, std::max(0.0f, (kFar[i - 1].z - z) / (kFar[i - 1].z - kFar[i].z)));
+  return kFar[n - 1].t + (kFar[n - 1].z - z) / kFarFall;
+}
+
+std::vector<uint8_t> beam_jump(const EdgePoint& p) {
+  const float w[3] = {p.at[0] - p.m[9], p.at[1] - p.m[10], p.at[2] - p.m[11]};
+  auto in = [&](const float* v, int k) { return v[0] * p.m[k * 3] + v[1] * p.m[k * 3 + 1] + v[2] * p.m[k * 3 + 2]; };
+  const float out[3] = {p.out[0], p.out[1], 0};
+  Bytes m;
+  m.raw({0x04, 0x47, 0x02, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 0x80, 0}).at(p.at[0], p.at[1], p.at[2]).at(in(w, 0), in(w, 1), in(w, 2));
+  m.way(0, 0, 1).way(out[0], out[1], 0).way(in(out, 0), in(out, 1), in(out, 2)).raw({2, p.end ? 0x10 : 8, 1, 0, 0, 0, 0}).id(p.id);
+  m.zeros(33).raw({1, 1}).zeros(9);
+  return m.b;
+}
+
+std::vector<uint8_t> beam_reached(const EdgePoint& p) {
+  Bytes m;
+  m.raw({0x06, 0x09, 0x18, 0x45, 0, 0, 8, 0, 1}).at(p.at[0], p.at[1], p.at[2]).way(p.out[0], p.out[1], 0).raw({0}).id(p.id).raw({1}).zeros(44);
+  return m.b;
+}
+
+std::vector<uint8_t> beam_stand(const float* at, const float* a, const float* b) {
+  const float dx = b[0] - a[0], dy = b[1] - a[1], l = std::max(0.01f, std::hypot(dx, dy));
+  Bytes m;
+  m.raw({0x0a, 0x0a, 0x09, 0x31, 0, 4}).at(at[0], at[1], at[2]).at(dx / l, dy / l, 0).at(a[0], a[1], a[2]).at(b[0], b[1], b[2]);
+  return m.b;
+}
+
+std::vector<uint8_t> beam_off(const float* to) {
+  Bytes m;
+  m.raw({0x0a, 0x29, 0x02, 0x07, 0x67, 0, 5, 0x15}).at(to[0], to[1], to[2]).zeros(21).raw({1, 1, 1}).zeros(8);
+  m.raw({0x16, 1, 0, 0, 0, 0x15}).zeros(33).raw({1, 1}).zeros(9).raw({0x16, 0, 0, 0, 0x80, 0, 0});
+  return m.b;
+}
+
+std::vector<uint8_t> lantern_grab(const HayPlace& l, const float* from, bool on_beam) {
+  float hands[3];
+  lantern_hands(l, hands);
+  Bytes m;
+  if (on_beam) m.raw({0x0a, 0x29, 0x02});
+  else m.raw({0x0a, 0x07});
+  m.raw({0x07, 0x67, 0, 5, 0x15}).at(hands[0], hands[1], hands[2]);
+  put_lantern(m, l, from);
+  m.raw({1, 1, 0, 0, 4, 0, 0}).id(l.id).raw({0x16, 0, 0, 4, 0, 0x15}).zeros(33).raw({1, 1}).zeros(9).raw({0x16, 0, 0, 0, 0x80, 0, 0});
+  return m.b;
+}
+
+std::vector<uint8_t> lantern_leave(const float* aim, const float* on) {
+  Bytes m;
+  m.raw({0x06, 0x0d, 0x34, 0x0a, 0, 0xe5});
+  for (int k = 0; k < 3; k++) {
+    const uint16_t v = uint16_t(int16_t(std::lround(aim[k] * 100)));
+    m.raw({v & 0xff, v >> 8});
+  }
+  m.way(-on[0], -on[1], 0);
+  return m.b;
+}
+
+std::vector<uint8_t> lantern_far(const HayPlace& l, const float* from, const float* in) {
+  Bytes m;
+  m.raw({0x06, 0x0c, 0x33, 0x2d, 0}).at(from[0] + in[0] * kFarOn, from[1] + in[1] * kFarOn, from[2]);
+  put_lantern(m, l, from);
+  m.raw({1, 1, 1}).zeros(8).raw({1});
+  return m.b;
+}
+
 }  // namespace acr::bots

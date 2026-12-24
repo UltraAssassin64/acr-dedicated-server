@@ -275,6 +275,22 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
     for (const char* kind : {"HayCart", "HayStack", "FlowerStack"}) hay |= name.find(kind) != std::string::npos;
     read_parkour(cls, id, name, b, m);
     size_t at = find_u32(b, kEntityGroup, 0);
+    if (at != std::string::npos && name.find("CornerSpinBeam") != std::string::npos) {
+      // The hands go to a place in the axes of the part that hangs right at the group's own place.
+      Reader r{b, at + 4 + 12 * 4};
+      const float gx = r.f32(), gy = r.f32(), gz = r.f32();
+      float best = 0.5f;
+      HayPlace l;
+      for (size_t part = at + 4 + 64; r.ok && (part = find_u32(b, kEntity, part)) != std::string::npos; part += 4) {
+        Reader p{b, part + 4};
+        float v[16];
+        for (float& f : v) f = p.f32();
+        if (!p.ok || v[15] != 1 || std::fabs(v[0] * v[0] + v[1] * v[1] - 1) > 0.02f) continue;
+        const float d = std::hypot(std::hypot(v[12] - gx, v[13] - gy), v[14] - gz);
+        if (d < best) best = d, l = {id, {v[12], v[13], v[14]}, {v[0], v[1]}};
+      }
+      if (l.id) m.lanterns.push_back(l);
+    }
     if ((!breaker && !hay) || at == std::string::npos) return;
     Reader r{b, at + 4 + 12 * 4};  // a 4 x 4 matrix, the position in its last row
     float x = r.f32(), y = r.f32(), z = r.f32();
@@ -593,8 +609,10 @@ static int add_levels(ForgeMap* m) {
   if (!all.parse(m->dump + roofs_text(roofs))) return 0;
   auto ways = [&](const NavGraph& g) {
     auto hops = find_hops(g, solids, m->holds), lifts = find_lifts(g, solids, m->lifts), leaps = find_leaps(g, solids, m->beams, m->hays);
+    auto lanterns = find_lanterns(g, solids, m->lanterns, m->holds);
     hops.insert(hops.end(), lifts.begin(), lifts.end());
     hops.insert(hops.end(), leaps.begin(), leaps.end());
+    hops.insert(hops.end(), lanterns.begin(), lanterns.end());
     return hops;
   };
   std::vector<bool> in = nav_reached(*all.graph(), ways(*all.graph()));

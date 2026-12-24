@@ -36,14 +36,18 @@ struct NavPlace {
 
 struct NavHop {
   // Up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope, off a beam into hay, over
-  // the edge and down from hold to hold until one can drop.
-  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap, Down };
+  // the edge and down from hold to hold until one can drop, onto a beam and round a corner lantern to the next beam and off
+  // it, or past the lantern in one long jump.
+  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap, Down, Turn, Far };
+  bool by_object() const { return kind == Lift || kind == Leap || kind == Turn || kind == Far; }
   uint8_t kind = Step;
   int a = -1, b = -1;  // the triangles
   float from[3] = {}, to[3] = {};
   float wall[2] = {};  // Run, Climb: which way the wall is
-  std::vector<NavGrab> grabs;  // Climb, Down: every hold on the way
-  uint32_t lift = 0;           // Lift: its object's id, place and first axis (`wall` = which way one jumps at it). Leap: the hay's
+  // Climb, Down: every hold on the way. Turn, Far: where one lands on the beam, where one runs off it (wall = which way),
+  // and for a turn where one lands on the next beam (wall = which way one comes). left, right = to the beam's ends there.
+  std::vector<NavGrab> grabs;
+  uint32_t lift = 0;           // Lift: its object's id, place and first axis (`wall` = which way one jumps at it). Leap: the hay's. Turn, Far: the lantern's
   float lift_at[3] = {}, lift_x[2] = {};
   float beam[3] = {};          // Leap: the root of the beam; `wall` = which way it points
 };
@@ -752,6 +756,7 @@ inline float nav_hop_metres(const NavHop& p) {
   }
   if (p.kind == NavHop::Down && !p.grabs.empty())
     return across + (1.5f + 1.07f * float(p.grabs.size() - 1) + std::sqrt(std::max(0.0f, p.grabs.back().at[2] - 1.1f - p.to[2]) / 9)) * 4.5f;
+  if ((p.kind == NavHop::Turn || p.kind == NavHop::Far) && p.grabs.size() > 1) return (p.kind == NavHop::Turn ? 4.6f : 4.0f) * 4.5f + high;
   if (p.kind == NavHop::Lift) return across + 2.6f * 4.5f;
   if (p.kind == NavHop::Leap) return (3.2f + std::sqrt(std::max(0.0f, high) / 6)) * 4.5f;  // over the beam, the fall, the hay and out of it
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);

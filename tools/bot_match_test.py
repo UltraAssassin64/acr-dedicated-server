@@ -45,6 +45,8 @@ RUNS = {
     "leaps from a roof into hay": ({"FIGHT": "kill", "BUILDING": "hay", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs along an edge to where it goes on up": ({"FIGHT": "kill", "BUILDING": "side", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs down from a roof and drops": ({"FIGHT": "kill", "BUILDING": "down", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "swings round a corner lantern": ({"FIGHT": "kill", "BUILDING": "turn", "HOST_AT": "2,24,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "jumps far past a corner lantern": ({"FIGHT": "kill", "BUILDING": "far", "HOST_AT": "7,26,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -100,7 +102,8 @@ TOWER, LEAP, DOWN = (4.2, 5.4, 6.6, 7.9), (4.2, 6.9, 8.0), (8.0, 6.8, 5.5)
 def add_building(path, kind):
     """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
     house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. tower: the same, 8 m high with
-    holds at TOWER's heights. side: the same, 1.5 m along the second one. down: a way down only, at DOWN's heights. hay: a beam to leap from into hay. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
+    holds at TOWER's heights. side: the same, 1.5 m along the second one. down: a way down only, at DOWN's heights.
+    turn, far: a lantern at a corner with a beam on both sides, and the way down round it or past it. hay: a beam to leap from into hay. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
     6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
@@ -122,6 +125,12 @@ def add_building(path, kind):
         if kind == "hay":  # a beam at the east side, a cart 5 m ahead of its end and a little to the side: the only way down
             tri = lambda x, y: 2 * (int((y + 60) // 4) * 30 + int((x + 60) // 4)) + ((y + 60) % 4 > (x + 60) % 4)
             f.write("hop 6 %d %d 5.6 0 8 14.5 1 0 1 0 a47f6e75 12.5 1 0 0 -1 6 0 8\n" % (first + 0, tri(14.5, 1)))
+            return
+        if kind in ("turn", "far"):
+            tri = lambda x, y: 2 * (int((y + 60) // 4) * 30 + int((x + 60) // 4)) + ((y + 60) % 4 > (x + 60) % 4)
+            x, y = (2.5, 10) if kind == "turn" else (7, 17.7)
+            f.write("hop %d %d %d 5.5 1 8 %g %g 0 0 1 06c5ada4 6 6 9 0.70711 0.70711 1 0 7 2.35 5.3 0 1 1 1 1 0 7 2.5 5.3 0 1 1 1%s\n" % (
+                8 if kind == "turn" else 9, first, tri(x, y), x, y, " 1 0 2.5 7 5.3 -1 0 1 1" if kind == "turn" else ""))
             return
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             fx, fy, tx, ty = -6.5 * dx, -6.5 * dy, -5.6 * dx, -5.6 * dy
@@ -166,7 +175,7 @@ def check_building(log, env):
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
         if env["BUILDING"] != "walls":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay", "down") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay", "down", "turn", "far") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
@@ -179,6 +188,19 @@ def check_building(log, env):
         want = [("2e0001", "0434", -14), ("090002", "0a29", -11), ("730003", "0a29", 0), ("370001", "060b", 16), ("080000", "1802", 24), ("1d0001", "180f", 30), ("080000", "1811", 35)]
         if len(got) != 7 or any(g[:2] != w[:2] or abs(g[2] - w[2]) > (1 if i < 5 else 7) for i, (g, w) in enumerate(zip(got, want))):
             out["a leap of faith goes differently: %s" % got] = 1
+        return out
+    if env["BUILDING"] in ("turn", "far"):
+        # Recorded: the same, from the grab on.
+        steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+        off = next((i for i, (_, a) in enumerate(steps) if "0767000515" in a[12:20].hex()), 0)
+        got = [(a[4:7].hex(), a[12:14].hex(), round((ms - steps[off][0]) / 100)) for ms, a in steps[max(0, off - 2):off + 8]]
+        if env["BUILDING"] == "turn":
+            want = [("6c0001", "0447", -9), ("500001", "0609", -1), ("720001", "0a07", 0), ("080000", "060d", 7), ("150001", "060d", 15), ("080000", "060e", 19),
+                    ("3c0001", "0a0a", 21), ("090002", "0a29", 23), ("730003", "0a29", 27), ("130001", "060a", 38)]
+        else:
+            want = [("3c0001", "0a0a", -4), ("090002", "0a29", -2), ("730003", "0a29", 0), ("380001", "060c", 7), ("130001", "060a", 24)]
+        if [g[:2] for g in got[:len(want)]] != [w[:2] for w in want] or any(abs(g[2] - w[2]) > 2 for g, w in zip(got, want)):
+            out["a corner lantern goes differently: %s" % got] = 1
         return out
     if env["BUILDING"] == "lift":
         # Recorded: length, type and state of each step, and its time after the cut.

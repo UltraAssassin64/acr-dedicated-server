@@ -839,29 +839,73 @@ static void test_levels() {
   CHECK(with(roofs, lifts) && m.graph()->hops.size() == 3 && m.graph()->hops[0].lift == 0x9fcfe211 && std::fabs(m.graph()->hops[0].lift_x[0] + 1) < 0.01f);
 }
 
+// Same bytes as a recorded message, but the last digits of the floats at these places and of directions.
+static bool like(const std::vector<uint8_t>& a, const char* recorded, std::initializer_list<size_t> floats) {
+  auto b = acr::bots::unhex(recorded);
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size();) {
+    if (std::find(floats.begin(), floats.end(), i) != floats.end()) {
+      float x, y;
+      std::memcpy(&x, &a[i], 4), std::memcpy(&y, &b[i], 4);
+      if (!(std::fabs(x - y) < 0.05f)) return false;
+      i += 4;
+    } else if (std::abs(int(int8_t(a[i])) - int(int8_t(b[i]))) > 2) {
+      return false;
+    } else {
+      i++;
+    }
+  }
+  return true;
+}
+
+// Corner lanterns against the recorded ones, all round the same corner.
+static void test_lantern() {
+  using namespace acr::bots;
+  const HayPlace lantern{0x06c5ada4, {-15.9744f, -39.0121f, 11.9235f}, {-0.70711f, -0.70711f}};
+  const float y[2] = {0, -1}, x[2] = {1, 0}, back[2] = {-1, 0}, first[3] = {-16.48f, -35.72f, 7.81f}, second[3] = {-12, -39.91f, 8.31f};
+  float hands[3];
+  lantern_hands(lantern, hands);
+  CHECK(std::fabs(hands[0] + 16.97f) < 0.01f && std::fabs(hands[1] + 40.01f) < 0.01f && std::fabs(hands[2] - 10.42f) < 0.01f);
+  const std::string zeros(66, '0'), tail = zeros + "010100000000000000000016000000800000";
+  CHECK(like(lantern_grab(lantern, first, false),
+             ("0a07076700051548cb87c1830b20c296c82641f07ab43f000000000000c0bf00007fed7d00b59a0001010000040000a4adc506160000040015" + tail).c_str(), {7, 11, 15, 19, 23, 27}));
+  CHECK(like(lantern_grab(lantern, second, true),
+             ("0a2902076700051548cb87c1830b20c296c82641f07ab43f000000000000c0bf00007f7be400bd6b0001010000040000a4adc506160000040015" + tail).c_str(), {8, 12, 16, 20, 24, 28}));
+  const float aim[3] = {-12.07f, -39.91f, 8.31f};
+  CHECK(like(lantern_leave(aim, x), "060d340a00e549fb69f03f03810000", {}));
+  CHECK(like(lantern_far(lantern, second, back), "060c332d000000c0c17ba81fc24af80441f07ab43f000000000000c0bf00007f7be400bd6b00010101000000000000000001"
+             , {5, 9, 13, 17, 21, 25}));
+  const float a[3] = {-12, -39.046f, 8.31f}, b[3] = {-12, -40.9995f, 8.31f};
+  CHECK(like(beam_stand(second, a, b), "0a0a09310004000040c17ba81fc266f6044100000000000080bf00000000000040c12f2f1cc266f60441000040c1f4ff23c266f60441",
+             {6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50}));
+  const float m[12] = {0, 1, 0, -1, 0, 0, 0, 0, 1, -15.9925f, -35.567f, 4.199f};
+  const EdgePoint side{{-17.4998f, -35.627f, 7.8139f}, {0, 1}, 0x0957d5ae, m, false};
+  CHECK(like(beam_jump(side), ("0447026100010000000000008000a0ff8bc14f820ec29e0bfa40c7c775bd3000c03f445c674000007e007f007e000002080100000000aed55709" + zeros + "0101000000000000000000").c_str(),
+             {14, 18, 22, 26, 30, 34}));
+  CHECK(like(beam_reached(side), ("060918450000080001a3ff8bc14f820ec29e0bfa40007f0000aed5570901" + std::string(88, '0')).c_str(), {9, 13, 17}));
+  const float ground[3] = {16.155f, 142.1906f, 16.4337f};
+  CHECK(like(beam_off(ground), ("0a29020767000515fc3d8141ce300e43307883410000000000000000000000000000000000000000000101010000000000000000160100000015" + tail).c_str(), {8, 12, 16}));
+  // Where the body was: seconds after it passed below the hands.
+  const float turn[][3] = {{0.32f, -16.34f, -41.89f}, {0.52f, -15.55f, -42.15f}, {0.72f, -15.08f, -41.37f}, {1.03f, -12.07f, -39.91f}};
+  for (auto& r : turn) {
+    float o[3];
+    turn_place(r[0], hands, y, x, aim, o);
+    CHECK(std::hypot(o[0] - r[1], o[1] - r[2]) < 0.15f && o[2] > 7.9f && o[2] < 8.32f);
+  }
+  const float far[][3] = {{0.34f, -19.04f, 9.06f}, {0.64f, -20.7f, 9.87f}, {1.14f, -24.01f, 7.84f}, {1.6f, -26.93f, 4.11f}};
+  for (auto& r : far) {
+    float o[3];
+    far_place(r[0], hands, back, o);
+    CHECK(std::hypot(o[0] - r[1], o[2] - r[2]) < 0.15f);
+  }
+  CHECK(std::fabs(far_time(hands[2] - 4.11f) - 1.6f) < 0.05f && far_time(hands[2] - 0.5f) > 1.9f);
+}
+
 // Leaps of faith against the two recorded ones, both from the beam at 11, 129 into the cart at 5.76, 130.89.
 static void test_leap() {
   using namespace acr::bots;
   const float beam[3] = {11, 129, 16.8f}, dir[2] = {-1, 0}, edge[3] = {beam[0] - kLeapEdge, 129, 16.8f};
   const HayPlace hay{0xa47f6e75, {5.7643614f, 130.89f, 4.2016373f}, {0, -1}};
-  // Same bytes, but the last digits of a float.
-  auto like = [](const std::vector<uint8_t>& a, const char* recorded, std::initializer_list<size_t> floats) {
-    auto b = acr::bots::unhex(recorded);
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size();) {
-      if (std::find(floats.begin(), floats.end(), i) != floats.end()) {
-        float x, y;
-        std::memcpy(&x, &a[i], 4), std::memcpy(&y, &b[i], 4);
-        if (!(std::fabs(x - y) < 0.05f)) return false;
-        i += 4;
-      } else if (std::abs(int(int8_t(a[i])) - int(int8_t(b[i]))) > 2) {
-        return false;
-      } else {
-        i++;
-      }
-    }
-    return true;
-  };
   CHECK(like(leap_step_on(beam, dir), "04340723000214ecc9264156000143e361864100000000142823a1bf00000a3b0000000000000000", {7, 11, 15, 24, 28}));
   CHECK(like(leap_off(hay, edge),
              "0a29020767000515a675b840d7e3024303a7b9407b573bb500000000cccccc3f00007f71c70039710001010008000000756e7fa41600080000150000"
@@ -1375,6 +1419,7 @@ int main() {
   test_forge();
   test_levels();
   test_leap();
+  test_lantern();
   test_learned();
   test_climbs();
   test_tidy_climb();

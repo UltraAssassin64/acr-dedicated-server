@@ -3205,8 +3205,8 @@ void Peer::nav_step(uint64_t now, float dt) {
           route_.clear(), route_jump_.clear(), route_i_ = 0;
           return;
         }
-        if (auto& up = nav_map().graph()->hops[i]; (up.kind == NavHop::Lift && !lift_free(up.lift, now)) || (up.kind == NavHop::Leap && !hay_free(up))) {
-          leaping_ = false;  // somebody is on its rope, or in the hay: a moment
+        if (auto& up = nav_map().graph()->hops[i]; (up.kind != NavHop::Leap && up.by_object() && !lift_free(up.lift, now)) || (up.kind == NavHop::Leap && !hay_free(up))) {
+          leaping_ = false;  // somebody is on its rope, round its corner or in the hay: a moment
           stand();
           return;
         }
@@ -3562,10 +3562,126 @@ void Peer::leap_hop(float t) {
   hop_.reset();
 }
 
+// Onto a beam, off it to a lantern at the corner, and round to the next beam and down, or straight on past it. Message
+// for message as in four recorded turns and one extended jump.
+void Peer::lantern_hop(float t) {
+  const NavHop& p = *hop_;
+  const HayPlace lantern{p.lift, {p.lift_at[0], p.lift_at[1], p.lift_at[2]}, {p.lift_x[0], p.lift_x[1]}};
+  const NavGrab &touch = p.grabs[0], &edge = p.grabs[1];
+  const bool turns = p.kind == NavHop::Turn && p.grabs.size() > 2;
+  const float* in = edge.wall;
+  const auto& places = nav_map().graph()->places;
+  NavPlace at;
+  at.m[0] = at.m[4] = at.m[8] = 1;
+  if (touch.place >= 0 && touch.place < int(places.size())) at = places[size_t(touch.place)];
+  const EdgePoint reach{{touch.at[0], touch.at[1], touch.at[2]}, {-touch.wall[0], -touch.wall[1]}, at.id, at.m, false};
+  float hands[3];
+  lantern_hands(lantern, hands);
+  // Falls and jumps: up a quarter of a second, then down.
+  auto fall_time = [](const float* a, const float* b) {
+    return std::max(0.25f + std::sqrt(std::max(0.0f, a[2] - b[2]) / 7.4f), std::hypot(b[0] - a[0], b[1] - a[1]) / kRunPace);
+  };
+  auto fall_place = [&](const float* a, const float* b, float s, float time) {
+    const float f = std::max(0.0f, std::min(1.0f, s / time)), high = b[2] - a[2];
+    body_.x = a[0] + (b[0] - a[0]) * f, body_.y = a[1] + (b[1] - a[1]) * f;
+    body_.z = a[2] + (high < 0 ? high * f * f : high * f) + 0.8f * f * (1 - f);
+  };
+  auto face = [&](float dx, float dy) {
+    if (const float l = std::hypot(dx, dy); l > 0.01f) body_.fx = dx / l, body_.fy = dy / l;
+  };
+  auto stand_on = [&](const NavGrab& g) {
+    float a[3], b[3];
+    for (int k = 0; k < 2; k++) {
+      const float right = k ? -g.wall[0] : g.wall[1];
+      a[k] = g.at[k] - right * g.left, b[k] = g.at[k] + right * g.right;
+    }
+    a[2] = b[2] = g.at[2];
+    return beam_stand(g.at, a, b);
+  };
+  size_t n = 0;
+  auto say = [&](float when, uint8_t type, const std::function<std::vector<uint8_t>()>& what) {
+    if (hop_said_ == n && t >= when) hop_said_++, send_msgs({transition(type, session_time(now_), what())});
+    n++;
+  };
+  if (t <= 0 || !hop_said_) send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))}), use_lift(p.lift, now_);
+  const float on = fall_time(p.from, touch.at), off = on + (turns ? 0.1f : 0.5f);
+  const float under[3] = {hands[0], hands[1], hands[2] - kLanternBody};
+  const float pass = off + std::hypot(under[0] - edge.at[0], under[1] - edge.at[1]) / kLanternPace;
+  say(0, 1, [&] { return beam_jump(reach); });
+  say(on, 1, [&] { return beam_reached(reach); });
+  if (!turns) {
+    say(on + 0.1f, 1, [&] { return stand_on(edge); });
+    say(on + 0.3f, 2, [&] { return unhex("0a2902"); });
+  }
+  say(off, turns ? 1 : 3, [&] { return lantern_grab(lantern, edge.at, !turns); });
+  body_.speed = body_.beam_speed = 0;
+  body_.gait = 0x08;
+  hop_beam_ = false;
+  if (t < on) {
+    fall_place(p.from, touch.at, t, on);
+    face(touch.at[0] - p.from[0], touch.at[1] - p.from[1]);
+  } else if (t < off) {
+    const float f = (t - on) / (off - on);
+    for (int k = 0; k < 3; k++) (&body_.x)[k] = touch.at[k] + (edge.at[k] - touch.at[k]) * f;
+    face(in[0], in[1]);
+    hop_beam_ = !turns && t >= on + 0.1f;
+  } else if (t < pass) {
+    const float f = (t - off) / (pass - off);
+    for (int k = 0; k < 3; k++) (&body_.x)[k] = edge.at[k] + (under[k] - edge.at[k]) * f;
+    face(in[0], in[1]);
+  }
+  float end;
+  if (!turns) {
+    const float land = pass + far_time(hands[2] - p.to[2]);
+    say(pass + 0.03f, 1, [&] { return lantern_far(lantern, edge.at, in); });
+    if (t >= pass) {
+      far_place(std::min(t, land) - pass, hands, in, &body_.x);
+      body_.z = std::max(body_.z, p.to[2]);
+    }
+    end = land;
+  } else {
+    const NavGrab& next = p.grabs[2];
+    const float aim[3] = {next.at[0] - next.wall[0] * 0.1f, next.at[1] - next.wall[1] * 0.1f, next.at[2]};
+    const float stands = pass + 1.35f, leaves = pass + 2.0f, fall = fall_time(next.at, p.to);
+    say(pass, 0, [] { return unhex("060d"); });
+    say(pass + kTurnLeave, 1, [&] { return lantern_leave(aim, next.wall); });
+    say(pass + 1.23f, 0, [] { return unhex("060e"); });
+    say(stands, 1, [&] { return stand_on(next); });
+    say(stands + 0.2f, 2, [] { return unhex("0a2902"); });
+    say(leaves, 3, [&] { return beam_off(p.to); });
+    if (t >= pass && t < leaves) {
+      const float was[2] = {body_.x, body_.y};
+      turn_place(t - pass, hands, in, next.wall, aim, &body_.x);
+      face(body_.x - was[0], body_.y - was[1]);
+      if (t >= stands) std::copy(next.at, next.at + 3, &body_.x);
+      if (t >= pass + kTurnLand) face(next.wall[0], next.wall[1]);
+      hop_beam_ = t >= stands;
+    } else if (t >= leaves) {
+      fall_place(next.at, p.to, t - leaves, fall);
+      face(p.to[0] - next.at[0], p.to[1] - next.at[1]);
+    }
+    end = leaves + fall;
+  }
+  hop_air_ = !hop_beam_ && t < end;
+  if (hop_said_ == n && t >= end) {
+    hop_said_++;
+    send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), transition(1, session_time(now_), unhex("060a0e08000900000000000000"))});
+  }
+  if (t < end + 0.3f) return;
+  std::copy(p.to, p.to + 3, &body_.x);
+  leaping_ = hop_air_ = hop_beam_ = false;
+  hop_.reset();
+}
+
 void Peer::hop_step(float dt) {
   if (hop_->kind == NavHop::Leap) {
     leap_s_ += dt;
     leap_hop(leap_s_);
+    return;
+  }
+  if (hop_->kind == NavHop::Turn || hop_->kind == NavHop::Far) {
+    leap_s_ += dt;
+    lantern_hop(leap_s_);
     return;
   }
   const NavHop& p = *hop_;

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <unordered_map>
 
@@ -600,6 +601,151 @@ std::vector<NavHop> find_leaps(const NavGraph& g, const Solids& s, const std::ve
     h.lift = hay->id;
     std::copy(hay->at, hay->at + 3, h.lift_at), std::copy(hay->x, hay->x + 2, h.lift_x);
     out.push_back(h);
+  }
+  return out;
+}
+
+std::vector<NavHop> find_lanterns(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& lanterns, const std::vector<Hold>& holds) {
+  std::vector<NavHop> out;
+  struct Side {
+    float way[2];     // along the wall, away from the corner
+    NavGrab in, off;  // the beam's edge towards the lantern and the one away from it, both as one touches them
+    bool any = false;
+  };
+  struct Place {
+    int t;
+    float at[3];
+  };
+  // The best places to stand within `far` metres: one per level.
+  auto places = [&](const float* c, float near, float far, float below, float above, const std::function<bool(const float*)>& good) {
+    std::vector<Place> found;
+    std::vector<float> score;
+    for (int r = 0; r < 24; r++)
+      for (float d = near; d <= far; d += 0.5f) {
+        float x = c[0] + std::cos(float(r) * 0.2618f) * d, y = c[1] + std::sin(float(r) * 0.2618f) * d;
+        for (float z = c[2] - below; z <= c[2] + above; z += 1.0f) {
+          Place p{nav_locate(&g, x, y, z, 0.6f, false), {x, y, 0}};
+          if (p.t < 0) continue;
+          p.at[2] = nav_height_in(&g, p.t, x, y);
+          if (p.at[2] < c[2] - below || p.at[2] > c[2] + above || nav_clearance(&g, x, y, p.at[2], 0.3f) < 0.25f || !good(p.at)) continue;
+          float cost = std::fabs(d - 2) + std::fabs(p.at[2] - c[2]) * 0.3f;
+          size_t i = 0;
+          while (i < found.size() && std::fabs(found[i].at[2] - p.at[2]) > 1.5f) i++;
+          if (i == found.size()) found.push_back(p), score.push_back(cost);
+          else if (cost < score[i]) found[i] = p, score[i] = cost;
+        }
+      }
+    return found;
+  };
+  // Room for a body along a way given by its feet.
+  auto open = [&](const float* a, const float* b) {
+    for (float up : {0.5f, 1.5f}) {
+      float p[3] = {a[0], a[1], a[2] + up}, q[3] = {b[0], b[1], b[2] + up};
+      if (s.hit(p, q)) return false;
+    }
+    return true;
+  };
+  // A jump or a fall from a to b: up a little first, down at the end.
+  auto arc = [&](const float* a, const float* b) {
+    float top[3] = {(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, std::max(a[2], b[2]) + 0.4f}, first[3] = {a[0], a[1], a[2] + 0.3f}, last[3] = {b[0], b[1], b[2] + 0.3f};
+    return open(first, top) && open(top, last);
+  };
+  for (auto& l : lanterns) {
+    float hands[3];
+    lantern_hands(l, hands);
+    const float low = hands[2] - kLanternBody;
+    Side sides[2];
+    for (int k = 0; k < 2; k++) {
+      Side& e = sides[k];
+      const float turn = k ? -0.70711f : 0.70711f;  // 135 degrees to either side of where the lantern points
+      e.way[0] = -0.70711f * l.x[0] - turn * l.x[1], e.way[1] = turn * l.x[0] - 0.70711f * l.x[1];
+      float best = 9;
+      auto along = [&](const float* p) { return (p[0] - hands[0]) * e.way[0] + (p[1] - hands[1]) * e.way[1]; };
+      auto aside = [&](const float* p) { return (p[1] - hands[1]) * e.way[0] - (p[0] - hands[0]) * e.way[1]; };
+      for (auto& h : holds) {
+        if (std::hypot(h.a[0] - hands[0], h.a[1] - hands[1]) > 9 || h.place < 0 || std::fabs(h.a[2] - h.b[2]) > 0.05f) continue;
+        // An edge across the way, facing the lantern, 1.5 to 2.6 m long, where one passes by. Recorded: 4.2 and 5 m on, and
+        // 0.1 m below and above the body.
+        const float on = along(h.a), a = aside(h.a), b = aside(h.b), f = std::fabs(a - b) < 0.1f ? 0.5f : a / (a - b);
+        if (h.out[0] * e.way[0] + h.out[1] * e.way[1] > -0.95f || std::fabs(on - along(h.b)) > 0.15f || on < 2.4f || on > 5.6f) continue;
+        if (std::fabs(a - b) < 1.5f || std::fabs(a - b) > 2.6f || f < 0.1f || f > 0.9f || std::fabs(h.a[2] - low) > 0.8f) continue;
+        const Hold* other = nullptr;  // its other side: that makes it a beam
+        for (auto& o : holds)
+          if (o.place == h.place && o.out[0] * e.way[0] + o.out[1] * e.way[1] > 0.95f && along(o.a) - on > 0.05f && along(o.a) - on < 0.4f &&
+              std::fabs(o.a[2] - h.a[2]) < 0.05f && std::fabs(std::fabs(aside(o.a) - aside(o.b)) - std::fabs(a - b)) < 0.3f)
+            other = &o;
+        if (!other || std::fabs(on - 4.5f) >= best) continue;
+        best = std::fabs(on - 4.5f), e.any = true;
+        for (int q = 0; q < 3; q++) e.in.at[q] = h.a[q] + (h.b[q] - h.a[q]) * f;
+        std::copy(e.in.at, e.in.at + 3, e.off.at);
+        const float wide = along(other->a) - on;
+        e.off.at[0] += e.way[0] * wide, e.off.at[1] += e.way[1] * wide;
+        e.in.place = e.off.place = h.place;
+        e.off.wall[0] = -e.way[0], e.off.wall[1] = -e.way[1];
+        // The ends as somebody sees them who comes from the lantern: left is where aside is more.
+        e.in.wall[0] = e.way[0], e.in.wall[1] = e.way[1];
+        e.in.left = std::max(a, b), e.in.right = -std::min(a, b);
+      }
+    }
+    for (int k = 0; k < 2; k++) {
+      const Side &one = sides[k], &two = sides[1 - k];
+      if (!one.any) continue;
+      const float in[2] = {-one.way[0], -one.way[1]};
+      const float under[3] = {hands[0], hands[1], low};
+      if (!open(one.in.at, under)) continue;
+      const auto starts = places(one.in.at, 1.0f, 3.6f, 0.8f, 5.0f, [&](const float* p) { return arc(p, one.in.at); });
+      if (starts.empty()) continue;
+      NavGrab run = one.in;  // now seen by who runs the other way
+      run.wall[0] = in[0], run.wall[1] = in[1];
+      std::swap(run.left, run.right);
+      auto add = [&](NavHop::Kind kind, const Place& to) {
+        for (auto& p : starts) {
+          if (std::fabs(p.at[2] - to.at[2]) < 1 && std::hypot(p.at[0] - to.at[0], p.at[1] - to.at[1]) < 4) continue;
+          NavHop h;
+          h.kind = kind, h.a = p.t, h.b = to.t;
+          std::copy(p.at, p.at + 3, h.from), std::copy(to.at, to.at + 3, h.to);
+          std::copy(in, in + 2, h.wall);
+          h.lift = l.id;
+          std::copy(l.at, l.at + 3, h.lift_at), std::copy(l.x, l.x + 2, h.lift_x);
+          // One comes down on the side one jumps from.
+          const bool behind = (p.at[0] - one.off.at[0]) * one.way[0] + (p.at[1] - one.off.at[1]) * one.way[1] > -0.1f;
+          NavGrab touch = behind ? one.off : one.in;
+          h.grabs = {touch, run};
+          if (kind == NavHop::Turn) h.grabs.push_back(two.in);
+          out.push_back(h);
+        }
+      };
+      if (two.any) {
+        float last[3] = {under[0], under[1], under[2]};
+        bool room = true;
+        for (float t = 0.1f; room && t < kTurnLand; t += 0.1f) {
+          float next[3];
+          turn_place(t, hands, in, two.way, two.in.at, next);
+          room = open(last, next);
+          std::copy(next, next + 3, last);
+        }
+        if (room)
+          for (auto& to : places(two.in.at, 1.0f, 3.5f, 6.0f, 0.3f, [&](const float* p) { return arc(two.in.at, p); })) add(NavHop::Turn, to);
+      }
+      float last[3];
+      far_place(0, hands, in, last);
+      for (float t = 0.1f; t < 2.6f; t += 0.1f) {
+        float next[3];
+        far_place(t, hands, in, next);
+        if (t > 0.7f) {
+          const int tri = nav_locate(&g, next[0], next[1], next[2] + 0.4f, 0.6f, false);
+          if (tri >= 0) {
+            Place to{tri, {next[0], next[1], nav_height_in(&g, tri, next[0], next[1])}};
+            if (to.at[2] >= next[2] - 0.1f) {
+              if (nav_clearance(&g, next[0], next[1], to.at[2], 0.4f) > 0.3f) add(NavHop::Far, to);
+              break;
+            }
+          }
+        }
+        if (next[2] < low - 8 || !open(last, next)) break;
+        std::copy(next, next + 3, last);
+      }
+    }
   }
   return out;
 }
