@@ -136,6 +136,16 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
     w.bytes(&ms, 4);
     ms = 0;
     w.bytes(&ms, 4);
+  } else if (f.beam) {
+    // member 2: HumanNarrowObjectData
+    w.bit(true);
+    w.skip(1);
+    const bool stands = f.beam_speed < 0.01f;
+    const uint32_t blend = 128u | (stands ? 128u << 20 : 0);
+    w.bytes(&blend, 4);
+    w.u16(uint16_t(stands ? 2 : std::min(65535, int(f.beam_speed * 2048.0f))));
+    for (float v : {f.fx, f.fy, 0.0f}) w.u8(uint8_t(dir8(v)));
+    w.f32(f.t);
   } else if (f.ground) {
     // member 1: HumanGroundData, right after NetPos (skip 0)
     w.bit(true);

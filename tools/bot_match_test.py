@@ -42,6 +42,7 @@ RUNS = {
     "climbs a high wall from hold to hold": ({"FIGHT": "kill", "BUILDING": "tower", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "is teleported near the host": ({"MAP": "1", "BRING": "1", "HOST_AT": "-40,-40,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes a lift to a roof": ({"FIGHT": "kill", "BUILDING": "lift", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "leaps from a roof into hay": ({"FIGHT": "kill", "BUILDING": "hay", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -97,7 +98,7 @@ TOWER, LEAP = (4.2, 5.4, 6.6, 7.9), (4.2, 6.9, 8.0)
 def add_building(path, kind):
     """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
     house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. tower: the same, 8 m high with
-    holds at TOWER's heights. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
+    holds at TOWER's heights. hay: a beam to leap from into hay. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
     6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
@@ -116,6 +117,10 @@ def add_building(path, kind):
             return
         f.write("mgr 0 id 9999\nmesh 0\n" + "".join("v %d %d %g\n" % (x, y, top) for x, y in ((-6, -6), (6, -6), (6, 6), (-6, 6))) + "t\nt\ni 0 1 2 0 2 3\n")
         f.write("place a63f9092 0 1 0 -1 0 0 0 0 1 1 2 3\n")  # turned by 90 degrees
+        if kind == "hay":  # a beam at the east side, a cart 5 m ahead of its end and a little to the side: the only way down
+            tri = lambda x, y: 2 * (int((y + 60) // 4) * 30 + int((x + 60) // 4)) + ((y + 60) % 4 > (x + 60) % 4)
+            f.write("hop 6 %d %d 5.6 0 8 14.5 1 0 1 0 a47f6e75 12.5 1 0 0 -1 6 0 8\n" % (first + 0, tri(14.5, 1)))
+            return
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             fx, fy, tx, ty = -6.5 * dx, -6.5 * dy, -5.6 * dx, -5.6 * dy
             x, y = int((fx + 60) // 4), int((fy + 60) // 4)
@@ -149,12 +154,20 @@ def check_building(log, env):
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
         if env["BUILDING"] != "walls":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] != "lift" or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
             out["through a wall at %.1f %.1f" % (x, y)] = 1
         last = (x, y)
+    if env["BUILDING"] == "hay":
+        steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+        off = next((i for i, (_, a) in enumerate(steps) if a[12:17].hex() == "0a29020767"), 0)
+        got = [(a[4:7].hex(), a[12:14].hex(), round((ms - steps[off][0]) / 100)) for ms, a in steps[max(0, off - 2):off + 5]]
+        want = [("2e0001", "0434", -14), ("090002", "0a29", -11), ("730003", "0a29", 0), ("370001", "060b", 16), ("080000", "1802", 24), ("1d0001", "180f", 30), ("080000", "1811", 35)]
+        if len(got) != 7 or any(g[:2] != w[:2] or abs(g[2] - w[2]) > (1 if i < 5 else 7) for i, (g, w) in enumerate(zip(got, want))):
+            out["a leap of faith goes differently: %s" % got] = 1
+        return out
     if env["BUILDING"] == "lift":
         # Recorded: length, type and state of each step, and its time after the cut.
         steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]

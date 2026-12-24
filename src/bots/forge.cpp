@@ -245,6 +245,7 @@ void read_parkour(uint32_t cls, uint32_t id, const std::string& name, const std:
   if (!r.ok || v[15] != 1 || std::fabs(v[0] * v[0] + v[1] * v[1] - 1) > 0.02f) return;
   m.dump += std::string("spot ") + (up > 12 ? "highlift" : up ? "lift" : kind) + " ";
   put(m.dump, "%.2f %.2f %.2f\n", v[12], v[13], v[14]);
+  if (kind && kind == std::string("leap")) m.beams.push_back({id, {v[12], v[13], v[14]}, {v[0], v[1]}});
   if (!up) return;
   RopeLift l;
   l.id = id, l.up = float(up);
@@ -289,6 +290,15 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
       m.walls++;
     }
     m.dump += "\n";
+    // What one jumps into is the group's first part, not the group's own place (0.1 m off for carts).
+    size_t part = find_u32(b, kEntity, at + 4 + 64);
+    if (hay && part != std::string::npos) {
+      Reader p{b, part + 4};
+      float v[16];
+      for (float& f : v) f = p.f32();
+      if (p.ok && v[15] == 1 && std::hypot(v[12] - x, v[13] - y) < 1 && std::fabs(v[0] * v[0] + v[1] * v[1] - 1) < 0.02f)
+        m.hays.push_back({id, {v[12], v[13], v[14]}, {v[0], v[1]}});
+    }
     (breaker ? m.breakers : m.hay)++;
   }
 }
@@ -464,7 +474,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v6 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v7 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -519,10 +529,10 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   std::error_code ec;
   if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
   std::ifstream f(dump, std::ios::binary);
-  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots.
+  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps.
   std::string l;
   if (!std::getline(f, l)) return false;
-  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from"})
+  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from"})
     if (l.find(old) != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;
@@ -582,8 +592,9 @@ static int add_levels(ForgeMap* m) {
   NavMap all;
   if (!all.parse(m->dump + roofs_text(roofs))) return 0;
   auto ways = [&](const NavGraph& g) {
-    auto hops = find_hops(g, solids, m->holds), lifts = find_lifts(g, solids, m->lifts);
+    auto hops = find_hops(g, solids, m->holds), lifts = find_lifts(g, solids, m->lifts), leaps = find_leaps(g, solids, m->beams, m->hays);
     hops.insert(hops.end(), lifts.begin(), lifts.end());
+    hops.insert(hops.end(), leaps.begin(), leaps.end());
     return hops;
   };
   std::vector<bool> in = nav_reached(*all.graph(), ways(*all.graph()));

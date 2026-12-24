@@ -351,6 +351,7 @@ while time.time()<t_end:
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") and not os.environ.get("DROP") and not os.environ.get("LEDGE") and not os.environ.get("BUILDING") else 0))
         if os.environ.get("BUILDING") in ("tower","leap","lift") and el<8: pos=(HOST_AT[0],HOST_AT[1],0.0)  # begins in the street, as in the game
+        if os.environ.get("BUILDING")=="hay" and el<8: pos=(0.0,0.0,8.0)  # and here on the roof
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>2.5: tucked[0]=(tucked[0][0],tucked[0][1],bot_pos[-1])
         if TUCK and len(tucked)==1 and len(tucked[0])==3 and tucked[0][2]: pos=(tucked[0][2][0],tucked[0][2][1],0.0)
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>3: tucked.append(1); print("HOST JUMPS IN TOO"); host_transition(1,tucked[0][1])

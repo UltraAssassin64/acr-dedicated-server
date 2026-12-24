@@ -498,7 +498,10 @@ class Peer {
   std::optional<NavHop> hop_;  // leaping_ over this one
   size_t hop_said_ = 0;        // how many of its messages are out
   bool hop_air_ = false;       // not on the ground in the middle of it
+  bool hop_beam_ = false;      // on a beam
   void hop_step(float dt);
+  void leap_hop(float t);      // hop_step for a leap of faith
+  bool hay_free(const NavHop& leap) const;
   static void use_lift(uint32_t lift, uint64_t now);
   static bool lift_free(uint32_t lift, uint64_t now);
   bool leaping_ = false;             // between leap_from_ and leap_to_

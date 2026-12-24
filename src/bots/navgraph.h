@@ -35,14 +35,16 @@ struct NavPlace {
 };
 
 struct NavHop {
-  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift };  // up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope
+  // Up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope, off a beam into hay.
+  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap };
   uint8_t kind = Step;
   int a = -1, b = -1;  // the triangles
   float from[3] = {}, to[3] = {};
   float wall[2] = {};  // Run, Climb: which way the wall is
   std::vector<NavGrab> grabs;  // Climb: every hold on the way up
-  uint32_t lift = 0;           // Lift: its object's id, place and first axis (`wall` = which way one jumps at it)
+  uint32_t lift = 0;           // Lift: its object's id, place and first axis (`wall` = which way one jumps at it). Leap: the hay's
   float lift_at[3] = {}, lift_x[2] = {};
+  float beam[3] = {};          // Leap: the root of the beam; `wall` = which way it points
 };
 
 struct NavInput {
@@ -740,6 +742,7 @@ inline float nav_hop_metres(const NavHop& p) {
     return across + s * 4.5f;
   }
   if (p.kind == NavHop::Lift) return across + 2.6f * 4.5f;
+  if (p.kind == NavHop::Leap) return (3.2f + std::sqrt(std::max(0.0f, high) / 6)) * 4.5f;  // over the beam, the fall, the hay and out of it
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);
 }
 

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "bots/navgraph.h"
+#include "bots/parkour.h"
 
 namespace acr::bots {
 
@@ -69,6 +70,9 @@ struct RopeLift {
 
 // The ways up with lifts, from each open side of their foot.
 std::vector<NavHop> find_lifts(const NavGraph& g, const Solids& s, const std::vector<RopeLift>& lifts);
+
+// Leaps of faith: from the roof at the root of each beam into the hay ahead of it, and out of that onto the street.
+std::vector<NavHop> find_leaps(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& beams, const std::vector<HayPlace>& hays);
 
 // Per triangle, whether one gets there from the largest part of the map, on foot and over the hops.
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops);

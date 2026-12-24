@@ -480,6 +480,61 @@ std::vector<NavHop> find_lifts(const NavGraph& g, const Solids& s, const std::ve
   return out;
 }
 
+std::vector<NavHop> find_leaps(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& beams, const std::vector<HayPlace>& hays) {
+  std::vector<NavHop> out;
+  for (auto& beam : beams) {
+    NavHop h;
+    h.kind = NavHop::Leap;
+    std::copy(beam.at, beam.at + 3, h.beam), std::copy(beam.x, beam.x + 2, h.wall);
+    const float *d = beam.x, edge[3] = {beam.at[0] + d[0] * kLeapEdge, beam.at[1] + d[1] * kLeapEdge, beam.at[2]};
+    // The roof ends at the beam's root, or a little before it.
+    for (float back : {0.25f, 0.5f, 0.8f, 0.0f, 1.2f}) {
+      for (float side : {0.0f, 0.3f, -0.3f}) {
+        h.from[0] = beam.at[0] - d[0] * back - d[1] * side, h.from[1] = beam.at[1] - d[1] * back + d[0] * side;
+        if ((h.a = nav_locate(&g, h.from[0], h.from[1], beam.at[2], 0.7f, false)) >= 0) break;
+      }
+      if (h.a >= 0) break;
+    }
+    if (h.a < 0) continue;
+    h.from[2] = nav_height_in(&g, h.a, h.from[0], h.from[1]);
+    // The hay the beam points at: every beam of the maps has one 3 to 12 m ahead and up to 3 m aside.
+    const HayPlace* hay = nullptr;
+    float best = 14;
+    for (auto& k : hays) {
+      float x = k.at[0] - edge[0], y = k.at[1] - edge[1], ahead = x * d[0] + y * d[1], aside = std::fabs(y * d[0] - x * d[1]), l = std::hypot(x, y);
+      if (ahead < 2 || aside > 3.5f || aside > 0.65f * ahead || k.at[2] > edge[2] - 4.5f || l > best) continue;
+      best = l, hay = &k;
+    }
+    if (!hay) continue;
+    const float land = leap_time(edge[2] - hay->at[2]);
+    bool free = true;
+    float last[3];
+    leap_place(0.1f, edge, d, hay->at, last);
+    for (float t = 0.25f; free && t < land - 0.05f; t += 0.15f) {
+      float next[3];
+      leap_place(t, edge, d, hay->at, next);
+      free = next[2] < hay->at[2] + 2.5f || !s.hit(last, next);
+      std::copy(next, next + 3, last);
+    }
+    if (!free) continue;
+    // Out of the hay: straight on, else to the side it finds room on.
+    const float ahead = std::atan2(hay->at[1] - edge[1], hay->at[0] - edge[0]);
+    for (float turn : {0.0f, 0.7f, -0.7f, 1.4f, -1.4f, 2.2f, -2.2f, 3.1f}) {
+      float x = hay->at[0] + std::cos(ahead + turn) * 2, y = hay->at[1] + std::sin(ahead + turn) * 2;
+      if ((h.b = nav_locate(&g, x, y, hay->at[2], 1.0f, false)) < 0) continue;
+      h.to[0] = x, h.to[1] = y, h.to[2] = nav_height_in(&g, h.b, x, y);
+      const float up[3] = {hay->at[0], hay->at[1], hay->at[2] + 2.0f}, over[3] = {x, y, h.to[2] + 1.6f};
+      if (!s.hit(up, over)) break;
+      h.b = -1;
+    }
+    if (h.b < 0) continue;
+    h.lift = hay->id;
+    std::copy(hay->at, hay->at + 3, h.lift_at), std::copy(hay->x, hay->x + 2, h.lift_x);
+    out.push_back(h);
+  }
+  return out;
+}
+
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops) {
   std::vector<std::vector<int>> to(size_t(g.tris));
   std::vector<int> ofs(1, 0), nb, walk, open;

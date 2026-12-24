@@ -1512,7 +1512,7 @@ void Peer::forget_match() {
   crowd_.clear(), slow_until_ = still_since_ = 0;
   stunned_.clear(), revive_ = 0, revive_until_ = up_at_ = 0, landed_ = true;
   climb_to_ = 0, climbed_at_ = climb_asked_ = 0;
-  snags_.clear(), hop_.reset(), hop_air_ = false;
+  snags_.clear(), hop_.reset(), hop_air_ = hop_beam_ = false;
   breakers_.clear(), passing_ = passed_ = 0;
   hidden_.clear(), hiding_ = tucked_ = pushed_ = checking_ = false, looks_ = hide_step_ = 0;
   hit_open_ = false;
@@ -2332,7 +2332,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   if (dead_ || (stun_step_ && hop_)) {
     // Hit in the middle of a climb or jump: down to where it began.
     if (leaping_ && hop_ && !dead_) std::copy(hop_->from, hop_->from + 3, &body_.x);
-    leaping_ = false, hop_.reset(), hop_air_ = false;
+    leaping_ = false, hop_.reset(), hop_air_ = hop_beam_ = false;
   }
   if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
   if (dead_ || stun_step_ || getting_up(now)) {
@@ -2391,6 +2391,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   // Real players send only their position from inside a hiding spot or on a wall.
   body_.ground = !hide_step_ && !(climbing_ && !climb_ground_) && !(leaping_ && hop_air_) &&
                  !(hit_motion_.drop && busy_hitting(now) && now - hit_at_ < hit_motion_.reach_ms);
+  body_.beam = leaping_ && hop_beam_ && body_.ground;
   // As real victims do: from the hit until 2.2 s into a stun, or until they let go of the body.
   body_.acting = (dead_ && now - died_at_ >= 200 && death_step_ < kBodyLeft) || stun_step_ == 1 ||
                  (busy_hitting(now) && now - hit_at_ >= 100);
@@ -3204,13 +3205,13 @@ void Peer::nav_step(uint64_t now, float dt) {
           route_.clear(), route_jump_.clear(), route_i_ = 0;
           return;
         }
-        if (auto& up = nav_map().graph()->hops[i]; up.kind == NavHop::Lift && !lift_free(up.lift, now)) {
-          leaping_ = false;  // somebody is on its rope: a moment
+        if (auto& up = nav_map().graph()->hops[i]; (up.kind == NavHop::Lift && !lift_free(up.lift, now)) || (up.kind == NavHop::Leap && !hay_free(up))) {
+          leaping_ = false;  // somebody is on its rope, or in the hay: a moment
           stand();
           return;
         }
         hop_ = nav_map().graph()->hops[i];
-        hop_said_ = 0, hop_air_ = false;
+        hop_said_ = 0, hop_air_ = hop_beam_ = false;
       }
       leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
       std::copy(w, w + 3, leap_to_);
@@ -3503,7 +3504,70 @@ bool Peer::lift_free(uint32_t lift, uint64_t now) {
   return it == lifts_used().end() || now < it->second || now - it->second > 3000;
 }
 
+static float far_from(const HidingSpot& s, float x, float y) { return std::hypot(s.x - x, s.y - y); }
+
+// Nobody else on the beam or in the hay below it.
+bool Peer::hay_free(const NavHop& leap) const {
+  for (const Peer* o : all_peers())
+    if (o != this && ((o->leaping_ && o->hop_ && o->hop_->kind == NavHop::Leap && o->hop_->lift == leap.lift) ||
+                      (o->hide_step_ && far_from(o->check_, leap.lift_at[0], leap.lift_at[1]) < 1.5f)))
+      return false;
+  for (auto& h : hidden_)
+    if (float q[3]; player_pos(h.first, q) && std::hypot(q[0] - leap.lift_at[0], q[1] - leap.lift_at[1]) < 1.5f) return false;
+  return true;
+}
+
+// Off the end of a beam into the hay below, message for message as in two recorded leaps.
+void Peer::leap_hop(float t) {
+  const NavHop& p = *hop_;
+  const HayPlace hay{p.lift, {p.lift_at[0], p.lift_at[1], p.lift_at[2]}, {p.lift_x[0], p.lift_x[1]}};
+  const float *d = p.wall, edge[3] = {p.beam[0] + d[0] * kLeapEdge, p.beam[1] + d[1] * kLeapEdge, p.beam[2]};
+  const float way = std::hypot(edge[0] - p.from[0], edge[1] - p.from[1]), pace = 1.378f;
+  const float off = way / pace, land = off + leap_time(edge[2] - hay.at[2]);
+  auto say = [&](size_t n, float at, uint8_t type, const std::function<std::vector<uint8_t>()>& what) {
+    if (hop_said_ != n || t < at) return;
+    if (!n) send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))});
+    hop_said_++, send_msgs({transition(type, session_time(now_), what())});
+  };
+  say(0, 0, 1, [&] { return leap_step_on(p.beam, d); });
+  say(1, 0.25f, 2, [&] { return unhex("0a2901"); });
+  say(2, off, 3, [&] { return leap_off(hay, edge); });
+  say(3, land, 1, [&] { return leap_land(hay, edge); });
+  hop_beam_ = t < off, hop_air_ = !hop_beam_;
+  body_.beam_speed = pace;
+  body_.speed = 0;
+  body_.gait = 0x08;
+  if (hop_beam_) {
+    const float f = t / off, up = std::min(1.0f, t * pace / 0.5f);
+    body_.x = p.from[0] + (edge[0] - p.from[0]) * f, body_.y = p.from[1] + (edge[1] - p.from[1]) * f;
+    body_.z = p.from[2] + (edge[2] - p.from[2]) * up;
+    body_.fx = d[0], body_.fy = d[1];
+    return;
+  }
+  leap_place(t - off, edge, d, hay.at, &body_.x);
+  const float dx = hay.at[0] - edge[0], dy = hay.at[1] - edge[1], l = std::max(0.1f, std::hypot(dx, dy));
+  body_.fx = dx / l, body_.fy = dy / l;
+  if (t < land + kLeapSettle) return;
+  // In the hay. From here on it is like any other hiding spot, only that one doesn't stay.
+  send_msgs({transition(0, session_time(now_), leap_in_hay())});
+  check_ = {hay.at[0], hay.at[1], hay.at[2], hide_enter(hay.id)};
+  tucked_ = hiding_;
+  hiding_ = checking_ = pushed_ = false;
+  hide_step_ = 2;
+  hide_at_ = now_;
+  seed_ = seed_ * 1103515245u + 12345u;
+  hide_stay_ = tucked_ ? 10000 + (seed_ >> 16) % 10000 : 300 + (seed_ >> 16) % 900;
+  std::copy(p.to, p.to + 3, hide_from_);
+  leaping_ = hop_air_ = false;
+  hop_.reset();
+}
+
 void Peer::hop_step(float dt) {
+  if (hop_->kind == NavHop::Leap) {
+    leap_s_ += dt;
+    leap_hop(leap_s_);
+    return;
+  }
   const NavHop& p = *hop_;
   const float high = p.to[2] - p.from[2], across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]);
   leap_s_ += dt;
@@ -3832,7 +3896,7 @@ void Peer::hop_step(float dt) {
   }
   if (done) {
     std::copy(p.to, p.to + 3, &body_.x);
-    leaping_ = false, hop_air_ = false;
+    leaping_ = false, hop_air_ = hop_beam_ = false;
     hop_.reset();
   }
 }
@@ -4016,7 +4080,6 @@ static std::vector<HidingSpot>& hiding_spots(const std::string& dir) {
   return spots;
 }
 
-static float far_from(const HidingSpot& s, float x, float y) { return std::hypot(s.x - x, s.y - y); }
 
 // Near enough, and nothing between our eyes and their chest. Without the map's walls: clear ground between us.
 bool Peer::in_view(const float* p) const {

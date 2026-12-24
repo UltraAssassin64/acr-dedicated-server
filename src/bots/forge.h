@@ -23,6 +23,7 @@ struct ForgeMap {
   std::vector<Hold> holds;       // the edges characters hold on to
   std::vector<NavPlace> places;  // and the objects these belong to
   std::vector<RopeLift> lifts;
+  std::vector<HayPlace> beams, hays;  // for leaps of faith: where they start and end
   int shapes = 0, placed = 0, roofs = 0;
 };
 

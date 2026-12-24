@@ -15,6 +15,8 @@ namespace acr::bots {
 //           clock, s), [camera: s16 x, s16 y, u8 yaw = (180 - degrees) * 256/360, s8 pitch], 1 bit extra (+ payload)
 //   Ground: u8 speed*127, u8 speed2*127, u8 flags (low 2 bits mode), 3x s8 facing*128,
 //           [mode 1: 3x s8] [mode 3: 3x s16 pos], f32 time
+//   Narrow: u32 of four parts from the low bits up: 10 x 128, 10 of 0, 10 x 128 standing or 0 walking, 2 flags (the
+//           higher one: with a place at the end), u16 speed * 2048, 3x s8 facing*127, [3x s16 pos], f32 time
 //   Ragdoll: s16 z*100 of the head, two hands and two feet, s16 x*100, y*100, z*100 of the hips, u32 time (session clock, ms), u32 0
 // (exe: member writers in vtables @224c908.., dataset loop @16de6a0, skip code @14cffb0).
 
@@ -25,6 +27,9 @@ struct BodyFrame {
   float speed = 0;            // 0 standing .. ~0.4 running (as the game sends it)
   uint8_t gait = 0x08;         // Ground flags: 08 standing / walking, 0c fast walk, 00 running
   bool ground = true;         // false = position only (what a not yet spawned player sends)
+  // On a beam (HumanNarrowObjectData, in place of the ground data), at beam_speed metres per second.
+  bool beam = false;
+  float beam_speed = 0;
   // In a kill / stun animation: the game sets the sign bit of NetPos' time (not Ground's).
   bool acting = false;
   // The body sinks to the ground by itself (HumanRagdollData, in place of the ground data).

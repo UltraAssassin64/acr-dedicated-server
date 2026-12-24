@@ -21,6 +21,7 @@
 #include "bots/move.h"
 #include "bots/learned.h"
 #include "bots/nav.h"
+#include "bots/parkour.h"
 #include "bots/peer.h"
 #include "core/log.h"
 #include "crypto/kerberos.h"
@@ -814,6 +815,60 @@ static void test_levels() {
   CHECK(with(roofs, lifts) && m.graph()->hops.size() == 3 && m.graph()->hops[0].lift == 0x9fcfe211 && std::fabs(m.graph()->hops[0].lift_x[0] + 1) < 0.01f);
 }
 
+// Leaps of faith against the two recorded ones, both from the beam at 11, 129 into the cart at 5.76, 130.89.
+static void test_leap() {
+  using namespace acr::bots;
+  const float beam[3] = {11, 129, 16.8f}, dir[2] = {-1, 0}, edge[3] = {beam[0] - kLeapEdge, 129, 16.8f};
+  const HayPlace hay{0xa47f6e75, {5.7643614f, 130.89f, 4.2016373f}, {0, -1}};
+  // Same bytes, but the last digits of a float.
+  auto like = [](const std::vector<uint8_t>& a, const char* recorded, std::initializer_list<size_t> floats) {
+    auto b = acr::bots::unhex(recorded);
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size();) {
+      if (std::find(floats.begin(), floats.end(), i) != floats.end()) {
+        float x, y;
+        std::memcpy(&x, &a[i], 4), std::memcpy(&y, &b[i], 4);
+        if (!(std::fabs(x - y) < 0.05f)) return false;
+        i += 4;
+      } else if (std::abs(int(int8_t(a[i])) - int(int8_t(b[i]))) > 2) {
+        return false;
+      } else {
+        i++;
+      }
+    }
+    return true;
+  };
+  CHECK(like(leap_step_on(beam, dir), "04340723000214ecc9264156000143e361864100000000142823a1bf00000a3b0000000000000000", {7, 11, 15, 24, 28}));
+  CHECK(like(leap_off(hay, edge),
+             "0a29020767000515a675b840d7e3024303a7b9407b573bb500000000cccccc3f00007f71c70039710001010008000000756e7fa41600080000150000"
+             "00000000000000000000000000000000000000000000000000000000000000010100000000000000000016000000800000",
+             {8, 12, 16, 20, 24, 28}));
+  auto land = leap_land(hay, edge);
+  CHECK(like(land, "060b142c007bbdc6401eaa024303a7b940cee3663e507de43ecccccc3f00007f71c70039710001010008000000756e7fa4", {5, 9, 13, 17, 21, 25}));
+  // Where the body was at these times.
+  const float path[][4] = {{0.34f, 8.23f, 129.27f, 17.97f}, {0.74f, 7.28f, 129.61f, 18.14f}, {1.15f, 6.73f, 129.96f, 16.31f},
+                           {1.55f, 6.38f, 130.31f, 11.78f}, {1.97f, 6.15f, 130.68f, 5.74f}, {2.2f, 5.76f, 130.89f, 4.20f}};
+  for (auto& p : path) {
+    float at[3];
+    leap_place(p[0], edge, dir, hay.at, at);
+    CHECK(std::hypot(at[0] - p[1], at[1] - p[2]) < 0.15f && std::fabs(at[2] - p[3]) < 0.35f);
+  }
+  CHECK(std::fabs(leap_time(12.6f) - 1.97f) < 0.05f && leap_time(6) > 1.3f && leap_time(6) < 1.6f && leap_time(16) > 2.1f);
+  std::vector<uint8_t> args(12), jump;
+  args[6] = 1;
+  args.insert(args.end(), land.begin(), land.end());
+  CHECK(read_hide_move(args, &jump) == HideMove::Enter && jump == hide_enter(hay.id));
+  // On the beam the game sends other data than on the ground.
+  for (auto [recorded, speed, fy] : {std::tuple{"f700d90ca44196bd3a90d5000000000c17021e00b5e9d486", 1.378f, 15}, {"f380d90ca44189c07ad0d5000000000c17020c004e03d686", 1.378f, 6}}) {
+    const auto was = acr::bots::unhex(recorded);
+    auto at = read_player_ds1(was);
+    BodyFrame f;
+    f.x = at.x, f.y = at.y, f.z = at.z, f.t = at.t;
+    f.fx = -127.2f / 128, f.fy = (float(fy) + 0.2f) / 128, f.beam = true, f.beam_speed = speed;
+    CHECK(player_ds1(f) == was);
+  }
+}
+
 // What comes with the server reads back whole.
 static void test_learned() {
   using namespace acr::bots;
@@ -1295,6 +1350,7 @@ int main() {
   test_spots_and_skill();
   test_forge();
   test_levels();
+  test_leap();
   test_learned();
   test_climbs();
   test_tidy_climb();

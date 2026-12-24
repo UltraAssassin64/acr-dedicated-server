@@ -13,11 +13,18 @@ namespace acr::bots {
 HideMove read_hide_move(const std::vector<uint8_t>& a, std::vector<uint8_t>* jump) {
   if (a.size() < 14) return HideMove::None;
   uint8_t type = a[6], from = a[12], to = a[13];
-  if (type == 0 && from == 0x18 && to == 0x04) return HideMove::Inside;
+  if (type == 0 && from == 0x18 && (to == 0x04 || to == 0x02))  // 02: after a leap of faith
+    return HideMove::Inside;
   if (type == 0 && from == 0x18 && to == 0x11) return HideMove::Out;
   if (type == 1 && from == 0x18) return HideMove::Leave;
   if (type == 1 && from == 0x04 && to == 0x61) {
     if (jump) jump->assign(a.begin() + 12, a.end());
+    return HideMove::Enter;
+  }
+  if (type == 1 && from == 0x06 && to == 0x0b && a.size() == 61 && a[14] == 0x14 && a[15] == 0x2c) {  // out of the air, ends with the hay's id
+    uint32_t id = 0;
+    std::memcpy(&id, &a[57], 4);
+    if (jump) *jump = hide_enter(id);
     return HideMove::Enter;
   }
   return HideMove::None;
