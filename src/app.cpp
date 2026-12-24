@@ -715,7 +715,8 @@ void App::Impl::follow_rules() {
                {bots::kAbilityFirecrackers, "firecrackers", "stun", "full"}, {bots::kAbilityDisguise, "disguise", "duration", ""},
                {bots::kAbilityTripwire, "tripwire", "duration", "radius"},   {bots::kAbilityClosure, "closure", "duration", "range"},
                {bots::kAbilityMorph, "morph", "", "radius"},                 {bots::kAbilityTeleport, "teleport", "casting", "far"},
-               {bots::kAbilityPoison, "poison", "delay", "range"}};
+               {bots::kAbilityPoison, "poison", "delay", "range"},
+               {bots::kAbilityMute, "mute", "duration", "radius"},           {bots::kAbilityGun, "hiddengun", "focus", ""}};
   for (auto& a : kBots)
     for (int craft = 0; craft < 3; craft++) {
       auto value = [&](const std::string& what) {  // -1 = as the game has it

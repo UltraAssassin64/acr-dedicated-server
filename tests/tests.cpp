@@ -1286,6 +1286,32 @@ static void test_abilities() {
     CHECK(hit == want && hit_delay(hit) == 6.5f && !is_stun(hit) && hit_delay(hit_args(1, 9, {}, {1, 0, 0}, 1, 0, false)) == 0);
   }
   CHECK(ability_args(kAbilityKnives, false, user) == H("0000380177460080e00280"));
+  {
+    // The hidden gun, as the host fired it on 2026-12-24: the aim, the hit, the shot, and putting it away.
+    float at;
+    std::memcpy(&at, H("7f6a8642").data(), 4);
+    CHECK(gun_aim_state(0x05c00101) == H("0441070700011801" "0101c005"));
+    CHECK(shot_args(user, at, {17.89f, 174.02f, 4.20f}, {28.51f, 172.79f, 4.20f}, 126, 11.4f) ==
+          H("0101c0052b007f6a8642000000000000000025000100149000000000fd06" "fa43a401230b7f43a401ff7e0b000000000100"));
+    float chest[3];
+    std::memcpy(chest, H("8f72e44199c72c438652b740").data(), 12);
+    CHECK(gun_shot_state(user, {chest[0], chest[1], chest[2]}) == H("04542707190003148f72e44199c72c438652b740000000000000060101c005"));
+    CHECK(gun_lost_state() == H("045426010000"));
+    CHECK(gun_away_state() == H("040901070300012200"));
+    // Mute carries whom it hits, in the host's list as well.
+    AbilityUse mute;
+    mute.now_s = 100, mute.players = {user, victim};
+    auto args = ability_args(kAbilityMute, true, user2, mute);
+    CHECK(args.size() == 36 && std::vector<uint8_t>(args.begin(), args.begin() + 27) == H("19000000c03f0000c0400000c8429a99593f020101c0050100c005"));
+    std::vector<uint8_t> entry = H("6702ee8c0102c005"), list{0, 0, 1};
+    entry.insert(entry.end(), args.begin() + 2, args.begin() + 27);
+    list[0] = uint8_t(entry.size() + 1);
+    list.insert(list.end(), entry.begin(), entry.end());
+    std::vector<uint8_t> bits{0xc0};  // two bits ahead of it all
+    for (uint8_t b : list) bits.back() |= b >> 2, bits.push_back(uint8_t(b << 6));
+    std::vector<ActiveAbility> on;
+    CHECK(read_active_abilities(bits, &on) && on.size() == 1 && on[0].id == kAbilityMute && on[0].user == user2 && on[0].players == mute.players && on[0].seconds == 1.5f);
+  }
   CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
   CHECK(knife_slow_args(0) == H("0000000000000000") && ability_sound_args(kKnifeSound, victim) == H("07000100c005"));
   auto smoke = H("010001c031c644cb404020203800b9b9898819b9898800000808000000000cccc4c7fa93c0");

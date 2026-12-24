@@ -1506,7 +1506,8 @@ void Peer::forget_match() {
   for (auto& a : abilities_) a = {};
   clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear();
   teleport_step_ = 0, brought_ = false, bring_until_ = 0;
-  throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = 0;
+  throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = muted_until_ = 0;
+  gun_step_ = 0;
   costume_at_ = 0, costume_on_ = false;
   watches_.clear(), tried_.clear(), climb_next_.reset(), climbing_.reset(), leaping_ = false;
   crowd_.clear(), slow_until_ = still_since_ = 0;
@@ -2778,7 +2779,7 @@ bool Peer::nav_flee(uint64_t now, const float* from) {
 }
 
 float Peer::top_pace(uint64_t now) const {
-  if (teleport_step_) return 0;
+  if (teleport_step_ || gun_step_) return 0;
   float top = knifed_step_ ? knifed_speed(now - knifed_at_, knifed_ms_) : 100;
   if (throwing(now) && throw_knives_) top = std::min(top, 3.0f);
   // Poisoned: a recorded victim ran on as before, then staggered on the spot for the last 2.1 s.
@@ -2913,6 +2914,7 @@ void Peer::note_stall(uint64_t now) {
     still_[0] = body_.x, still_[1] = body_.y;
     return;
   }
+  if (gun_step_) still_since_ = now;  // aiming
   if (still_told_ || now - still_since_ < 5000) return;
   still_told_ = true;
   float q[3];
@@ -2934,6 +2936,11 @@ void Peer::nav_step(uint64_t now, float dt) {
     return;
   }
   if (!climbing_ && !leaping_ && !hide_step_ && ((throwing(now) && !throw_knives_) || out_of_action(now) || teleport_step_)) {
+    stand();
+    return;
+  }
+  if (gun_step_ == 1) {
+    if (player_pos(gun_victim_, q)) face(q[0] - body_.x, q[1] - body_.y, dt);
     stand();
     return;
   }
@@ -3187,6 +3194,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   }
   if (now < slow_until_ && !flee) want = std::min(want, 1.0f);
   if (top <= 0) pace_ = 0;
+  if (muted(now)) want *= kMutedSpeed;
   pace_ = std::min(top, change_speed(pace_, want, dt));
   float left = pace_ * dt;
   const std::vector<NavShut> shut = shut_places();
@@ -4497,6 +4505,7 @@ bool Peer::can_hit(uint32_t player, uint64_t now, float reach, float* at, bool s
   auto it = down_until_.find(player);
   if (it != down_until_.end() && now < it->second) return false;
   if (!player_pos(player, at)) return false;
+  if (muted(now)) return false;
   if (player == host_player_ && (host_pos_.acting || now - host_pos_at_ > 1000)) return false;
   auto other = others_.find(player);
   if (other != others_.end() && (other->second.pos.acting || now - other->second.at > 1000)) return false;
@@ -4677,7 +4686,7 @@ void Peer::revive(uint64_t now) {
 bool Peer::grab_kill(uint64_t now) {
   float at[3], h;
   uint32_t t = contract_target_;
-  if (!attacks() || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
+  if (!attacks() || muted(now) || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
   if (auto d = down_until_.find(t); d != down_until_.end() && now < d->second) return false;
   if (!player_pos(t, at)) return false;
   for (const Peer* o : all_peers())
@@ -4716,7 +4725,7 @@ bool Peer::grab_kill(uint64_t now) {
 bool Peer::drop_kill(uint64_t now) {
   float at[3], h;
   uint32_t t = contract_target_;
-  if (!climb_ground_ || !attacks() || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
+  if (!climb_ground_ || !attacks() || muted(now) || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
   if (auto d = down_until_.find(t); d != down_until_.end() && now < d->second) return false;
   if (!player_pos(t, at)) return false;
   for (const Peer* o : all_peers())
@@ -4749,7 +4758,7 @@ bool Peer::drop_kill(uint64_t now) {
 // At the body: the stab.
 void Peer::finish(uint64_t now) {
   auto f = fallen_.find(finish_);
-  if (f == fallen_.end() || now >= f->second.until || busy_hitting(now)) return;
+  if (f == fallen_.end() || now >= f->second.until || busy_hitting(now) || muted(now)) return;
   // Until then the body still falls and the killer is still at it: the stab isn't seen and does nothing. Players
   // finished one 3.3 to 5.3 s after the host's verdict, never sooner.
   if (now - f->second.at < 3300) return;
@@ -4935,6 +4944,9 @@ bool Peer::poison(uint64_t now, uint32_t victim, const float* at) {
 constexpr float kThrowMetres = 2.1f;   // a smoke bomb or firecrackers land this far ahead of the thrower
 constexpr float kKnifeMin = 3, kKnifeMax = 12;  // a guess: the recorded throws were all from close by
 
+constexpr float kGunMin = 4;           // closer than that a blade is quicker
+constexpr uint64_t kGunDrawMs = 580;   // before it aims
+
 constexpr uint64_t kTrapMs = 60000;    // a guess: how long a tripwire bomb waits for somebody
 
 // Looks for a use for one of them, five times a second.
@@ -4948,7 +4960,7 @@ void Peer::use_abilities(uint64_t now) {
   if (!cfg_.loadout) return;
   for (int i = 0; i < 2; i++) abilities_[i].info = ability_info(cfg_.loadout->abilities[i], cfg_.craft);
   if (!attacks() || my_skill().abilities <= 0 || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ ||
-      !contracts_ok_ || cfg_.pose != 0 || throwing(now) || out_of_action(now) || now < dazzled_until_ || busy_hitting(now) ||
+      !contracts_ok_ || cfg_.pose != 0 || muted(now) || gun_step_ || throwing(now) || out_of_action(now) || now < dazzled_until_ || busy_hitting(now) ||
       now - spawned_at_ < 8000 || now - respawned_at_ < 4000)
     return;
   float me[2] = {body_.x, body_.y};
@@ -4989,6 +5001,13 @@ void Peer::use_abilities(uint64_t now) {
     } else if (a.info->id == kAbilityMorph) {
       // Hides us among people who look the same.
       if (hunter && !chaser_ && hd > 4 && hd < 15) at = hunter, where = h;
+    } else if (a.info->id == kAbilityMute) {
+      // Whoever is about to hit us can't, and then we hit first; nor can a target stun us or slip away.
+      if (hunter && hd < std::min(4.5f, a.info->strength)) at = hunter, where = h;
+      else if (hunting && td < std::min(3.5f, a.info->strength)) at = contract_target_, where = t;
+    } else if (a.info->id == kAbilityGun) {
+      // From where nobody disturbs us, at a target too far for a blade.
+      if (hunting && !hunter && !chaser_ && !counter_ && td > kGunMin && td < a.info->strength) at = contract_target_, where = t;
     } else if (a.info->id == kAbilityTeleport) {
       // Away from a pursuer that can't get here before we are gone.
       if (hunter && hd < 30 && hd > (chaser_ ? 6 * (a.info->seconds + 1) : 8) && find_landing(h, a.info->strength, landing_)) at = hunter, where = h;
@@ -5008,7 +5027,7 @@ void Peer::use_abilities(uint64_t now) {
     if (!at) continue;
     // Nobody throws behind them: turn first, unless it lands close enough as it is.
     float dx = where[0] - me[0], dy = where[1] - me[1], d = std::hypot(dx, dy);
-    bool ready = (!a.info->cloud_ms && a.info->id != kAbilityKnives) || dx * body_.fx + dy * body_.fy > 0.8f * d ||
+    bool ready = (!a.info->cloud_ms && a.info->id != kAbilityKnives && a.info->id != kAbilityGun) || dx * body_.fx + dy * body_.fy > 0.8f * d ||
                  (a.info->id == kAbilitySmoke && std::hypot(dx - body_.fx * kThrowMetres, dy - body_.fy * kThrowMetres) < 2.2f);
     bool aiming = now < aim_until_ && aim_for_ == a.info->id;
     if (!aiming && !roll(my_skill().abilities)) {  // not this time: think again in a while
@@ -5021,9 +5040,83 @@ void Peer::use_abilities(uint64_t now) {
       return;
     }
     if (a.info->cloud_ms || a.info->id == kAbilityKnives) throw_ability(now, a, at, where);
+    else if (a.info->id == kAbilityGun) aim_gun(now, at, where);
     else quiet_ability(now, a);
     return;
   }
+}
+
+// It only aims now: nothing is used up until it shoots.
+void Peer::aim_gun(uint64_t now, uint32_t target, const float* at) {
+  aim_until_ = strike_at_ = 0;
+  gun_step_ = 1, gun_at_ = now, gun_victim_ = target;
+  route_.clear(), route_i_ = 0, goal_at_ = 0;
+  send_msgs({transition(0, session_time(now), gun_aim_state(target))});
+  LOGI("[bot %s] aims the hidden gun at %08x, %.1f m away", cfg_.name.c_str(), target, double(std::hypot(at[0] - body_.x, at[1] - body_.y)));
+}
+
+// As recorded: the hit, 67 ms later the shot, its sound and the ability's "on", 2 s later the gun is put away.
+void Peer::gun_timer(uint64_t now) {
+  if (!gun_step_) return;
+  if (dead_ || stun_step_ || dazed_until_ > now) {
+    gun_step_ = 0;
+    return;
+  }
+  auto a = std::find_if(std::begin(abilities_), std::end(abilities_), [](const Ability& b) { return b.info && b.info->id == kAbilityGun; });
+  if (a == std::end(abilities_)) {
+    gun_step_ = 0;
+    return;
+  }
+  if (gun_step_ == 1) {
+    float p[3];
+    auto down = down_until_.find(gun_victim_);
+    bool there = gun_victim_ == contract_target_ && !hidden_.count(gun_victim_) && (down == down_until_.end() || now >= down->second) && player_pos(gun_victim_, p) &&
+                 std::fabs(p[2] - body_.z) < 3 && std::hypot(p[0] - body_.x, p[1] - body_.y) < a->info->strength + 3 && in_view(p);
+    if (!there || muted(now) || chaser_ || now < dazzled_until_ || now < coming_until_) {
+      gun_step_ = 0;
+      declined_[kAbilityGun] = now + 3000;
+      send_msgs({transition(3, session_time(now), gun_lost_state()), transition(5, session_time(now), gun_away_state())});
+      LOGI("[bot %s] lost %08x out of its aim", cfg_.name.c_str(), gun_victim_);
+      return;
+    }
+    if (now - gun_at_ < kGunDrawMs + uint64_t(a->info->seconds * 1000)) return;
+    float fx = host_fx_, fy = host_fy_;
+    for (const Peer* o : all_peers())
+      if (o->player_ == gun_victim_) fx = o->body_.fx, fy = o->body_.fy;
+    if (others_.count(gun_victim_)) fx = others_[gun_victim_].fx, fy = others_[gun_victim_].fy;
+    Spot me{body_.x, body_.y, body_.z}, at{p[0], p[1], p[2]};
+    // Unlike a blade's, this hit is not one on us: our later moves go on naming the one before.
+    hit_at_ = now, hit_victim_ = gun_victim_, hit_open_ = true, hit_stun_ = false, stun_told_ = true;
+    hit_motion_ = HitMotion{};
+    hit_from_[0] = me.x, hit_from_[1] = me.y, hit_from_[2] = me.z;
+    std::copy(p, p + 3, hit_to_);
+    gun_step_ = 2, gun_at_ = now;
+    a->ready_at = now + uint64_t(a->info->cooldown * 1000);
+    a->off_at = now + 67 + a->info->on_ms;
+    send_msgs({rmc_call(0x207, player_, 40, shot_args(gun_victim_, session_time(now), me, at, fx, fy))});
+    LOGI("[bot %s] shoots %08x from %.1f m", cfg_.name.c_str(), gun_victim_, double(std::hypot(at.x - me.x, at.y - me.y)));
+  } else if (gun_step_ == 2 && now - gun_at_ >= 67) {
+    gun_step_ = 3;
+    send_msgs({transition(3, session_time(gun_at_), gun_shot_state(gun_victim_, {hit_to_[0], hit_to_[1], hit_to_[2] + 1.53f})),
+               rmc_call(0x807, sound_, 128, ability_sound_args(kGunSound, player_)),
+               rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(kAbilityGun, true, player_, {}, cfg_.craft))});
+  } else if (gun_step_ == 3 && now - gun_at_ >= 2066) {
+    gun_step_ = 0;
+    send_msgs({transition(5, session_time(now), gun_away_state())});
+  }
+}
+
+std::vector<uint32_t> Peer::near_enemies(float reach) const {
+  std::set<uint32_t> players{host_player_};
+  for (auto& o : others_) players.insert(o.first);
+  for (const Peer* o : all_peers()) players.insert(o->player_);
+  std::vector<uint32_t> out;
+  float p[3];
+  for (uint32_t player : players)
+    if (player != player_ && !same_team(player, player_) && player_pos(player, p) &&
+        std::hypot(p[0] - body_.x, p[1] - body_.y) <= reach && std::fabs(p[2] - body_.z) < 3)
+      out.push_back(player);
+  return out;
 }
 
 bool Peer::runs(uint32_t player) const {
@@ -5163,6 +5256,7 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
     for (uint32_t b : use.breakers)
       if (Breaker* k = find_breaker(b)) k->closed_at = now, k->closed_by = player_;
   }
+  if (id == kAbilityMute) use.now_s = session_time(now), use.players = near_enemies(a.info->strength);
   a.ready_at = now + uint64_t(a.info->cooldown * 1000);
   a.off_at = now + a.info->on_ms;
   std::vector<std::vector<uint8_t>> out{rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft))};
@@ -5187,7 +5281,13 @@ void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
   std::set<uint32_t> disguised, closing;
   for (auto& a : list) {
     if (a.user == player_) continue;
-    if (a.id == kAbilityDisguise) {
+    if (a.id == kAbilityMute) {
+      if (std::find(a.players.begin(), a.players.end(), player_) == a.players.end() || !spawned_ || dead_) continue;
+      // The entry stays in the list until it is over; the first sight of it counts.
+      if (!muted(now_)) LOGI("[bot %s] muted by %08x for %.1f s", cfg_.name.c_str(), a.user, double(a.seconds));
+      if (!muted(now_)) muted_until_ = now_ + uint64_t(std::max(0.0f, std::min(a.seconds, 10.0f)) * 1000);
+      strike_at_ = 0;
+    } else if (a.id == kAbilityDisguise) {
       disguised.insert(a.user);
       if (!disguised_.count(a.user)) disguised_[a.user] = !roll(my_skill().notice);
     } else if (a.id == kAbilityClosure) {
@@ -5240,6 +5340,7 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
 
 // What follows a throw, and what others' abilities do to us.
 void Peer::ability_timers(uint64_t now) {
+  gun_timer(now);
   std::vector<std::vector<uint8_t>> out;
   if (costume_at_ && now >= costume_at_) {
     costume_at_ = 0;

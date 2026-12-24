@@ -175,6 +175,13 @@ def breaker_tick(el):
         shut_at[0]=time.time(); print("SHUT")
         if os.environ.get("CLOSURE"): pass_breakers((0,2),el); active_closure(el)
         else: pass_breakers((0,2,3),el)
+muted=[0.0]
+def mute_tick(el):  # MUTED=1: a mute of 4 s hits the bot when it gets near its target
+    if muted[0] or not bot_pos or not hunted[0] or ((bot_pos[-1][0]-fight_pos[0])**2+(bot_pos[-1][1]-fight_pos[1])**2)**.5>4: return
+    muted[0]=time.time(); print("MUTE the bot")
+    data=struct.pack("<IIffffBI",2364408423,0x05c00001,4.0,6.0,100+el,0.85,1,0x05c00101)
+    bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
+    rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
 def active_closure(el):  # the ability manager's list with one entry
     data=struct.pack("<IIffB",2308572797,0x05c00001,5.0,100+el,len(ring))+b"".join(struct.pack("<I",breaker_id(i)) for i in range(len(ring)))
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
@@ -346,6 +353,7 @@ while time.time()<t_end:
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
         if HIDE: hide_tick()
+        if os.environ.get("MUTED"): mute_tick(el)
         if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)

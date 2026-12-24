@@ -99,6 +99,14 @@ const AbilityInfo kStandard[][3] = {
     {{kAbilityPoison, "poison", 22, 90, 6.5f, 1.5f, 6470, 0},
      {kAbilityPoison, "poison", 22, 80, 5.0f, 1.5f, 4970, 0},
      {kAbilityPoison, "poison", 22, 75, 3.5f, 1.5f, 3470, 0}},
+    {{kAbilityMute, "mute", 20, 90, 1.5f, 6.0f, 1500, 0},
+     {kAbilityMute, "mute", 20, 80, 1.8f, 6.5f, 1800, 0},
+     {kAbilityMute, "mute", 20, 75, 2.1f, 7.0f, 2100, 0}},
+    // seconds: standing still that long makes the shot a sure hit. The reach is a guess: recorded hits
+    // from 4.4 to 10.6 m, aims from up to 23 m.
+    {{kAbilityGun, "the hidden gun", 17, 90, 2.0f, 15, 450, 0},
+     {kAbilityGun, "the hidden gun", 17, 80, 1.5f, 15, 450, 0},
+     {kAbilityGun, "the hidden gun", 17, 75, 1.0f, 15, 450, 0}},
 };
 // What the server's rules make of it.
 AbilityInfo g_abilities[std::size(kStandard)][3];
@@ -142,6 +150,8 @@ static const Loadout kLoadouts[] = {
     {"Escape artist", {kAbilitySmoke, kAbilityKnives}},
     {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}, 2},
     {"Ghost", {kAbilityTeleport, kAbilityDisguise}, 1},
+    {"Marksman", {kAbilityGun, kAbilityDisguise}},
+    {"Silencer", {kAbilityMute, kAbilityKnives}},
 };
 
 const Loadout* find_loadout(const std::string& name) {
@@ -232,6 +242,12 @@ std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const Abi
     w.f32(ability_info(id, craft)->seconds), w.f32(use.now_s);
     w.u8(uint8_t(use.breakers.size()));
     for (uint32_t b : use.breakers) w.u32(b);
+  } else if (on && id == kAbilityMute) {
+    const AbilityInfo* a = ability_info(id, craft);
+    w.u16(uint16_t(17 + 4 * use.players.size()));
+    w.f32(a->seconds), w.f32(a->strength), w.f32(use.now_s), w.f32(kMutedSpeed);
+    w.u8(uint8_t(use.players.size()));
+    for (uint32_t p : use.players) w.u32(p);
   } else if (on && id == kAbilityPoison) {
     w.u16(4), w.f32(ability_info(id, craft)->seconds);
   } else {
@@ -260,6 +276,10 @@ bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAb
       r.at += 8 * 8;
     } else if (a.id == kAbilityPoison) {
       r.at += 4 * 8;
+    } else if (a.id == kAbilityMute) {
+      a.seconds = r.f32();
+      r.at += 12 * 8;
+      for (int n = r.u8(); r.ok && n > 0; n--) a.players.push_back(r.u32());
     } else if (a.id == kAbilityClosure) {
       r.at += 8 * 8;
       for (int n = r.u8(); r.ok && n > 0; n--) a.breakers.push_back(r.u32());
@@ -363,6 +383,27 @@ std::vector<uint8_t> throw_state(uint32_t ability, uint32_t target, float dx, fl
   w.u32(0);
   return w.out;
 }
+
+std::vector<uint8_t> gun_aim_state(uint32_t target) {
+  Writer w;
+  for (uint8_t b : {0x04, 0x41, 0x07, 0x07, 0x00, 0x01, 0x18, 0x01}) w.u8(b);
+  w.u32(target);
+  return w.out;
+}
+
+std::vector<uint8_t> gun_shot_state(uint32_t target, const Spot& chest) {
+  Writer w;
+  for (uint8_t b : {0x04, 0x54, 0x27, 0x07, 0x19, 0x00, 0x03, 0x14}) w.u8(b);
+  w.f32(chest.x), w.f32(chest.y), w.f32(chest.z);
+  w.zeros(6 * 8);
+  w.u8(0x06);
+  w.u32(target);
+  return w.out;
+}
+
+std::vector<uint8_t> gun_lost_state() { return {0x04, 0x54, 0x26, 0x01, 0x00, 0x00}; }
+
+std::vector<uint8_t> gun_away_state() { return {0x04, 0x09, 0x01, 0x07, 0x03, 0x00, 0x01, 0x22, 0x00}; }
 
 std::vector<uint8_t> smoke_victim_state() {
   std::vector<uint8_t> s{0x04, 0x51, 0x07, 0x23, 0x00, 0x04, 0x26, 0x67, 0x9d, 0xf4, 0xbc};

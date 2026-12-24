@@ -257,7 +257,7 @@ def main():
         code, t = match("bots=0&difficulty=2&attack=0&near=40&set=10")
         assert code == 200 and t == settings(difficulty=2, attack=0, near=40, set=10, **hard) + mark(), t
         assert match("notice=10")[1] == settings(difficulty=3, attack=0, near=40, set=10, **dict(hard, notice=10)) + mark()
-        assert match("bots=8")[0] == 400 and match("near=x")[0] == 400 and match("set=12")[0] == 400 and match("stealth=101")[0] == 400
+        assert match("bots=8")[0] == 400 and match("near=x")[0] == 400 and match("set=14")[0] == 400 and match("stealth=101")[0] == 400
         assert match("bots=1", console=False)[0] == 403 and profile("name=Nobody&bots=1", what="match")[0] == 403
         assert match("bot=Alice&notice=1")[0] == 400 and match("bot=Nobody&remove=1")[0] == 400
         # What bots were set to is kept, as the server window takes it

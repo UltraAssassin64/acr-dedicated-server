@@ -67,6 +67,9 @@ RUNS = {
     "disguises itself and leaves a tripwire bomb": ({"FIGHT": "stun", "SET": "trapper", "KEEP": "9", "TAKEN": "42", "SWAP": "48", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "poisons its target": ({"FIGHT": "kill", "SET": "poisoner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "shoots its target with the hidden gun": ({"FIGHT": "kill", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "mutes its pursuer": ({"FIGHT": "stun", "SET": "silencer", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "muted, can't kill until it is over": ({"FIGHT": "kill", "MUTED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "poisoned, dies later": ({"POISON": "1", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -458,12 +461,30 @@ def check_abilities(log, env):
                 out["should have poisoned its target: %s, %s" % (uses, hits)] = 1
             if any(hits[0] < ms < hits[0] + 6500 for ms, _ in calls(40)[:]) if hits else False:
                 out["attacked again before the poison worked"] = 1
-        elif env["SET"] != "ghost" and not clouds[18]:
+        elif env["SET"] == "marksman":
+            shots = [ms for ms, a in calls(40) if a[18] == 0x25]
+            on = [ms for ms, ability in ons if ability == 2364408411]
+            steps = [(ms, a[6], a[12:15].hex()) for ms, a in calls(21) if a[12:15].hex() in ("044107", "045427", "040901")]
+            if not shots or len(shots) != len(on) or any(not 30 <= b - a <= 200 for a, b in zip(shots, on)):
+                out["should have shot its target: %s, %s" % (uses, shots)] = 1
+            elif not any([s[1:] for s in steps[i:i + 3]] == [(0, "044107"), (3, "045427"), (5, "040901")] and
+                         2500 < steps[i + 1][0] - steps[i][0] < 3000 and 1900 < steps[i + 2][0] - steps[i + 1][0] < 2200 for i in range(len(steps))):
+                out["the shot's moves aren't the recorded ones: %s" % steps] = 1
+        elif env["SET"] == "silencer":
+            hits = [a for _, a in calls(129) if a[14:18] == b"\x9a\x99\x59\x3f"]
+            if not hits or any(a[18] != 1 or mm.u32(a, 19) != 0x05c00001 for a in hits):
+                out["should have muted its pursuer: %s" % uses] = 1
+        elif "MUTED" not in env and env["SET"] != "ghost" and not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
             if 2308572799 not in [a for _, a in ons] or 2364408405 in done and faces != [0x48, 0x42, 0x48]:
                 out["should have left a tripwire bomb, and shown the other player's character and its own again: %s %s" % (uses, faces)] = 1
+    if "MUTED" in env:
+        said = next((ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x07800001), None)
+        tries = [ms for ms, _ in calls(40)]
+        if said is None or any(said + 150 < ms < said + 3900 for ms in tries) or not any(ms >= said + 3900 for ms in tries):
+            out["should have attacked only once the mute was over: %s, %s" % (said, tries)] = 1
     if "POISON" in env:
         hit = next((ms for ms, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 40), 0)
         died = [ms for ms, _ in calls(28)]
@@ -651,7 +672,7 @@ def main():
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
             elif wanted_stun is not None and "RUNNER" not in env and "KEEP" not in env and (not hits or any(
-                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > (4.6 if "DROP" in env else 2.4) for h in hits)):
+                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > (4.6 if "DROP" in env else 15 if env.get("SET") == "marksman" else 2.4) for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
             if others != 1:

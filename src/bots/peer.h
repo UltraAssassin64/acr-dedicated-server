@@ -432,6 +432,15 @@ class Peer {
   uint64_t throw_at_ = 0;                 // last throw; still until kThrowMs later
   uint32_t knife_victim_ = 0;
   int knife_step_ = 0;                    // of our own throw
+  uint64_t muted_until_ = 0;              // somebody's Mute: no abilities, no hits, slower
+  bool muted(uint64_t now) const { return now < muted_until_; }
+  // The hidden gun: stands still and aims, shoots, puts it away.
+  int gun_step_ = 0;                      // 1 aiming, 2 the shot is off, 3 heard as well
+  uint64_t gun_at_ = 0;                   // when that began
+  uint32_t gun_victim_ = 0;
+  void aim_gun(uint64_t now, uint32_t target, const float* at);
+  void gun_timer(uint64_t now);
+  std::vector<uint32_t> near_enemies(float reach) const;  // whom a Mute of ours hits
   uint64_t drops_at_ = 0;                 // poisoned: when we drop
   bool throw_knives_ = false;             // the last throw: knives are thrown on the move
   void stand();

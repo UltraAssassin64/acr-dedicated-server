@@ -19,6 +19,9 @@ constexpr uint8_t kHitHack = 0x30, kHitHackSilent = 0x32;  // args[18]
 // A ground finish: somebody else killed our target, and we stab the body. The host gives every hunter of the victim
 // a contract for it that lasts 5 s.
 constexpr uint8_t kHitFinish = 6;
+// A shot with the hidden gun.
+constexpr uint8_t kHitShot = 0x25;
+std::vector<uint8_t> shot_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy);
 // A kill from above: the attacker jumps down onto its victim.
 constexpr uint8_t kHitDrop = 2;
 // From a wall, onto somebody on a ledge or a beam next to it.
