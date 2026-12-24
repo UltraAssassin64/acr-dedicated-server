@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), FINISHED=1 (the dead bot's body is finished by the host), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -97,7 +97,7 @@ hunted=[False]
 # tripwire bomb at its feet at 28 s. CLOSURE=1: the host shuts the breakers with that ability, not by passing them.
 RUNNER=os.environ.get("RUNNER"); used=[0]
 KEEP=float(os.environ.get("KEEP","1.5"))  # how close a pursuer comes
-FINISH=os.environ.get("FINISH"); finish_at=[0]
+FINISH=os.environ.get("FINISH"); finish_at=[0]; body_done=[0]
 FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]; poisoned=[]
 def fight_step(dt):
     if RUNNER and hunted[0]:  # round in circles, a little slower than the bot runs
@@ -422,6 +422,10 @@ while time.time()<t_end:
         hit=bytes.fromhex("2b00e1ca804300000000000000000d040104149000000000370967080000700868080000ff8100000000000100")
         if os.environ.get("VERDICT"): rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit+b"\x01")
         else: rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+hit)
+    if killed[0] and os.environ.get("FINISHED") and not body_done[0] and time.time()-t_join>13:
+        body_done[0]=1; at=time.time()-t_join+100; print("FINISH the bot's body")
+        rsend(bytes.fromhex("0a7a00070200000100c0000100c0052800")+struct.pack("<IHfII",0x05c00101,43,at,0,0)+bytes.fromhex("06800800101000000000")
+              +struct.pack("<6h",130,0,0,0,0,19)+bytes.fromhex("ff8100000000000100"))
     if killed[0] and os.environ.get("REFUSE") and not refused[0] and time.time()-t_join>9.5:
         refused[0]=True; print("REFUSE that kill")
         rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit+b"\x04")

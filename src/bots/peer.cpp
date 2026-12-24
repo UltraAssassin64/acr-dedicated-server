@@ -1056,7 +1056,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         tell_spawned(args);  // AnswerSpawnPointToDuplica
       } else if (method == 40 && args.size() > 18 && args[18] == kHitFinish) {
         // Somebody's ground finish. The body stays as it is, also when it is ours.
-        if (player_ && rd32(args, 0) == player_) LOGI("[bot %s] our body was finished by %08x", cfg_.name.c_str(), target);
+        if (player_ && rd32(args, 0) == player_) finished(target, args);
         fallen_.erase(rd32(args, 0));
       } else if (method == 40 && args.size() >= 4 && player_ && rd32(args, 0) == player_) {
         // M2All_WantsKill naming our player. Poisoned: we go on until the host says that it works.
@@ -1327,6 +1327,16 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
     killer_ = attacker;
     LOGI("[bot %s] killed (by %08x)", cfg_.name.c_str(), attacker);
   }
+}
+
+// Somebody's ground finish of our body. The body stays as it is, but this was the last hit on it now: other games drop
+// all moves (S2C_Transition, S2C_TransitionToLedgeClimb) that name an older one, so climbs and lifts would look frozen.
+void Peer::finished(uint32_t by, const std::vector<uint8_t>& args) {
+  float at = 0;
+  if (args.size() < 10) return;
+  std::memcpy(&at, &args[6], 4);
+  LOGI("[bot %s] our body was finished by %08x", cfg_.name.c_str(), by);
+  if (at > hit_time_) hit_time_ = at;
 }
 
 // The host refused a hit we already acted on (it lost to another one, or came too late): stand up again.
@@ -1649,7 +1659,9 @@ void Peer::lobby_step(uint64_t now) {
   if (round_step_ == 2 && now - respawned_at_ >= 250) {
     round_step_ = 0;
     post_respawn_step_ = 2, respawned_at_ = now;
-    send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")), rmc_call(0x207, player_, 58, unhex("01")),
+    // Without the transition the host takes the body for one in mid air and asks for its state 2 s later.
+    send_msgs({rmc_call(0x3007, player_, 41, unhex("010081")),
+               transition(1, session_time(now), unhex("060a0e08000900000000000000")), rmc_call(0x207, player_, 58, unhex("01")),
                rmc_call(0x207, player_, 17, unhex("01"))});
   }
 }
@@ -1695,6 +1707,7 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   if (round_step_ == 1) {
     round_step_ = 2;
     post_respawn_step_ = 0;
+    transitions_ = 0;
     bits_ = 0;
     route_.clear(), route_i_ = 0;
     stun_step_ = 0, chaser_ = 0;
@@ -4456,7 +4469,11 @@ void Peer::finish(uint64_t now) {
   std::copy(me, me + 3, hit_from_), std::copy(at, at + 3, hit_to_);
   route_.clear(), route_i_ = 0, goal_at_ = 0;
   // The recorded height is that of the body's hip, not of the ground.
-  send_msgs({rmc_call(0x207, player_, 40, finish_args(finish_, hit_time_, {me[0], me[1], me[2]}, {at[0], at[1], at[2] + 0.19f}, b.fx, b.fy))});
+  auto args = finish_args(finish_, hit_time_, {me[0], me[1], me[2]}, {at[0], at[1], at[2] + 0.19f}, b.fx, b.fy);
+  send_msgs({rmc_call(0x207, player_, 40, args)});
+  // Bots don't hear each other, and the host doesn't pass a finish on.
+  for (Peer* o : all_peers())
+    if (o != this && o->player_ == finish_) o->finished(player_, args);
   LOGI("[bot %s] finishes %08x on the ground from %.1f m", cfg_.name.c_str(), finish_, double(d));
   fallen_.erase(f);
   finish_ = 0;

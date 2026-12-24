@@ -308,6 +308,7 @@ class Peer {
   uint64_t stunned_at_ = 0, qualities_at_ = 0;
   bool escape_sent_ = false;
   void on_hit(uint32_t attacker, const std::vector<uint8_t>& args);
+  void finished(uint32_t by, const std::vector<uint8_t>& args);
   void undo_hit(uint32_t attacker, const std::vector<uint8_t>& args, std::vector<std::vector<uint8_t>>& out);
   bool hit_seen_ = false;      // hit_time_ is a real hit
   // being chased: we are the prey, and it is ours to end the chase

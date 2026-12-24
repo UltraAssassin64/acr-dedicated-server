@@ -34,6 +34,7 @@ RUNS = {
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "picks one of several targets": ({"FIGHT": "kill", "MANY": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "killed, and its body finished": ({"FINISHED": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "finishes a target somebody else killed": ({"FIGHT": "kill", "MANY": "1", "FINISH": "1", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaves a body it killed itself": ({"FIGHT": "kill", "MANY": "1", "FINISH": "own", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -687,6 +688,19 @@ def main():
                     problems["should have killed its target in the hiding spot: %s %s" % (kinds, moves)] = 1
                 if env["HIDE"] == "lost" and (kinds[:1] != [0] or moves[:4] != [(1, "0461"), (0, "1804"), (1, "180f"), (0, "1811")]):
                     problems["should have pushed its target out, then killed it: %s %s" % (kinds, moves)] = 1
+            if "FINISHED" in env:
+                # Other games drop a move that names an older hit than the last one on the body.
+                at = next((struct.unpack_from("<f", m, 23)[0] for _, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 40 and m[17 + 18] == 6), None)
+                moves = [struct.unpack_from("<f", m, 17)[0] for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+                if at is None or not moves or moves[-1] < at:
+                    problems["its moves name an older hit than the finish: %s, finish %s" % (moves, at)] = 1
+            if "TEAM" in env and env["TEAM"] != "mate":
+                # Every round starts with the first numbered move.
+                back = [i for i, (_, who, m) in enumerate(log) if who == "R" and m[0] == 10 and mm.u16(m, 15) == 27]
+                for i in back:
+                    first = next((m for _, who, m in log[i:] if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21), None)
+                    if first is None or first[17 + 7] != 0 or first[29:33].hex() != "060a0e08":
+                        problems["a spawn without its first move"] = 1
             if "TAKEN" in env:
                 # The host's player has the bot's first choice, and the host swaps the second: the bot
                 # has to pick another one, then show the one it was given.
