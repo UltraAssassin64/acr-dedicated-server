@@ -348,6 +348,9 @@ class Peer {
   uint8_t transitions_ = 0;    // number of the next S2C_Transition (restarts at 0 on a death)
   uint64_t resynced_at_ = 0;
   int stun_step_ = 0;
+  // The end of a stun: the game still plays a second of getting up, and calls off a hit from somebody who does.
+  uint64_t got_up_at_ = 0;
+  bool getting_up(uint64_t now) const { return got_up_at_ && now - got_up_at_ < 1200; }
   static constexpr int kBodyLeft = 4;  // death_step_ from which the others fade the dead body out
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;

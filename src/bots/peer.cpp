@@ -1945,6 +1945,7 @@ void Peer::timers(uint64_t now) {
     if (stun_step_ == 2 && (now - stunned_at_ >= 6500 || helped)) {
       stun_step_ = 0;
       up_at_ = 0;
+      got_up_at_ = now;
       bits_ = 0;
       send_msgs({rmc_call(0x3007, player_, 41, unhex("010000")), update(player_, 2, unhex("b000")),
                  transition(2, session_time(now), unhex("04bb01"))});
@@ -2321,7 +2322,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     leaping_ = false, hop_.reset(), hop_air_ = false;
   }
   if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
-  if (dead_ || stun_step_) {
+  if (dead_ || stun_step_ || getting_up(now)) {
     stand();
   } else if (nav) {
     nav_step(now, std::min(dt, 0.5f));
@@ -4516,7 +4517,7 @@ void Peer::fight(uint64_t now) {
   float dt = std::min(0.5f, float(now - fight_at_) / 1000.0f);
   if (now - fight_at_ < 100 || top_pace(now) <= 0) return;
   fight_at_ = now;
-  if (!attacks() || !spawned_ || dead_ || stun_step_ || out_of_action(now) || now < dazzled_until_ || throwing(now) || hide_step_ || leaping_ || climbing_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
+  if (!attacks() || !spawned_ || dead_ || stun_step_ || getting_up(now) || out_of_action(now) || now < dazzled_until_ || throwing(now) || hide_step_ || leaping_ || climbing_ || !placed_ || !contracts_ok_ || cfg_.pose != 0) {
     strike_at_ = 0;
     suspects_.clear();
     noticed_.clear();
