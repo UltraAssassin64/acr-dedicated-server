@@ -5002,9 +5002,13 @@ void Peer::use_abilities(uint64_t now) {
       // Hides us among people who look the same.
       if (hunter && !chaser_ && hd > 4 && hd < 15) at = hunter, where = h;
     } else if (a.info->id == kAbilityMute) {
-      // Whoever is about to hit us can't, and then we hit first; nor can a target stun us or slip away.
-      if (hunter && hd < std::min(4.5f, a.info->strength)) at = hunter, where = h;
-      else if (hunting && td < std::min(3.5f, a.info->strength)) at = contract_target_, where = t;
+      // Everybody around is hit. Best for a pursuer that is nearly there: it can't hit us for that long, and we get
+      // away or stun it. Now and then for a target, that can't stun us then.
+      if (hunter && hd < std::min(hunter == chaser_ ? 5.0f : 4.5f, a.info->strength)) at = hunter, where = h;
+      else if (hunting && td < std::min(3.5f, a.info->strength)) {
+        if (roll(30)) at = contract_target_, where = t;
+        else declined_[a.info->id] = now + 5000;
+      }
     } else if (a.info->id == kAbilityGun) {
       // From where nobody disturbs us, at a target too far for a blade.
       if (hunting && !hunter && !chaser_ && !counter_ && td > kGunMin && td < a.info->strength) at = contract_target_, where = t;
