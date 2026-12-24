@@ -4439,6 +4439,9 @@ bool Peer::drop_kill(uint64_t now) {
 void Peer::finish(uint64_t now) {
   auto f = fallen_.find(finish_);
   if (f == fallen_.end() || now >= f->second.until || busy_hitting(now)) return;
+  // Until then the body still falls and the killer is still at it: the stab isn't seen and does nothing. Players
+  // finished one 3.3 to 5.3 s after the host's verdict, never sooner.
+  if (now - f->second.at < 3300) return;
   const Body& b = f->second.body;
   float dx = b.at.x - body_.x, dy = b.at.y - body_.y, d = std::hypot(dx, dy);
   float me[3] = {body_.x, body_.y, body_.z}, at[3] = {b.at.x, b.at.y, b.at.z};

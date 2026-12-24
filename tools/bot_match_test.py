@@ -591,6 +591,10 @@ def main():
                 done = [m[17:21].hex() for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40 and m[17 + 18] == 6]
                 if done != ([] if env["FINISH"] == "own" else ["0103c005"]):
                     problems["ground finishes: %s" % done] = 1
+                fell = [ms for ms, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 90 and m[21:25].hex() == "0103c005"]
+                stab = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40 and m[17 + 18] == 6]
+                if fell and stab and not 3200 < stab[0] - fell[0] < 5000:  # players wait until the body lies still
+                    problems["finished the body %d ms after the verdict" % (stab[0] - fell[0])] = 1
                 hits = [h for h in hits if h[1] != 0x05c00301] or [(False, 0x05c00001, 0)]  # its own target may be out of reach
             wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"), True if "FOCUS" in env else None)
             if wanted_stun is None and hits:
