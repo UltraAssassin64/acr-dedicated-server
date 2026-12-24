@@ -55,10 +55,24 @@ add_library(acr_injector SHARED
   injector/config.cpp
   injector/iat.cpp
   injector/net_redirect.cpp
+  injector/bot_test.cpp
+  injector/crash_log.cpp
+  injector/hook.cpp
+  injector/probe.cpp
+  injector/console.cpp
+  injector/peerlog.cpp
+  injector/animlog.cpp
+  injector/breakers.cpp
+  injector/menu_movie.cpp
+  injector/menu_page.cpp
+  injector/profile.cpp
+  injector/rules.cpp
+  injector/pb_bots.cpp
   injector/orbit_api.cpp
   injector/uplay_r1.cpp
   injector/dinput8_proxy.cpp
   injector/offline.cpp
+  injector/input.cpp
   ${DINPUT8_DEF}
 )
 set_target_properties(acr_injector PROPERTIES OUTPUT_NAME dinput8 PREFIX "")

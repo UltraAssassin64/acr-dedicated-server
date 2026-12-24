@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(ACR_BUILD_TESTS "Build unit tests" ON)
 
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 
 # Core library: everything except main(). Embeddable (e.g. into an emulator).
 set(ACR_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
@@ -20,7 +21,7 @@ if(NOT ACR_GIT)
   set(ACR_GIT unknown)
 endif()
 target_compile_definitions(acr_core PRIVATE ACR_VERSION="${PROJECT_VERSION}-${ACR_GIT}")
-target_link_libraries(acr_core PUBLIC ZLIB::ZLIB)
+target_link_libraries(acr_core PUBLIC ZLIB::ZLIB Threads::Threads)
 if(WIN32)
   target_link_libraries(acr_core PUBLIC ws2_32)
 endif()

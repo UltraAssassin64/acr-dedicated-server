@@ -1,0 +1,124 @@
+// Navmesh for network bots: the game's own navmesh triangles, read from a dump the client
+// console writes (`nav dump <file>` in a match), turned into a route graph (navgraph.h).
+#pragma once
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "bots/navgraph.h"
+#include "bots/solid.h"
+
+namespace acr::bots {
+
+// The lines of a map file for its hops: "hop" with the holds of a climb behind it, and a "place" for each object
+// these belong to.
+std::string hops_text(const std::vector<NavPlace>& places, const std::vector<NavHop>& hops);
+
+class NavMap {
+ public:
+  static constexpr int kRoofs = 9999;  // the "mgr" number of the ground find_roofs adds
+  // Reads a `nav dump` file. False (and a log line) when it can't.
+  bool load(const std::string& path);
+  bool parse(const std::string& text);  // the same from its text, with the roofs that are in it
+  bool loaded() const { return g_ != nullptr; }
+  bool has_ground(float x, float y, float z) const;
+  const NavGraph* graph() const { return g_.get(); }
+  const std::string& path() const { return path_; }
+  uint32_t map_id = 0;
+  // The name its other files go by (learned climbs): the file name, or that of a dump it took the place of.
+  std::string name;
+  // Read from the game's own files (bot nav import): then the map's hiding spots are known too.
+  bool imported() const { return world_ != 0; }
+  uint32_t world() const { return world_; }
+  // Read from a file of the single player, as older servers did when given the game's own folder.
+  bool single_player() const { return imported() && !things_; }
+  // Hay a character jumps into at its very place. Not the stores: their hay lies somewhere inside.
+  struct Hay {
+    uint32_t id;
+    float x, y, z;
+  };
+  const std::vector<Hay>& hay() const { return hay_; }
+  // Places for a player to try a move at, by kind (lantern, leap, rope, pole, ladder, lift, and highlift for more than 12 m), each kind sorted by x, then y.
+  struct Spot {
+    float x, y, z;
+  };
+  const std::map<std::string, std::vector<Spot>>& spots() const { return spots_; }
+  bool same_ground(const NavMap& o) const;  // two files of one map
+  // Walking route a -> b (waypoints xyz, ending at b's snapped point). Only on foot: false when
+  // b is not on a's walkable part.
+  // shut: places to keep out of (closed gates).
+  bool walk_route(const float* a, const float* b, std::vector<float>& out, const std::vector<NavShut>* shut = nullptr);
+  // The same with climbs, drops and jumps (the game's freerun links). jump: one flag per waypoint, 1 = get
+  // there by freerunning from the one before it. False when b can't be reached that way either.
+  bool climb_route(const float* a, const float* b, std::vector<float>& out, std::vector<uint8_t>& jump,
+                   const std::vector<NavShut>* shut = nullptr);
+  // On foot and over the ways between levels (hops), which the search takes for `cost` times as long as they are: any
+  // level to any other. hop: for each waypoint the hop that leads to it (an index of graph()->hops) or -1.
+  bool level_route(const float* a, const float* b, std::vector<float>& out, std::vector<int>& hop, float cost,
+                   const std::vector<NavShut>* shut = nullptr);
+  bool levels() const { return g_ && !g_->hops.empty(); }
+  // Whether a wall, floor or anything else solid is between two points. Never, when the map came without its solids.
+  // normal: which way the nearest one's surface faces.
+  bool blocked(const float* a, const float* b, float* normal = nullptr) const { return solids_ && solids_->hit(a, b, nullptr, normal); }
+  bool solids_known() const { return solids_ != nullptr; }
+  // For the map in play: its roofs, the ways to them, and its solids from the .walls file beside it. They take too much
+  // room to have those of every map: load() leaves them out, and use(false) lets go of them again.
+  void use(bool on);
+  // Snap a point to the mesh: the triangle centre nearest (x, y, z) within `radius`, any part
+  // that allows walking. -1 if none.
+  int locate(float x, float y, float z, float radius) const;
+  // Height of the ground at (x, y) nearest to z, within maxdz. False when no triangle is there.
+  bool height(float x, float y, float z, float maxdz, float* out) const;
+  // The same, but only the ground of the game's own navmesh, where people are expected: not the roofs we added.
+  bool street(float x, float y, float z, float maxdz) const;
+  // (x, y) itself when it is on the main walkable part, else the centre of the part's nearest
+  // triangle; height counts little, so
+  // a player on a roof maps to the street below. False if the map is empty.
+  bool nearest_main(float x, float y, float z, float* out) const;
+  // Standing on the main walkable part, not above or below it.
+  bool on_main(float x, float y, float z) const;
+  // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
+  bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to
+  int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
+
+ private:
+  std::string read(bool all);  // the file, without the roofs unless `all`
+  std::unique_ptr<NavGraph> g_;
+  std::unique_ptr<Solids> solids_;
+  bool more_ = false;  // it has a .walls file, and with that perhaps roofs
+  NavAStar w_;
+  std::vector<int> wcomp_;  // walk-only connected part per triangle (walk + seam links)
+  int main_walk_ = -1;
+  uint32_t world_ = 0;
+  int things_ = 0;  // chase breakers and hay
+  std::vector<Hay> hay_;
+  std::map<std::string, std::vector<Spot>> spots_;
+  std::string path_;
+};
+
+// The map the bots use now. With several maps loaded (a folder of dumps) it is the one whose
+// navmesh lies under the host's player (nav_select).
+NavMap& nav_map();
+// Loads one dump file, or every *.txt dump in a folder. Returns how many maps loaded.
+int nav_load(const std::string& file_or_folder);
+// Makes the map the match is on current, going by a player's place (x, y, z): of the maps with ground
+// there, first the one the host's game named (nav_set_world), then the one of the match's map id, then the
+// current one. False if none fits. The game goes on to another map after a match, so it is asked again and
+// again during a match: the map changes when the game names another one, or when the player has been on another
+// map's ground far more often (now = milliseconds).
+bool nav_select(float x, float y, float z, uint64_t now);
+// Goes up whenever another map becomes the current one.
+uint32_t nav_changes();
+// The world id the host's game gave for its map (with its chase breakers).
+void nav_set_world(uint32_t world);
+// The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). A dump has that id when its
+// file name starts with it, or <folder>/maps.txt has "<id> <file>". The game can leave the id of the match
+// before in there, so it only counts where the players' places fit.
+void nav_set_match_map(uint32_t map_id);
+// The host goes on to its next match, on a map not known yet.
+void nav_new_match();
+// "name (n triangles)" per loaded map, current first.
+std::string nav_list();
+
+}  // namespace acr::bots

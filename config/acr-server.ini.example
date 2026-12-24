@@ -1,8 +1,22 @@
 # acr-dedicated configuration. Every key is optional; defaults shown.
 
 # Address players connect to. Set this to your public IP (or LAN IP for a LAN-only server).
+# auto = ask the router (needs upnp = true). Players on the server's own network are handed
+# lan_ip instead (empty = this PC's address on that network), so a server at home works for
+# players at home and outside at the same time.
 public_ip = 127.0.0.1
+lan_ip =
 bind_ip = 0.0.0.0
+
+# Internet play from home: open the ports below on the router while the server runs (UPnP), and
+# close them again when it stops. upnp_extra_udp = more UDP ports for this PC: 7959 is the game's
+# own port, for when you also play on the PC that runs the server.
+upnp = false
+upnp_extra_udp = 7959
+
+# Who may log in (comma separated user names). Empty = anyone, and new names become accounts.
+# Set this before opening the server to the internet.
+allowed_users =
 
 # Ports. The game asks the HTTP service where everything else is, so only http_port is fixed by
 # the client (it requests http://onlineconfigservice.ubi.com/ on port 80).
@@ -27,6 +41,12 @@ gamesettings_path = data/gamesettings_c16233.cxb
 gamesettings_name = gamesettings_c16233.cxb
 
 start_credits = 15
+# Who may change their own level, prestige, XP and credits from the game console (`profile level 50`):
+# off, local (players on this PC or this network) or on (everyone). The server window always can.
+profile_edit = local
+# Who may change the bots and the game rules in the game itself (Data Hub > Options > SERVER SETTINGS):
+# off, local or on, as above.
+match_edit = local
 news_title = Welcome to acr-dedicated-server
 news_body = This is a community server for Assassin's Creed Revelations multiplayer.
 news_url = https://github.com/UltraAssassin64/acr-dedicated-server
@@ -46,3 +66,29 @@ client_acrmp_sha256 =
 # Optional file appended to the manifest, e.g. a "game_file = ACRMP.exe <sha256> <size> <url>"
 # line, only if you have the right to share that file.
 client_manifest_extra =
+
+# What players get for a match, after the game has worked it out: a multiplier, then if wanted the least and most
+# per match, e.g. "2 min=100 max=5000". Server window: bonus xp|credits <multiplier> [min <n>] [max <n>]
+xp_bonus = 1
+credits_bonus = 1
+
+# Bots (see docs/BOTS.md). Fill public and private matches with bots up to this many players; 0 = off.
+bots_fill_to = 0
+# Bot roster file; default <data_dir>/bots.txt
+# bots_file = data/bots.txt
+# Bots kill their target and stun a pursuer they notice (server window: bot attack on|off).
+bot_attack = on
+# off: bots use the whole map. A number: they stay within that many metres of the host, handy for tests
+# (server window: bot near <metres>|off).
+bot_near = off
+# learned: bots repeat the climbs, roof jumps and drops they see players do, and remember them per map.
+# on: also climb wherever else the map allows (no climbing animations there yet). off: on foot only.
+# Server window: bot climb learned|on|off
+bot_climb = learned
+# How good and how willing bots are: easy, normal or hard. Single dials (0-100) can follow, e.g. "hard hide=20":
+# breakers, climbs, hide = how often a chased bot uses a chase breaker, a climb, a hiding spot;
+# check = how often it looks into a hiding spot; notice = how fast it notices a pursuer;
+# stealth = how much care it takes not to run in its target's view (low: it rushes, and is easier to stun);
+# abilities = how often it uses the abilities of its set when they help; reaction = how fast it hits.
+# Server window: bot difficulty easy|normal|hard, bot difficulty hide 80
+bot_difficulty = normal

@@ -51,13 +51,13 @@ Response `u32 size | proto | 1 | u32 call | u32 method|0x8000 | data`; error `..
 | 3 NATTraversal | 1 RequestProbeInitiation(urls); server sends 2 InitiateProbe(url) to targets |
 | 10 Authentication | 1 Login("Tracking"), 2 LoginEx, 3 RequestTicket |
 | 11 SecureConnection | 1 Register(urls), 4 RegisterEx(urls, login data) -> (result, pid, public url) |
-| 14 Notification | server -> client `(source, type, p1, p2, string, p3)`; types 1001 friend request, 3001 joined session, 5001 presence, 7005 invitation, 7012 session message |
+| 14 Notification | server -> client `(source, type, p1, p2, string, p3)`; types 1001 friend request, 3001 joined session, 5001 presence, 7005 invitation, 7012 session message (to everyone in the session, the sender too) |
 | 20 Friends | 3 AddFriendWithDetails, 5 Accept, 12 GetDetailedList(relationship, reversed) |
 | 24 PersistentStore | 4 GetItem(group, "gamesettings_c16233.cxb") -> buffer |
 | 42 GameSession | 1 Create, 2 Update, 5 Leave, 6 Get, 7 Search, 8 AddParticipants, 9 Remove, 11 GetParticipants, 14 GetInvitationsReceived, 17 AcceptInvitation, 21 RegisterURLs, 22 Join, 23 Abandon, 24 sessions of participants |
 | 108 Stats | 2 Write(boards), 3 Read(boards, names) |
 | 113 Game settings | 6 constants, 7 find settings file |
-| 7003 Wallet | 4 AddCredits(amount) -> balance, 6 GetBalance, 10 Purchase(qty, item, price) -> (ok, balance) |
+| 7003 Wallet | 4 AddCredits(amount) -> balance, 6 GetBalance, 10 Purchase(qty, item, price) -> (ok, balance), 11 GetBoughtItems -> list<u32 item, u64 when> |
 
 Others (23, 29, 31, 33, 35, 39, 109, 111, 120, 142, 143, 5002-5008, 7100) are informational and
 answered with the shapes recorded from the original service.
@@ -71,5 +71,10 @@ Read returns per player `pid, name, list<board{id, u64 0, list<stat{u8 id, curre
 ### Matchmaking (*inferred*)
 
 Search sends `(type, queryId, attrs)`. Attributes `0x6c` and `0x70` behave as upper bounds; all
-others must match exactly. Sessions that are full (`0x75` = max players) are skipped.
+others must match exactly. Sessions with no free public slot are skipped.
+Known attributes: 3 = public slots (8, or 0 in a private match), 4 = private slots, 7 and `0x6e` = 1 in a private match,
+`0x65` = map id, `0x74` = playlist id (0 to 6), `0x75` = game mode id: 1 Easy Deathmatch, 2 Chest Capture, 4 Wanted,
+6 Assassinate, 7 Escort, 9 Deathmatch, 12 Manhunt, 14 Artifact Assault, 15 Steal, 16 Corruption.
+Board 1 stat 1 is the total XP; the game derives level and prestige from it (level table in the game
+settings file, last level = M XP, prestige = XP / M - 1 above it). Stat 14 repeats the prestige.
 The client computes XP and credits itself; the server only stores what it is told.

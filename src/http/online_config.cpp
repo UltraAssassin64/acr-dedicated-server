@@ -2,6 +2,8 @@
 #include "core/log.h"
 #include "crypto/sha256.h"
 #include "dist/client_manifest.h"
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -80,8 +82,8 @@ bool OnlineConfigServer::load_client_files() {
   return true;
 }
 
-std::string OnlineConfigServer::config_json() const {
-  const std::string& ip = cfg_.public_ip;
+std::string OnlineConfigServer::config_json(uint32_t client_ip) const {
+  const std::string ip = cfg_.address_for(client_ip);
   std::string auth = std::to_string(cfg_.auth_port);
   auto entry = [](const std::string& name, const std::string& value) {
     return "{\"Name\":\"" + name + "\",\"Values\":[\"" + value + "\"]}";
@@ -101,13 +103,13 @@ std::string OnlineConfigServer::config_json() const {
   return j;
 }
 
-OnlineConfigServer::Response OnlineConfigServer::handle(const std::string& full) const {
+OnlineConfigServer::Response OnlineConfigServer::handle(const std::string& full, uint32_t client_ip) const {
   Response r;
   std::string path = full.substr(0, full.find_first_of("?#"));
   if (full.find("GetOnlineConfig") != std::string::npos) {
     r.code = 200;
     r.type = "application/json; charset=utf-8";
-    r.body = config_json();
+    r.body = config_json(client_ip);
   } else if (!manifest_.empty() && path.rfind(kClientPrefix, 0) == 0) {
     std::string rel = path.substr(std::string(kClientPrefix).size());
     if (rel == "manifest.txt") {
@@ -130,10 +132,34 @@ void OnlineConfigServer::respond(Client& c) {
   auto sp1 = c.buf.find(' ');
   auto sp2 = c.buf.find(' ', sp1 + 1);
   std::string path = (sp1 == std::string::npos || sp2 == std::string::npos) ? "" : c.buf.substr(sp1 + 1, sp2 - sp1 - 1);
-  Response r = handle(path);
-  if (r.code == 200) LOGI("[http] %s GET %s (%zu bytes)", c.from.str().c_str(), path.c_str(), r.body.size());
-  else LOGD("[http] %s 404 %s", c.from.str().c_str(), path.c_str());
-  c.out = "HTTP/1.1 " + std::string(r.code == 200 ? "200 OK" : "404 Not Found") + "\r\nContent-Type: " + r.type +
+  Response r;
+  // What a game with our client asks or tells about itself.
+  auto question = path.find('?');
+  const std::string what = path.substr(0, question);
+  const std::function<std::string(const std::string&, uint32_t, bool, int&)>* answer = nullptr;
+  if (what == "/acr/profile") answer = &on_profile;
+  if (what == "/acr/breakers") answer = &on_breakers;
+  if (what == "/acr/rules") answer = &on_rules;
+  if (what == "/acr/match") answer = &on_match;
+  if (what == "/acr/maps") answer = &on_maps;
+  const bool from_game = question != std::string::npos && answer && *answer;
+  if (from_game) {
+    // The header keeps web pages from changing a profile: a browser won't send it to another site.
+    std::string head = c.buf;
+    std::transform(head.begin(), head.end(), head.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+    bool console = head.find("\r\nx-acr-console: 1\r\n") != std::string::npos;
+    r.type = "text/plain; charset=utf-8";
+    r.body = (*answer)(path.substr(question + 1), c.from.ip, console, r.code);
+  } else {
+    r = handle(path, c.from.ip);
+  }
+  const char* status = r.code == 200 ? "200 OK" : r.code == 403 ? "403 Forbidden" : r.code == 400 ? "400 Bad Request" : "404 Not Found";
+  // Games ask for their profile every few seconds: not logged here (edits are, in services/profile.cpp).
+  if (!from_game) {
+    if (r.code == 200) LOGI("[http] %s GET %s (%zu bytes)", c.from.str().c_str(), path.c_str(), r.body.size());
+    else LOGD("[http] %s 404 %s", c.from.str().c_str(), path.c_str());
+  }
+  c.out = "HTTP/1.1 " + std::string(status) + "\r\nContent-Type: " + r.type +
           "\r\nContent-Length: " + std::to_string(r.body.size()) + "\r\nConnection: close\r\n\r\n" + r.body;
   c.sent = 0;
   c.responding = true;

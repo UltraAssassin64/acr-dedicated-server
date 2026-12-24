@@ -7,10 +7,19 @@
 #include <windows.h>
 #include <string>
 #include "../common/log.h"
+#include "bot_test.h"
+#include "crash_log.h"
+#include "probe.h"
+#include "console.h"
 #include "../common/text.h"
+#include "breakers.h"
 #include "config.h"
+#include "input.h"
 #include "net_redirect.h"
 #include "offline.h"
+#include "pb_bots.h"
+#include "menu_page.h"
+#include "profile.h"
 #include "orbit_api.h"
 #include "../common/version.h"
 
@@ -55,6 +64,19 @@ void init(HMODULE self) {
   offline_begin();
   install_hostname_redirect(game);
   if (g_cfg.cpu_affinity) apply_cpu_affinity();
+  input_install();
+  if (g_cfg.pb_skip_bots) pb_bots_install();
+  const bool research = g_cfg.console || !g_cfg.autorun.empty() || !g_cfg.net_log.empty() ||
+                        !g_cfg.peer_log.empty() || !g_cfg.anim_log.empty();
+  if (g_cfg.bot_test || g_cfg.probe || research) crash_log_install();
+  if (g_cfg.bot_test) bot_test_install();
+  if (g_cfg.probe) probe_install();
+  if (g_cfg.profile_sync) {
+    profile_install();
+    breakers_install();
+    if (g_cfg.menu_page) menu_page_install();
+  }
+  if (research) console_install();  // the TCP console itself only listens with Console=1
   CLOG_I("initialization complete");
 }
 }  // namespace
@@ -65,6 +87,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(inst);
     acrc::init(inst);
   } else if (reason == DLL_PROCESS_DETACH) {
+    acrc::input_stop();
     acrc::offline_stop();
     acrc::log_close();
   }

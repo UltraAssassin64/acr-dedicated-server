@@ -50,7 +50,11 @@ std::optional<std::vector<uint8_t>> secure_connect(ServerContext& ctx, prudp::Co
 static std::string public_url(const Call& c) {
   // The client's RDV socket (UDP 7959 locally) is also its peer-to-peer socket, so the address
   // we see is exactly what other players must use. type=3 marks a public (NAT-mapped) address.
-  return "prudp:/address=" + net::ipv4_str(c.conn->endpoint.ip) + ";port=" + std::to_string(c.conn->endpoint.port) +
+  // A player on the server's own network is reached from outside through the router's public
+  // address and the forwarded port (upnp_extra_udp or a manual forward).
+  const std::string addr = c.ctx.cfg.behind_same_router(c.conn->endpoint.ip) ? c.ctx.cfg.public_ip
+                                                                             : net::ipv4_str(c.conn->endpoint.ip);
+  return "prudp:/address=" + addr + ";port=" + std::to_string(c.conn->endpoint.port) +
          ";sid=15;type=3;PID=" + std::to_string(c.conn->pid) + ";RVCID=" + std::to_string(c.conn->pid);
 }
 
