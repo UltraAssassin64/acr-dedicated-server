@@ -465,7 +465,8 @@ def check_strides(log):
         near = [((p[0] - x) ** 2 + (p[1] - y) ** 2) ** 0.5 for t, p in spots if ms + 750 <= t <= ms + 1050]
         if near and min(near) > 0.15:
             out["stayed %.2f m away from the victim it attacked" % min(near)] = 1
-    asked = [ms for ms, who, m in log if who == "R" and m[0] == 10 and len(m) > 17 and mm.u16(m, 15) == 122]  # for a spawn point
+    asked = [ms for ms, who, m in log if who == "R" and m[0] == 10 and len(m) > 17 and (
+        mm.u16(m, 15) == 122 or mm.u16(m, 15) == 27 and m[-1] == 0x80)]  # for a spawn point, or teleported
     for i in range(len(spots) - 5):
         if any(spots[i][0] - 1000 <= ms <= spots[i + 5][0] for ms in asked):
             continue  # it may be only a few steps from where the bot stood
