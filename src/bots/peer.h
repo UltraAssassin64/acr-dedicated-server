@@ -487,6 +487,8 @@ class Peer {
   size_t hop_said_ = 0;        // how many of its messages are out
   bool hop_air_ = false;       // not on the ground in the middle of it
   void hop_step(float dt);
+  static void use_lift(uint32_t lift, uint64_t now);
+  static bool lift_free(uint32_t lift, uint64_t now);
   bool leaping_ = false;             // between leap_from_ and leap_to_
   float leap_from_[3] = {0, 0, 0}, leap_to_[3] = {0, 0, 0}, leap_s_ = 0;
   void leap_step(float dt);

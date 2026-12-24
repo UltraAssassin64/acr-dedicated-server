@@ -35,12 +35,14 @@ struct NavPlace {
 };
 
 struct NavHop {
-  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb };  // up a low step, running up a wall, down, over a gap, from hold to hold
+  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift };  // up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope
   uint8_t kind = Step;
   int a = -1, b = -1;  // the triangles
   float from[3] = {}, to[3] = {};
   float wall[2] = {};  // Run, Climb: which way the wall is
   std::vector<NavGrab> grabs;  // Climb: every hold on the way up
+  uint32_t lift = 0;           // Lift: its object's id, place and first axis (`wall` = which way one jumps at it)
+  float lift_at[3] = {}, lift_x[2] = {};
 };
 
 struct NavInput {
@@ -737,6 +739,7 @@ inline float nav_hop_metres(const NavHop& p) {
     for (auto& g : p.grabs) s += g.move == NavGrab::Leap ? 1.08f : g.move == NavGrab::Reach ? 0.67f : 0;
     return across + s * 4.5f;
   }
+  if (p.kind == NavHop::Lift) return across + 2.6f * 4.5f;
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);
 }
 

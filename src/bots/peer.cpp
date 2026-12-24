@@ -1037,6 +1037,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (chaser_ && target == chaser_) end_chase("the chaser is somewhere else now");  // killed, or teleported
       }
       if (method == 21 && target != player_) on_hide_move(target, args);
+      if (method == 21 && args.size() == 24 && args[12] == 0x0a && args[13] == 3 && args[14] == 7) use_lift(rd32(args, 20), now_);
       if (learn_climbs_ && on_nav_ && target != player_ && target >> 22 == kClsPlayer) {
         // A hit on the way, or S2C_GettingIrrelevant: from then on only positions come, no moves.
         if (method == 40 || method == 24) watches_[target].forget();
@@ -3188,6 +3189,11 @@ void Peer::nav_step(uint64_t now, float dt) {
           route_.clear(), route_jump_.clear(), route_i_ = 0;
           return;
         }
+        if (auto& up = nav_map().graph()->hops[i]; up.kind == NavHop::Lift && !lift_free(up.lift, now)) {
+          leaping_ = false;  // somebody is on its rope: a moment
+          stand();
+          return;
+        }
         hop_ = nav_map().graph()->hops[i];
         hop_said_ = 0, hop_air_ = false;
       }
@@ -3469,6 +3475,19 @@ void Peer::leap_step(float dt) {
 
 // Over a hop, as the recorded players got over theirs: up a wall with the messages of a run up (always the same ones;
 // only the place of the hands, in cm, and the way to the wall differ), down and across with those of a landing.
+// Lifts take one at a time. Shared by all bots: when each was last cut loose, by bots or by players.
+static std::map<uint32_t, uint64_t>& lifts_used() {
+  static std::map<uint32_t, uint64_t> used;
+  return used;
+}
+
+void Peer::use_lift(uint32_t lift, uint64_t now) { lifts_used()[lift] = now; }
+
+bool Peer::lift_free(uint32_t lift, uint64_t now) {
+  auto it = lifts_used().find(lift);
+  return it == lifts_used().end() || now < it->second || now - it->second > 3000;
+}
+
 void Peer::hop_step(float dt) {
   const NavHop& p = *hop_;
   const float high = p.to[2] - p.from[2], across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]);
@@ -3648,10 +3667,10 @@ void Peer::hop_step(float dt) {
       go(p.to, at + 0.5f, at + 0.8f);
       over = at + 0.51f;
     }
-    say(n++, over, [&] { send_msgs({transition(0x08, session_time(now_), unhex("071c"))}); });
+    say(n++, over, [&] { send_msgs({transition(0, session_time(now_), unhex("071c"))}); });
     say(n++, over + 0.1f, [&] {
       let_go(true);
-      send_msgs({transition(0x0e, session_time(now_), unhex("0a0b350300000101"))});
+      send_msgs({transition(1, session_time(now_), unhex("0a0b350300000101"))});
     });
     std::copy(pos, pos + 3, &body_.x);
     size_t now_at = 0;
@@ -3661,6 +3680,75 @@ void Peer::hop_step(float dt) {
     body_.speed = hop_air_ ? 0 : kWalkSpeed;
     body_.gait = 0x08;
     done = t >= over + 0.3f;
+  } else if (p.kind == NavHop::Lift) {
+    // As in eight recorded rides: a jump at the foot of the lift, a cut, and up on the rope in a second.
+    auto lift_msg = [&](uint8_t type, const char* tail) { send_msgs({transition(type, session_time(now_), unhex(tail))}); };
+    auto putf = [](std::vector<uint8_t>& a, float v) {
+      uint32_t u;
+      std::memcpy(&u, &v, 4);
+      put32(a, u);
+    };
+    auto put_way = [](std::vector<uint8_t>& a, float x, float y, float z) {
+      for (float v : {x, y, z}) a.push_back(uint8_t(int8_t(std::lround(v * 127))));
+    };
+    const float back[2] = {-p.wall[0], -p.wall[1]};  // the side one jumps at faces this way
+    float on[3] = {p.from[0] + p.wall[0] * 1.3f, p.from[1] + p.wall[1] * 1.3f, p.lift_at[2] + 0.96f};
+    const float dx = on[0] - p.lift_at[0], dy = on[1] - p.lift_at[1];
+    say(0, 0, [&] { let_go(false); });
+    say(1, 0.03f, [&] {
+      auto a = unhex("0447026100010000000000008000");
+      for (float v : on) putf(a, v);
+      putf(a, dx * p.lift_x[0] + dy * p.lift_x[1]), putf(a, dy * p.lift_x[0] - dx * p.lift_x[1]), putf(a, 0.96f);
+      put_way(a, 0, 0, 1), put_way(a, back[0], back[1], 0);
+      put_way(a, back[0] * p.lift_x[0] + back[1] * p.lift_x[1], back[1] * p.lift_x[0] - back[0] * p.lift_x[1], 0);
+      for (uint8_t v : unhex("02040100000000")) a.push_back(v);
+      put32(a, p.lift);
+      a.resize(a.size() + 33);
+      for (uint8_t v : unhex("0101000000000000000000")) a.push_back(v);
+      send_msgs({transition(1, session_time(now_), a)});
+    });
+    say(2, 0.3f, [&] {
+      auto a = unhex("060918450000080001");
+      for (float v : on) putf(a, v);
+      put_way(a, back[0], back[1], 0);
+      a.push_back(0);
+      put32(a, p.lift);
+      a.push_back(1);
+      a.resize(a.size() + 44);
+      send_msgs({transition(1, session_time(now_), a)});
+    });
+    const float cut = 0.35f;
+    say(3, cut, [&] {
+      auto a = unhex("0a03070700011800");
+      put32(a, p.lift);
+      send_msgs({transition(1, session_time(now_), a)});
+      use_lift(p.lift, now_);
+    });
+    say(4, cut + 0.61f, [&] { lift_msg(0, "1c01"); });
+    say(5, cut + 1.06f, [&] { lift_msg(0, "1c02"); });
+    say(6, cut + 2.1f, [&] {
+      lift_msg(0, "1c03");
+      let_go(true);
+      lift_msg(1, "060a0e08000900000000000000");
+    });
+    float pos[3] = {p.from[0], p.from[1], p.from[2]};
+    auto go = [&](float x, float y, float z, float start, float stop) {
+      float f = std::max(0.0f, std::min(1.0f, (t - start) / (stop - start)));
+      pos[0] += (x - pos[0]) * f, pos[1] += (y - pos[1]) * f, pos[2] += (z - pos[2]) * f;
+    };
+    const float rope[2] = {p.lift_at[0] - p.lift_x[1] * 1.35f, p.lift_at[1] + p.lift_x[0] * 1.35f}, foot = p.lift_at[2], peak = p.to[2] + 1.0f;
+    go(on[0], on[1], on[2], 0.03f, 0.3f);
+    go(rope[0], rope[1], foot + 1.1f, cut, cut + 0.3f);
+    go(rope[0], rope[1], foot + 2.1f, cut + 0.3f, cut + 0.58f);
+    go(rope[0], rope[1], peak, cut + 0.58f, cut + 1.5f);
+    go(p.to[0], p.to[1], peak, cut + 1.45f, cut + 1.8f);
+    go(p.to[0], p.to[1], p.to[2], cut + 1.8f, cut + 2.1f);
+    std::copy(pos, pos + 3, &body_.x);
+    body_.fx = p.wall[0], body_.fy = p.wall[1];
+    hop_air_ = t < cut + 2.1f;
+    body_.speed = 0;
+    body_.gait = 0x08;
+    done = t >= cut + 2.35f;
   } else if (p.kind == NavHop::Run) {
     auto move = [&](const std::string& head, const float* hands, const std::string& tail) {
       std::vector<uint8_t> a;
@@ -3680,10 +3768,10 @@ void Peer::hop_step(float dt) {
     say(1, 0.1f, [&] { move("224100010000000000000000000000803f00ffffffff000000000e", nullptr, ""); });
     say(2, 0.2f, [&] { move("450000000000000000000000000000803f00ffffffff000000000e", nullptr, ""); });
     say(3, catch_at, [&] { move("c2cf06010000000100000000000000803f00ffffffffc2cf0601dedddd3e", edge, "1400"); });
-    say(4, over, [&] { send_msgs({transition(0x08, session_time(now_), unhex("071c"))}); });
+    say(4, over, [&] { send_msgs({transition(0, session_time(now_), unhex("071c"))}); });
     say(5, over + 0.117f, [&] {
       let_go(true);
-      send_msgs({transition(0x0e, session_time(now_), unhex("0a0b350300000101"))});
+      send_msgs({transition(1, session_time(now_), unhex("0a0b350300000101"))});
     });
     auto between = [](float v, float a, float b) { return std::max(0.0f, std::min(1.0f, (v - a) / (b - a))); };
     const float low = std::min(1.65f, high / 2);
@@ -3715,7 +3803,7 @@ void Peer::hop_step(float dt) {
       say(0, 0, [&] { let_go(false); });
       say(1, time, [&] {
         let_go(true);
-        send_msgs({transition(0x13, session_time(now_), unhex("060a0e08001200000000000000"))});
+        send_msgs({transition(1, session_time(now_), unhex("060a0e08001200000000000000"))});
       });
       f = std::min(1.0f, t / time);
       float left = std::max(0.0f, time - t), drop = fall > 0 ? std::max(0.0f, 1 - left / fall) : 0;

@@ -60,6 +60,16 @@ struct Hold {
 // gaps to jump, and higher walls with something to hold on to all the way. Only where the solids leave room for it.
 std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<Hold>& holds = {});
 
+// A lift: a rope that pulls whoever cuts its counterweight loose up onto a roof.
+struct RopeLift {
+  uint32_t id = 0;
+  float at[3] = {}, x[2] = {};  // its place on the ground and its first axis
+  float up = 8;                 // metres: 8, 12 or 16
+};
+
+// The ways up with lifts, from each open side of their foot.
+std::vector<NavHop> find_lifts(const NavGraph& g, const Solids& s, const std::vector<RopeLift>& lifts);
+
 // Per triangle, whether one gets there from the largest part of the map, on foot and over the hops.
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops);
 

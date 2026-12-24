@@ -442,6 +442,44 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
   return out;
 }
 
+std::vector<NavHop> find_lifts(const NavGraph& g, const Solids& s, const std::vector<RopeLift>& lifts) {
+  std::vector<NavHop> out;
+  for (auto& l : lifts) {
+    // In the lift's own axes, from recorded rides: the rope is at (0, 1.35), one is let go over the roof at (0.7, -0.7).
+    auto world = [&](float x, float y, float* p) { p[0] = l.at[0] + l.x[0] * x - l.x[1] * y, p[1] = l.at[1] + l.x[1] * x + l.x[0] * y; };
+    float top[3];
+    int b = -1;
+    for (auto [x, y] : {std::pair{0.7f, -0.7f}, {0.4f, -1.0f}, {0.0f, -1.2f}, {0.7f, -1.4f}}) {
+      world(x, y, top);
+      for (float z = l.at[2] + l.up + 1; b < 0 && z > l.at[2] + l.up - 2; z -= 0.5f) b = nav_locate(&g, top[0], top[1], z, 0.6f, false);
+      if (b >= 0) break;
+    }
+    if (b < 0) continue;
+    top[2] = nav_height_in(&g, b, top[0], top[1]);
+    // The foot is a box: 1.76 m wide, and as far in front. One jumps at its side from 1.3 m away.
+    const float sides[3][4] = {{0, 1.76f, 0, 1}, {0.88f, 1.35f, 1, 0}, {-0.88f, 1.35f, -1, 0}};
+    for (auto& side : sides) {
+      NavHop h;
+      h.kind = NavHop::Lift;
+      world(side[0] + side[2] * 1.3f, side[1] + side[3] * 1.3f, h.from);
+      h.a = nav_locate(&g, h.from[0], h.from[1], l.at[2], 1.0f, false);
+      if (h.a < 0) continue;
+      h.from[2] = nav_height_in(&g, h.a, h.from[0], h.from[1]);
+      float edge[3], eye[3] = {h.from[0], h.from[1], h.from[2] + 1.5f};
+      world(side[0] + side[2] * 0.15f, side[1] + side[3] * 0.15f, edge);
+      edge[2] = l.at[2] + 1.5f;
+      if (s.hit(eye, edge)) continue;
+      h.b = b;
+      std::copy(top, top + 3, h.to);
+      h.wall[0] = -(l.x[0] * side[2] - l.x[1] * side[3]), h.wall[1] = -(l.x[1] * side[2] + l.x[0] * side[3]);
+      h.lift = l.id;
+      std::copy(l.at, l.at + 3, h.lift_at), std::copy(l.x, l.x + 2, h.lift_x);
+      out.push_back(h);
+    }
+  }
+  return out;
+}
+
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops) {
   std::vector<std::vector<int>> to(size_t(g.tris));
   std::vector<int> ofs(1, 0), nb, walk, open;

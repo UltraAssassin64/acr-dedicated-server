@@ -248,6 +248,8 @@ std::string hops_text(const std::vector<NavPlace>& places, const std::vector<Nav
     std::snprintf(l, sizeof l, "hop %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f", int(h.kind), h.a, h.b, double(h.from[0]), double(h.from[1]),
                   double(h.from[2]), double(h.to[0]), double(h.to[1]), double(h.to[2]), double(h.wall[0]), double(h.wall[1]));
     out += l;
+    if (h.kind == NavHop::Lift)
+      std::snprintf(l, sizeof l, " %08x %.2f %.2f %.2f %.4f %.4f", h.lift, double(h.lift_at[0]), double(h.lift_at[1]), double(h.lift_at[2]), double(h.lift_x[0]), double(h.lift_x[1])), out += l;
     for (auto& g : h.grabs) {
       auto n = number.find(g.place);
       std::snprintf(l, sizeof l, " %d %d %.3f %.3f %.3f %.3f %.3f %.2f %.2f", int(g.move), n == number.end() ? -1 : n->second, double(g.at[0]), double(g.at[1]),
@@ -306,8 +308,9 @@ bool NavMap::parse(const std::string& text) {
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
-      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Climb) continue;
+      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Lift) continue;
       h.kind = uint8_t(kind);
+      if (h.kind == NavHop::Lift && !(s >> std::hex >> h.lift >> std::dec >> h.lift_at[0] >> h.lift_at[1] >> h.lift_at[2] >> h.lift_x[0] >> h.lift_x[1])) continue;
       NavGrab g;
       for (int move = 0; s >> move >> g.place >> g.at[0] >> g.at[1] >> g.at[2] >> g.wall[0] >> g.wall[1] >> g.left >> g.right;) {
         g.move = uint8_t(move);

@@ -22,6 +22,7 @@ struct ForgeMap {
   std::vector<std::string> bounds;  // the invisible walls around the map, each as such a text of its own
   std::vector<Hold> holds;       // the edges characters hold on to
   std::vector<NavPlace> places;  // and the objects these belong to
+  std::vector<RopeLift> lifts;
   int shapes = 0, placed = 0, roofs = 0;
 };
 

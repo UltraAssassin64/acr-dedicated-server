@@ -39,6 +39,7 @@ RUNS = {
     "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "runs up a wall to a target on the roof": ({"FIGHT": "kill", "BUILDING": "house", "HOST_AT": "0,0,3.1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs a high wall from hold to hold": ({"FIGHT": "kill", "BUILDING": "tower", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "takes a lift to a roof": ({"FIGHT": "kill", "BUILDING": "lift", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -94,7 +95,7 @@ TOWER, LEAP = (4.2, 5.4, 6.6, 7.9), (4.2, 6.9, 8.0)
 def add_building(path, kind):
     """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
     house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. tower: the same, 8 m high with
-    holds at TOWER's heights. leap: at LEAP's. walls: four walls 8 m long and
+    holds at TOWER's heights. leap: at LEAP's. lift: no holds, but lifts. walls: four walls 8 m long and
     6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
@@ -122,7 +123,13 @@ def add_building(path, kind):
             for z in {"tower": TOWER, "leap": LEAP}.get(kind, ()):
                 grabs += " %d 0 %g %g %g %d %d 0.3 0.3" % (0 if not last else 2 if z - last > 1.4 else 1, -6 * dx, -6 * dy, z, dx, dy)
                 last = z
-            f.write("hop %d %d %d %g %g 0 %g %g %g %d %d%s\n" % (4 if grabs else 1, ground, roof, fx, fy, tx, ty, top, dx, dy, grabs))
+            if kind == "lift":  # its own first axis along the wall, its second one away from it
+                ax, ay = dy * -1, dx
+                grabs = " 9fcfe211 %g %g 0 %d %d" % (-6.9 * dx, -6.9 * dy, ax, ay)
+                fx, fy = -9.96 * dx, -9.96 * dy
+                x, y = int((fx + 60) // 4), int((fy + 60) // 4)
+                ground = 2 * (y * 30 + x) + ((fy + 60) % 4 > (fx + 60) % 4)
+            f.write("hop %d %d %d %g %g 0 %g %g %g %d %d%s\n" % (5 if kind == "lift" else 4 if grabs else 1, ground, roof, fx, fy, tx, ty, top, dx, dy, grabs))
             if not grabs:
                 f.write("hop 2 %d %d %g %g 3.1 %g %g 0 0 0\n" % (roof, ground, tx, ty, fx, fy))
 
@@ -140,12 +147,23 @@ def check_building(log, env):
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
         if env["BUILDING"] != "walls":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] != "lift" or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
             out["through a wall at %.1f %.1f" % (x, y)] = 1
         last = (x, y)
+    if env["BUILDING"] == "lift":
+        # Recorded: length, type and state of each step, and its time after the cut.
+        steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+        cut = next((i for i, (_, a) in enumerate(steps) if a[12:18].hex() == "0a0307070001"), 0)
+        got = [(a[4:7].hex(), a[12:14].hex(), round((ms - steps[cut][0]) / 100)) for ms, a in steps[max(0, cut - 2):cut + 5]]
+        want = [("6c0001", "0447", -3), ("500001", "0609", 0), ("120001", "0a03", 0), ("080000", "1c01", 6), ("080000", "1c02", 11), ("080000", "1c03", 21), ("130001", "060a", 21)]
+        if len(got) != 7 or any(g[:2] != w[:2] or abs(g[2] - w[2]) > 1 for g, w in zip(got, want)):
+            out["a lift goes differently: %s" % got] = 1
+        elif any(mm.u32(steps[cut][1], 20) != 0x9fcfe211 or steps[cut - k][1][o:o + 4] != steps[cut][1][20:24] for k, o in ((2, 12 + 54), (1, 12 + 25))):
+            out["the lift's id is not where it belongs"] = 1
+        return out
     moves = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 22]
     names = [a[13:17].hex() for _, a in moves]
     want = {"house": ["44000000", "22410001", "45000000", "c2cf0601"],
@@ -546,7 +564,7 @@ def main():
             problems, notes = mm.check(log[:end], 2, profile)
             # Revives, Teleport and getting onto a roof came after the profile was recorded; check_new_moves and check_building
             # know how they go.
-            for p in [p for p in problems if ("BUILDING" in env and re.search("Transition > own type (08|0e|13)|S2C_GettingRelevant > own: next is", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
+            for p in [p for p in problems if ("BUILDING" in env and re.search("S2C_GettingRelevant > own: next is", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
                     env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p))]:
                 del problems[p]
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}

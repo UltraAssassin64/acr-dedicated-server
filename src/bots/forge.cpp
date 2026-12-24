@@ -217,6 +217,21 @@ bool read_wall(const std::string& b, float* wall, float* height) {
   return false;
 }
 
+// A lift is known by its name (Elevator_8_..., 12 or 16: how many metres up). Its place is the matrix behind its class.
+void read_lift(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
+  size_t at = find_u32(b, cls, 0), n = name.find("Elevator_");
+  int up = n == std::string::npos ? 0 : std::atoi(name.c_str() + n + 9);
+  if (up < 4 || at == std::string::npos) return;
+  Reader r{b, at + 4};
+  float v[16];
+  for (float& f : v) f = r.f32();
+  if (!r.ok || v[15] != 1 || std::fabs(v[0] * v[0] + v[1] * v[1] - 1) > 0.02f) return;
+  RopeLift l;
+  l.id = id, l.up = float(up);
+  std::copy(v + 12, v + 15, l.at), std::copy(v, v + 2, l.x);
+  m.lifts.push_back(l);
+}
+
 void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
   char hex[16];
   std::snprintf(hex, sizeof hex, "%08x", id);
@@ -231,10 +246,13 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
       m.dump.resize(before);
       m.triangles = triangles, m.meshes = meshes, m.links = links;
     }
+  } else if (cls == kEntity) {
+    read_lift(cls, id, name, b, m);
   } else if (cls == kEntityGroup) {
     bool breaker = find_u32(b, kChaseBreaker, 0) != std::string::npos;
     bool hay = false;
     for (const char* kind : {"HayCart", "HayStack", "FlowerStack"}) hay |= name.find(kind) != std::string::npos;
+    read_lift(cls, id, name, b, m);
     size_t at = find_u32(b, kEntityGroup, 0);
     if ((!breaker && !hay) || at == std::string::npos) return;
     Reader r{b, at + 4 + 12 * 4};  // a 4 x 4 matrix, the position in its last row
@@ -426,7 +444,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v4 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v5 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -484,7 +502,7 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls.
   std::string l;
   if (!std::getline(f, l)) return false;
-  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from"})
+  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from"})
     if (l.find(old) != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;
@@ -543,14 +561,19 @@ static int add_levels(ForgeMap* m) {
   std::vector<float> roofs = find_roofs(*map.graph(), solids), reached;
   NavMap all;
   if (!all.parse(m->dump + roofs_text(roofs))) return 0;
-  std::vector<bool> in = nav_reached(*all.graph(), find_hops(*all.graph(), solids, m->holds));
+  auto ways = [&](const NavGraph& g) {
+    auto hops = find_hops(g, solids, m->holds), lifts = find_lifts(g, solids, m->lifts);
+    hops.insert(hops.end(), lifts.begin(), lifts.end());
+    return hops;
+  };
+  std::vector<bool> in = nav_reached(*all.graph(), ways(*all.graph()));
   const NavGraph& g = *all.graph();
   for (int t = g.roofs_from; t < g.tris; t++)
     if (in[size_t(t)]) reached.insert(reached.end(), &g.tv[size_t(t) * 9], &g.tv[size_t(t) * 9] + 9);
   if (!reached.empty()) m->dump += roofs_text(reached);
   m->roofs = int(reached.size() / 9);
   if (!map.parse(m->dump)) return 0;
-  auto hops = find_hops(*map.graph(), solids, m->holds);
+  auto hops = ways(*map.graph());
   m->dump += hops_text(m->places, hops);
   return int(hops.size());
 }

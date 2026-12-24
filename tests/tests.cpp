@@ -802,6 +802,12 @@ static void test_levels() {
   CHECK(up != m.graph()->hops.end() && up->grabs.size() == 4 && std::fabs(up->grabs[1].at[2] - 8.4f) < 0.01f && up->grabs[0].wall[1] > 0.99f && m.graph()->places[0].id == 0xa63f9092);
   CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 2 && !m.street(0, 0, 11.1f, 1) && m.street(2, -15, 0, 1));
   CHECK(m.level_route(roof, street, way, hop, 1));  // and down again
+  // A lift beside the house, its second axis away from the wall: from three sides, onto the roof 3.1 m up.
+  RopeLift lift;
+  lift.id = 0x9fcfe211, lift.at[0] = 4, lift.at[1] = -6.9f, lift.x[0] = -1, lift.up = 4;
+  auto lifts = find_lifts(*m.graph(), s, {lift});
+  CHECK(lifts.size() == 3 && std::fabs(lifts[0].to[2] - 3.1f) < 0.01f && std::fabs(lifts[0].from[1] + 9.96f) < 0.01f && lifts[0].wall[1] > 0.99f);
+  CHECK(with(roofs, lifts) && m.graph()->hops.size() == 3 && m.graph()->hops[0].lift == 0x9fcfe211 && std::fabs(m.graph()->hops[0].lift_x[0] + 1) < 0.01f);
 }
 
 // What comes with the server reads back whole.
