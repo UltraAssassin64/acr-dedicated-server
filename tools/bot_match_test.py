@@ -38,6 +38,8 @@ RUNS = {
     "leaves a body it killed itself": ({"FIGHT": "kill", "MANY": "1", "FINISH": "own", "HOST_AT": "50,50,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "rushes its target when it takes no care": ({"FIGHT": "kill", "STEALTH": "0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "runs up a wall to a target on the roof": ({"FIGHT": "kill", "BUILDING": "house", "HOST_AT": "0,0,3.1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "climbs a high wall from hold to hold": ({"FIGHT": "kill", "BUILDING": "tower", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs to a target on a roof": ({"FIGHT": "kill", "CLIMB": "1", "HOST_AT": "24,4,4", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "repeats a climb it saw": ({"CLIMBER": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -86,32 +88,43 @@ def flat_map(path, size=30, step=4.0):
         f.write("link 0 0 e8 " + struct.pack("<6H", ground, 0, 1, 0, 1, 1).hex() + "\n")
 
 
+TOWER, LEAP = (4.2, 5.4, 6.6, 7.9), (4.2, 6.9, 8.0)
+
+
 def add_building(path, kind):
     """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
-    house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. walls: four walls 8 m long and
+    house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. tower: the same, 8 m high with
+    holds at TOWER's heights. leap: at LEAP's. walls: four walls 8 m long and
     6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
-    boxes = [(0, 0, 6, 6)] if kind == "house" else [(6, 0, 0.2, 4), (-6, 0, 0.2, 4), (0, 6, 4, 0.2), (0, -6, 4, 0.2)]
+    top = 3.1 if kind in ("house", "walls") else 8
+    boxes = [(0, 0, 6, 6)] if kind != "walls" else [(6, 0, 0.2, 4), (-6, 0, 0.2, 4), (0, 6, 4, 0.2), (0, -6, 4, 0.2)]
     with open(path[:-4] + ".walls", "w") as f:
         for i, (_, _, w, h) in enumerate(boxes):
-            f.write("shape %d box 8 10 %s %s\n" % (i, " ".join("%d %d %d" % (x * w * 100, y * h * 100, z * 310) for x, y, z in corners), " ".join(map(str, sides))))
+            f.write("shape %d box 8 10 %s %s\n" % (i, " ".join("%d %d %d" % (x * w * 100, y * h * 100, z * top * 100) for x, y, z in corners), " ".join(map(str, sides))))
         for i, (x, y, _, _) in enumerate(boxes):
             f.write("solid %d 1 0 0 0 1 0 0 0 1 %g %g 0\n" % (i, x, y))
     with open(path) as f:
         first = f.read().count("t 0\n")
     with open(path, "a") as f:
         f.write("world 84a82604 test\nhay 1 100 100 0 HayStack\n")
-        if kind != "house":
+        if kind == "walls":
             return
-        f.write("mgr 0 id 9999\nmesh 0\nv -6 -6 3.1\nv 6 -6 3.1\nv 6 6 3.1\nv -6 6 3.1\nt\nt\ni 0 1 2 0 2 3\n")
+        f.write("mgr 0 id 9999\nmesh 0\n" + "".join("v %d %d %g\n" % (x, y, top) for x, y in ((-6, -6), (6, -6), (6, 6), (-6, 6))) + "t\nt\ni 0 1 2 0 2 3\n")
+        f.write("place a63f9092 0 1 0 -1 0 0 0 0 1 1 2 3\n")  # turned by 90 degrees
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             fx, fy, tx, ty = -6.5 * dx, -6.5 * dy, -5.6 * dx, -5.6 * dy
             x, y = int((fx + 60) // 4), int((fy + 60) // 4)
             ground = 2 * (y * 30 + x) + ((fy + 60) % 4 > (fx + 60) % 4)
             roof = first + (ty > tx)
-            f.write("hop 1 %d %d %g %g 0 %g %g 3.1 %d %d\n" % (ground, roof, fx, fy, tx, ty, dx, dy))
-            f.write("hop 2 %d %d %g %g 3.1 %g %g 0 0 0\n" % (roof, ground, tx, ty, fx, fy))
+            grabs, last = "", 0
+            for z in {"tower": TOWER, "leap": LEAP}.get(kind, ()):
+                grabs += " %d 0 %g %g %g %d %d 0.3 0.3" % (0 if not last else 2 if z - last > 1.4 else 1, -6 * dx, -6 * dy, z, dx, dy)
+                last = z
+            f.write("hop %d %d %d %g %g 0 %g %g %g %d %d%s\n" % (4 if grabs else 1, ground, roof, fx, fy, tx, ty, top, dx, dy, grabs))
+            if not grabs:
+                f.write("hop 2 %d %d %g %g 3.1 %g %g 0 0 0\n" % (roof, ground, tx, ty, fx, fy))
 
 
 def check_building(log, env):
@@ -126,16 +139,35 @@ def check_building(log, env):
         if not p or p == (0, 0):  # before it has a body
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
-        if env["BUILDING"] == "house":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up:
+        if env["BUILDING"] != "walls":
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
             out["through a wall at %.1f %.1f" % (x, y)] = 1
         last = (x, y)
-    names = [m[17 + 13:17 + 17].hex() for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 22]
-    if env["BUILDING"] == "house" and names[:4] != ["44000000", "22410001", "45000000", "c2cf0601"]:
-        out["should have run up the wall: %s" % names] = 1
+    moves = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 22]
+    names = [a[13:17].hex() for _, a in moves]
+    want = {"house": ["44000000", "22410001", "45000000", "c2cf0601"],
+            "tower": ["44000000", "22410001", "45000000", "14ec7150", "13ec7150", "f0725fd6", "b48870cc", "b58870cc", "9fa32d01", "af115f03"],
+            "leap": ["44000000", "22410001", "45000000", "14ec7150", "f3eb7150", "f2eb7150", "e8f20601", "ae281249", "af281249", "9fa32d01", "af115f03"]}.get(env["BUILDING"], [])
+    if names[:len(want)] != want:
+        out["should have climbed the wall as recorded: %s" % names] = 1
+    # What a player's climb looks like: how long each move's data is, and the hands on the holds.
+    sizes = {"44000000": 43, "22410001": 27, "45000000": 27, "14ec7150": 102, "13ec7150": 89, "f0725fd6": 107, "b48870cc": 107, "b58870cc": 107, "f3eb7150": 69,
+             "f2eb7150": 111, "e8f20601": 27, "ae281249": 95, "af281249": 43, "9fa32d01": 27, "af115f03": 43, "c5d20601": 45, "c2cf0601": 44}
+    for name, (_, a) in zip(names, moves):
+        if len(a) - 13 != sizes.get(name):
+            out["move %s is %d bytes long" % (name, len(a) - 13)] = 1
+    holds = {"tower": TOWER, "leap": LEAP}.get(env["BUILDING"], ())
+    for name, (_, a) in zip(names, moves):
+        at = {"14ec7150": 42, "13ec7150": 42, "f0725fd6": 42, "b48870cc": 42, "b58870cc": 42, "f2eb7150": 42, "f3eb7150": 26, "ae281249": 26}.get(name) if holds else None
+        while at and at + 27 <= len(a) and a[13 + at + 13] in (1, 2):
+            x, y, z = (v / 100 for v in struct.unpack_from("<3h", a, 13 + at))
+            x, y, z = 1 - y, 2 + x, 3 + z  # out of the object's own axes
+            if mm.u32(a, 13 + at + 9) != 0xa63f9092 or abs(max(abs(x), abs(y)) - 6) > 0.02 or (a[13 + at + 13] == 1 and min(abs(z - h) for h in holds) > 0.02):
+                out["%s: a hand or foot at %.2f %.2f %.2f, off the holds" % (name, x, y, z)] = 1
+            at += 14
     return out
 
 
@@ -514,7 +546,7 @@ def main():
             problems, notes = mm.check(log[:end], 2, profile)
             # Revives, Teleport and getting onto a roof came after the profile was recorded; check_new_moves and check_building
             # know how they go.
-            for p in [p for p in problems if ("BUILDING" in env and re.search("Transition > own type (08|0e|13)", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
+            for p in [p for p in problems if ("BUILDING" in env and re.search("Transition > own type (08|0e|13)|S2C_GettingRelevant > own: next is", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
                     env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p))]:
                 del problems[p]
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}

@@ -756,23 +756,41 @@ static void test_levels() {
   NavMap m;
   CHECK(m.parse(text) && !m.levels() && find_roofs(*m.graph(), s).size() >= 18);
   // As the import does it.
+  std::vector<NavPlace> places(1);
+  places[0].id = 0xa63f9092, places[0].m[0] = places[0].m[4] = places[0].m[8] = 1;
   auto with = [&](const std::vector<float>& roofs, const std::vector<NavHop>& hops) {
     std::string t = text + "mgr 0 id 9999\nmesh 0\n", tri, i = "i";
     for (size_t k = 0; k < roofs.size(); k += 3) {
       t += "v " + std::to_string(roofs[k]) + " " + std::to_string(roofs[k + 1]) + " " + std::to_string(roofs[k + 2]) + "\n", i += " " + std::to_string(k / 3);
       if (k % 9 == 0) tri += "t\n";
     }
-    t += tri + i + "\n";
-    for (auto& h : hops)
-      t += "hop " + std::to_string(h.kind) + " " + std::to_string(h.a) + " " + std::to_string(h.b) + " " + std::to_string(h.from[0]) + " " + std::to_string(h.from[1]) + " " +
-           std::to_string(h.from[2]) + " " + std::to_string(h.to[0]) + " " + std::to_string(h.to[1]) + " " + std::to_string(h.to[2]) + " " + std::to_string(h.wall[0]) + " " + std::to_string(h.wall[1]) + "\n";
+    t += tri + i + "\n" + hops_text(places, hops);
     return m.parse(t);
   };
   auto roofs = find_roofs(*m.graph(), s);
   CHECK(with(roofs, {}));
-  auto low = find_hops(*m.graph(), s), all = find_hops(*m.graph(), s, {-3, -3, 6.0f, 3, -3, 6.0f, -3, -3, 7.8f, 3, -3, 7.8f, -3, -3, 9.6f, 3, -3, 9.6f, -3, -3, 11.1f, 3, -3, 11.1f});
+  auto holds = [](std::initializer_list<float> heights) {
+    std::vector<Hold> out;
+    for (float z : heights) {
+      Hold h;
+      h.a[0] = -3, h.b[0] = 3, h.a[1] = h.b[1] = -3, h.a[2] = h.b[2] = z, h.out[1] = -1, h.place = 0;
+      out.push_back(h);
+    }
+    return out;
+  };
+  auto low = find_hops(*m.graph(), s), all = find_hops(*m.graph(), s, holds({7.2f, 8.4f, 9.7f, 11.05f}));
   auto count = [](const std::vector<NavHop>& v, int kind) { return std::count_if(v.begin(), v.end(), [&](auto& h) { return h.kind == kind; }); };
   CHECK(count(low, NavHop::Run) > 0 && count(low, NavHop::Climb) == 0 && count(all, NavHop::Climb) > 0);
+  // Every hold in reach of the one before: a hand's reach, or a leap while the feet are on the wall. Else no climb.
+  auto climb = [&](std::initializer_list<float> heights) {
+    std::string moves;
+    for (auto& h : find_hops(*m.graph(), s, holds(heights)))
+      if (h.kind == NavHop::Climb && moves.empty())
+        for (auto& g : h.grabs) moves += "crl"[g.move];
+    return moves;
+  };
+  CHECK(climb({7.2f, 8.4f, 9.7f, 11.05f}) == "crrr" && climb({7.2f, 9.9f, 11.05f}) == "clr" && climb({7.2f, 8.4f, 9.9f, 11.05f}) == "clr");
+  CHECK(climb({7.2f, 8.4f, 11.05f}).empty() && climb({6.0f, 8.4f, 9.7f, 11.05f}).empty() && climb({7.2f, 8.4f, 9.7f}).empty());
   float street[3] = {2, -15, 0}, roof[3] = {4.5f, -4.5f, 3.1f}, top[3] = {0, 0, 11.1f};
   std::vector<float> way;
   std::vector<int> hop;
@@ -780,6 +798,8 @@ static void test_levels() {
   CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 1 && std::fabs(way.back() - 3.1f) < 0.01f);
   CHECK(!m.level_route(street, top, way, hop, 1) && !m.walk_route(street, roof, way));
   CHECK(with(roofs, all) && m.level_route(street, top, way, hop, 1));
+  auto up = std::find_if(m.graph()->hops.begin(), m.graph()->hops.end(), [](auto& h) { return h.kind == NavHop::Climb; });
+  CHECK(up != m.graph()->hops.end() && up->grabs.size() == 4 && std::fabs(up->grabs[1].at[2] - 8.4f) < 0.01f && up->grabs[0].wall[1] > 0.99f && m.graph()->places[0].id == 0xa63f9092);
   CHECK(std::count_if(hop.begin(), hop.end(), [](int h) { return h >= 0; }) == 2 && !m.street(0, 0, 11.1f, 1) && m.street(2, -15, 0, 1));
   CHECK(m.level_route(roof, street, way, hop, 1));  // and down again
 }

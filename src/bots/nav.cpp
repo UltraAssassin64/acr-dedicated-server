@@ -209,7 +209,7 @@ std::string NavMap::read(bool all) {
   s << f.rdbuf();
   std::string text = s.str();
   size_t roofs = text.find("\nmgr 0 id " + std::to_string(kRoofs) + "\n"), end = roofs;
-  if (end == std::string::npos) end = text.find("\nhop ");
+  if (end == std::string::npos) end = std::min(text.find("\nplace "), text.find("\nhop "));
   more_ = std::filesystem::exists(std::filesystem::path(path_).replace_extension(".walls"));
   if (end != std::string::npos && !(more_ && all)) text.resize(end + 1);
   return text;
@@ -232,9 +232,37 @@ bool NavMap::load(const std::string& path) {
   return true;
 }
 
+std::string hops_text(const std::vector<NavPlace>& places, const std::vector<NavHop>& hops) {
+  std::string out;
+  std::map<int, int> number;  // only the objects that are climbed
+  char l[200];
+  for (auto& h : hops)
+    for (auto& g : h.grabs) {
+      if (g.place < 0 || g.place >= int(places.size()) || !number.insert({g.place, int(number.size())}).second) continue;
+      const NavPlace& p = places[size_t(g.place)];
+      std::snprintf(l, sizeof l, "place %08x", p.id), out += l;
+      for (int k = 0; k < 12; k++) std::snprintf(l, sizeof l, k < 9 ? " %.5f" : " %.3f", double(p.m[k])), out += l;
+      out += "\n";
+    }
+  for (auto& h : hops) {
+    std::snprintf(l, sizeof l, "hop %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f", int(h.kind), h.a, h.b, double(h.from[0]), double(h.from[1]),
+                  double(h.from[2]), double(h.to[0]), double(h.to[1]), double(h.to[2]), double(h.wall[0]), double(h.wall[1]));
+    out += l;
+    for (auto& g : h.grabs) {
+      auto n = number.find(g.place);
+      std::snprintf(l, sizeof l, " %d %d %.3f %.3f %.3f %.3f %.3f %.2f %.2f", int(g.move), n == number.end() ? -1 : n->second, double(g.at[0]), double(g.at[1]),
+                    double(g.at[2]), double(g.wall[0]), double(g.wall[1]), double(g.left), double(g.right));
+      out += l;
+    }
+    out += "\n";
+  }
+  return out;
+}
+
 bool NavMap::parse(const std::string& text) {
   std::istringstream f(text);
   std::vector<NavHop> hops;
+  std::vector<NavPlace> places;
   NavInput in;
   std::map<std::tuple<int, int, int>, int> idx;  // (manager id, mesh, triangle) -> triangle index
   int mid = -1, mesh = -1, ntri = 0, base = 0;
@@ -278,8 +306,19 @@ bool NavMap::parse(const std::string& text) {
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
-      if (s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1] && kind >= 0 && kind <= NavHop::Climb)
-        h.kind = uint8_t(kind), hops.push_back(h);
+      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Climb) continue;
+      h.kind = uint8_t(kind);
+      NavGrab g;
+      for (int move = 0; s >> move >> g.place >> g.at[0] >> g.at[1] >> g.at[2] >> g.wall[0] >> g.wall[1] >> g.left >> g.right;) {
+        g.move = uint8_t(move);
+        if (g.place >= 0 && g.place < int(places.size())) h.grabs.push_back(g);
+      }
+      if (h.kind != NavHop::Climb || !h.grabs.empty()) hops.push_back(std::move(h));
+    } else if (w == "place") {
+      NavPlace p;
+      s >> std::hex >> p.id >> std::dec;
+      for (float& v : p.m) s >> v;
+      if (s) places.push_back(p);
     } else if (w == "mgr") {
       if (mesh >= 0) flush();
       mesh = -1;
@@ -320,6 +359,7 @@ bool NavMap::parse(const std::string& text) {
   }
   g_.reset(nav_build_graph(in));
   nav_set_hops(g_.get(), std::move(hops));
+  g_->places = std::move(places);
   // Walk-only parts: like g->comp but without freerun jumps, which a bot can't play out yet.
   std::vector<int> ofs(g_->tris + 1, 0), nb;
   for (int t = 0; t < g_->tris; t++) {

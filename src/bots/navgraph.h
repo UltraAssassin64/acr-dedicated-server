@@ -18,12 +18,29 @@
 #include <vector>
 
 // A way from one level to another that isn't walking (solid.h finds them): from and to are both on the ground.
+// Something to hold on to in a climb.
+struct NavGrab {
+  enum Move : uint8_t { Catch, Reach, Leap };  // from a run up the wall, one hand after the other, a jump from the feet
+  uint8_t move = Reach;
+  int place = -1;        // the object it belongs to (NavPlace)
+  float at[3] = {};      // where the hands go
+  float wall[2] = {};    // which way the wall is
+  float left = 0, right = 0;  // how far the edge goes on to either side, up to 0.3 m
+};
+
+// Where an object of the map stands. Hands and feet on a wall are told to the other games in its own axes.
+struct NavPlace {
+  uint32_t id = 0;
+  float m[12] = {};  // the first three rows of its matrix and its place
+};
+
 struct NavHop {
   enum Kind : uint8_t { Step, Run, Drop, Jump, Climb };  // up a low step, running up a wall, down, over a gap, from hold to hold
   uint8_t kind = Step;
   int a = -1, b = -1;  // the triangles
   float from[3] = {}, to[3] = {};
   float wall[2] = {};  // Run, Climb: which way the wall is
+  std::vector<NavGrab> grabs;  // Climb: every hold on the way up
 };
 
 struct NavInput {
@@ -45,6 +62,7 @@ struct NavGraph {
   std::vector<int> gofs, gtri;  // grid cell -> triangles touching it
   std::vector<float> border;    // 6 per piece: where the walkable ground ends (walls, corners, ledges)
   std::vector<int> bofs, bseg;  // grid cell -> border pieces in it
+  std::vector<NavPlace> places;  // what the holds of the hops belong to
   std::vector<NavHop> hops;     // sorted by the triangle they start on
   std::vector<int> hofs;        // the hops of t: hops[hofs[t] .. hofs[t + 1]); empty without hops
   int roofs_from = 0;           // the first triangle that isn't the game's own (tris without any)
@@ -714,6 +732,11 @@ inline void nav_smooth(const NavGraph* g, std::vector<float>& pts, const std::ve
 // A hop as metres of running that take as long.
 inline float nav_hop_metres(const NavHop& p) {
   float across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]), high = std::fabs(p.to[2] - p.from[2]);
+  if (p.kind == NavHop::Climb && !p.grabs.empty()) {
+    float s = 2.2f;  // seconds for the run up, the first catch and the pull over the top
+    for (auto& g : p.grabs) s += g.move == NavGrab::Leap ? 1.08f : g.move == NavGrab::Reach ? 0.67f : 0;
+    return across + s * 4.5f;
+  }
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);
 }
 

@@ -10,6 +10,10 @@
 
 namespace acr::bots {
 
+// The lines of a map file for its hops: "hop" with the holds of a climb behind it, and a "place" for each object
+// these belong to.
+std::string hops_text(const std::vector<NavPlace>& places, const std::vector<NavHop>& hops);
+
 class NavMap {
  public:
   static constexpr int kRoofs = 9999;  // the "mgr" number of the ground find_roofs adds

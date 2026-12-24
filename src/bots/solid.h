@@ -49,10 +49,16 @@ class Solids {
 // list of heights.
 std::vector<float> find_roofs(const NavGraph& g, const Solids& s);
 
+// An edge that characters can hold on to.
+struct Hold {
+  float a[3] = {}, b[3] = {};  // its ends
+  float out[2] = {};           // away from the wall
+  int place = -1;              // the object it belongs to
+};
+
 // Every place where one level of the map leads to another: low steps, walls one can run up, ledges to drop from,
 // gaps to jump, and higher walls with something to hold on to all the way. Only where the solids leave room for it.
-// holds: both ends of every edge a character can hang on (6 numbers each).
-std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<float>& holds = {});
+std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<Hold>& holds = {});
 
 // Per triangle, whether one gets there from the largest part of the map, on foot and over the hops.
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops);

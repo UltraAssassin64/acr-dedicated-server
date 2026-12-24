@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "bots/solid.h"
+
 namespace acr::bots {
 
 struct ForgeMap {
@@ -18,7 +20,8 @@ struct ForgeMap {
                      // breakers also with the closed gate: x y of both ends and its height
   std::string solids; // what Solids reads: the shapes the game collides with, and where each stands
   std::vector<std::string> bounds;  // the invisible walls around the map, each as such a text of its own
-  std::vector<float> holds;  // the edges characters hold on to: both ends of each, 6 numbers
+  std::vector<Hold> holds;       // the edges characters hold on to
+  std::vector<NavPlace> places;  // and the objects these belong to
   int shapes = 0, placed = 0, roofs = 0;
 };
 
