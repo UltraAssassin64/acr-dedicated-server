@@ -239,7 +239,7 @@ def handle(m):
         elif meth in (28,41): print("RMC", meth, m[17:].hex())
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==1:
         p=read_pos(m[6:])
-        if p and (p[0] or p[1]): bot_pos.append(p)
+        if p and (p[0] or p[1] or p[3]>1): bot_pos.append(p)
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==2 and len(m)==8 and m[6]&0xf0==0xb0:
         print("BIT FIELD %02x"%((m[6]&15)<<4|m[7]>>4), "%.1f s"%(time.time()-t_join), "at", bot_pos[-1:])
     elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
@@ -350,8 +350,11 @@ while time.time()<t_end:
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") and not os.environ.get("DROP") and not os.environ.get("LEDGE") and not os.environ.get("BUILDING") else 0))
-        if os.environ.get("BUILDING") in ("tower","leap","lift","side") and el<8: pos=(HOST_AT[0],HOST_AT[1],0.0)  # begins in the street, as in the game
-        if os.environ.get("BUILDING")in ("hay","down","turn","far") and el<8: pos=(0.0,0.0,8.0)  # and here on the roof
+        if os.environ.get("BUILDING") in ("tower","leap","lift","side") and (el<8 or not bot_pos): pos=(HOST_AT[0],HOST_AT[1],0.0)  # begins in the street, as in the game
+        if os.environ.get("BUILDING") in ("hay","down","turn","far"):
+            # Here on the roof, and then nowhere on the map until the bot has begun where the host was.
+            if el<8: pos=(0.0,0.0,8.0)
+            elif not bot_pos: pos=(HOST_AT[0],HOST_AT[1],60.0)
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>2.5: tucked[0]=(tucked[0][0],tucked[0][1],bot_pos[-1])
         if TUCK and len(tucked)==1 and len(tucked[0])==3 and tucked[0][2]: pos=(tucked[0][2][0],tucked[0][2][1],0.0)
         if TUCK and len(tucked)==1 and time.time()-tucked[0][0]>3: tucked.append(1); print("HOST JUMPS IN TOO"); host_transition(1,tucked[0][1])
