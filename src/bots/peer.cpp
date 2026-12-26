@@ -4295,7 +4295,61 @@ void Peer::pole_hop(float t) {
   hop_.reset();
 }
 
+// Over a rope between two roofs, at a run. On it nothing but the movement itself is sent. How players step off it onto a
+// roof wasn't recorded: that is what they say when they stand on an edge they jumped to.
+void Peer::rope_hop(float t) {
+  const NavHop& p = *hop_;
+  constexpr float kStep = 1.35f, kNext = 0.757f, kPace = 3.9f;  // recorded
+  std::vector<const float*> way{p.from};
+  for (auto& g : p.grabs) way.push_back(g.at);
+  way.push_back(p.to);
+  auto part = [&](size_t i) { return std::hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1]); };
+  // The place this far along it.
+  auto place = [&](float d, float* out) {
+    size_t i = 1;
+    for (; i + 1 < way.size() && d > part(i); i++) d -= part(i);
+    const float f = std::max(0.0f, std::min(1.0f, d / std::max(0.01f, part(i))));
+    for (int k = 0; k < 3; k++) out[k] = way[i - 1][k] + (way[i][k] - way[i - 1][k]) * f;
+  };
+  float all = 0;
+  for (size_t i = 1; i < way.size(); i++) all += part(i);
+  const float first = part(1), last = part(way.size() - 1), on = first / kPace, off = (all - last) / kPace, end = all / kPace;
+  size_t n = 0;
+  auto say = [&](float when, const std::function<std::vector<std::vector<uint8_t>>()>& what) {
+    if (hop_said_ == n && t >= when) hop_said_++, send_msgs(what());
+    n++;
+  };
+  say(0, [&]() -> std::vector<std::vector<uint8_t>> {
+    float at[3], next[3];
+    place(first + kStep, at), place(first + kStep + kNext, next);
+    const float to[3] = {next[0] - at[0], next[1] - at[1], 0};
+    use_lift(p.lift, now_ + uint64_t(end * 1000));
+    return {rmc_call(0x3007, player_, 41, unhex("010001")), transition(1, session_time(now_), rope_step_on(at, to))};
+  });
+  say(0.17f, [&]() -> std::vector<std::vector<uint8_t>> { return {transition(2, session_time(now_), unhex("0a2901"))}; });
+  say(off, [&]() -> std::vector<std::vector<uint8_t>> {
+    return {rmc_call(0x3007, player_, 41, unhex("010081")), transition(1, session_time(now_), unhex("0a0b350300000102"))};
+  });
+  float ahead[3], here[3];
+  place(t * kPace, here), place(t * kPace + 0.3f, ahead);
+  std::copy(here, here + 3, &body_.x);
+  if (const float dx = ahead[0] - here[0], dy = ahead[1] - here[1], l = std::hypot(dx, dy); l > 0.05f) body_.fx = dx / l, body_.fy = dy / l;
+  hop_beam_ = t >= std::min(on, 0.1f) && t < off, hop_air_ = false;
+  body_.beam_speed = kPace, body_.beam_run = hop_beam_;
+  body_.speed = hop_beam_ ? 0 : kRunSpeed;
+  body_.gait = hop_beam_ ? 0x08 : 0;
+  if (t < end) return;
+  std::copy(p.to, p.to + 3, &body_.x);
+  leaping_ = hop_beam_ = body_.beam_run = false;
+  hop_.reset();
+}
+
 void Peer::hop_step(float dt) {
+  if (hop_->kind == NavHop::Rope) {
+    leap_s_ += dt;
+    rope_hop(leap_s_);
+    return;
+  }
   if (hop_->kind == NavHop::Pole) {
     leap_s_ += dt;
     pole_hop(leap_s_);
@@ -4478,7 +4532,27 @@ void Peer::hop_step(float dt) {
         if (!next) break;
         float to[3];
         body(*next, to);
-        if (next->move == NavGrab::Leap) {
+        if (next->move == NavGrab::Leap && rested) {
+          // One leap after the other, as recorded: with other moves than the first, and quicker off the wall.
+          at += 0.45f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            contact(a, g, 0.23f, 0, false);
+            feet(a, g);
+            climb_msg("524c9e380000007400cdcc4c3e0000803f11ffffffff00000000", a, "0d");
+          });
+          at += 0.19f;
+          say(n++, at, [&] {
+            std::vector<uint8_t> a;
+            put_aim(a, to, next->wall);
+            contact(a, *next, -0.23f, 0, false), contact(a, *next, 0.23f, 0, false);
+            feet(a, *next);
+            climb_msg("554c9e380000007f00000000000000803f60ffffffff00000000efeeee3e", a, "0d524c9e38554c9e38594c9e38");
+          });
+          go(to, at, at + 0.45f);
+          at += 0.45f;
+          say(n++, at, [&] { climb_msg("e8f206010000007a00cdcc4c3e0000803f10594c9e38000000000d", {}, ""); });
+        } else if (next->move == NavGrab::Leap) {
           say(n++, at, [&] {
             std::vector<uint8_t> a;
             contact(a, g, 0.23f, 0, false);

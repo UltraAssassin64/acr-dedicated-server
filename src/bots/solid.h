@@ -45,17 +45,18 @@ class Solids {
   std::vector<int> ofs_, in_;  // grid cell -> what stands in it
 };
 
-// The ground the game's navmesh leaves out, which is nearly every roof: triangles (9 numbers each) over whatever is
-// flat enough to stand on, with headroom and away from walls. The map is cut into squares, and each square has a
-// list of heights.
-std::vector<float> find_roofs(const NavGraph& g, const Solids& s);
-
 // An edge that characters can hold on to.
 struct Hold {
   float a[3] = {}, b[3] = {};  // its ends
   float out[2] = {};           // away from the wall
   int place = -1;              // the object it belongs to
 };
+
+// The ground the game's navmesh leaves out, which is nearly every roof: triangles (9 numbers each) over whatever is
+// flat enough to stand on, with headroom and away from walls. The map is cut into squares, and each square has a
+// list of heights.
+std::vector<float> find_roofs(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& ropes = {}, const std::vector<Hold>& holds = {},
+                              const std::vector<NavPlace>& places = {});
 
 // Every place where one level of the map leads to another: low steps, walls one can run up, ledges to drop from,
 // gaps to jump, and higher walls with something to hold on to all the way. Only where the solids leave room for it.
@@ -79,6 +80,10 @@ std::vector<NavHop> find_lanterns(const NavGraph& g, const Solids& s, const std:
 
 // Swing poles: from a place to jump at one, and with a swing to a place on its other side.
 std::vector<NavHop> find_poles(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& poles);
+
+// Ropes between two roofs, both ways.
+std::vector<NavHop> find_ropes(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& ropes, const std::vector<Hold>& holds,
+                               const std::vector<NavPlace>& places);
 
 // Per triangle, whether one gets there from the largest part of the map, on foot and over the hops.
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops);

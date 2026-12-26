@@ -1010,6 +1010,21 @@ static void test_pole() {
   CHECK(a.size() == b.size() && std::equal(a.begin() + 17, a.end(), b.begin() + 17));
 }
 
+// Stepping on a rope, and running over it, against the Deck's of 2026-12-26.
+static void test_rope() {
+  using namespace acr::bots;
+  const float at[3] = {-22.9574f, -25.1515f, 19.9128f}, on[3] = {0, 0.7566f, 0};
+  CHECK(like(rope_step_on(at, on), "04340723000214f4a8b7c15a36c9c1664d9f41000000001400000000e0b2413f0000000000000000", {7, 11, 15, 24, 28, 32}));
+  BodyFrame f;
+  f.beam = f.beam_run = true, f.beam_speed = 3.9f, f.fx = 0.285f, f.fy = 0.958f;
+  auto d = player_ds1(f);
+  // Bits 1, 4 numbers, no event, then the member: 80000044, 2.25 m/s, the way.
+  std::string bits;
+  for (uint8_t b : d)
+    for (int k = 7; k >= 0; k--) bits += char('0' + (b >> k & 1));
+  CHECK(bits.find("10000000" "00000000" "00000000" "01000100" "00000000" "00010010" "00100100" "01111010") != std::string::npos);
+}
+
 // Corner lanterns against the recorded ones, all round the same corner.
 static void test_lantern() {
   using namespace acr::bots;
@@ -1614,6 +1629,7 @@ int main() {
   test_leap();
   test_lantern();
   test_pole();
+  test_rope();
   test_learned();
   test_climbs();
   test_tidy_climb();

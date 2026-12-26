@@ -67,6 +67,10 @@ std::vector<uint8_t> lantern_grab(const HayPlace& lantern, const float* from, bo
 std::vector<uint8_t> lantern_leave(const float* aim, const float* on);                        // type 1
 std::vector<uint8_t> lantern_far(const HayPlace& lantern, const float* from, const float* in);  // type 1
 
+// ---- rope ----
+
+std::vector<uint8_t> rope_step_on(const float* at, const float* on);  // type 1: a point of it, and the way to the next
+
 // ---- swing pole ----
 //
 // A pole sticks 2 m or more out of a wall. One jumps at it, catches it with both hands, hangs below it for a moment and

@@ -169,7 +169,40 @@ void Solids::each_triangle(const std::function<void(const float*)>& f) const {
   }
 }
 
-std::vector<float> find_roofs(const NavGraph& g, const Solids& s) {
+// Points along the middle of a rope from end to end, left = metres from its place; empty when it has no edges to go by.
+static std::vector<NavGrab> rope_line(const HayPlace& rope, const std::vector<Hold>& holds, const std::vector<NavPlace>& places) {
+  // It has an edge along each side, in short pieces as it sags: those of one side tell how it runs.
+  const float d[2] = {-rope.x[1], rope.x[0]};
+  std::vector<NavGrab> line;
+  for (auto& h : holds) {
+    if (h.place < 0 || h.place >= int(places.size()) || places[size_t(h.place)].id != rope.id || h.out[0] * rope.x[0] + h.out[1] * rope.x[1] < 0.5f) continue;
+    for (const float* p : {h.a, h.b}) {
+      const float t = (p[0] - rope.at[0]) * d[0] + (p[1] - rope.at[1]) * d[1];
+      NavGrab q;
+      q.place = h.place, q.left = t;
+      q.at[0] = rope.at[0] + d[0] * t, q.at[1] = rope.at[1] + d[1] * t, q.at[2] = p[2];
+      if (std::none_of(line.begin(), line.end(), [&](const NavGrab& o) { return std::fabs(o.left - t) < 0.05f; })) line.push_back(q);
+    }
+  }
+  std::sort(line.begin(), line.end(), [](const NavGrab& a, const NavGrab& b) { return a.left < b.left; });
+  if (line.size() < 3 || line.back().left - line.front().left < 5) line.clear();
+  return line;
+}
+
+std::vector<float> find_roofs(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& ropes, const std::vector<Hold>& holds,
+                              const std::vector<NavPlace>& places) {
+  // One doesn't walk on a rope as on a roof: find_ropes has the ways over them.
+  std::vector<std::pair<const HayPlace*, std::vector<NavGrab>>> lines;
+  for (auto& r : ropes) lines.emplace_back(&r, rope_line(r, holds, places));
+  auto on_rope = [&](const float* p) {
+    for (auto& [r, line] : lines) {
+      const float dx = p[0] - r->at[0], dy = p[1] - r->at[1], t = dy * r->x[0] - dx * r->x[1];
+      if (line.empty() || std::fabs(dx * r->x[0] + dy * r->x[1]) > 0.5f || t < line.front().left || t > line.back().left) continue;
+      for (auto& q : line)
+        if (std::fabs(q.left - t) < 0.7f && std::fabs(q.at[2] - p[2]) < 0.4f) return true;
+    }
+    return false;
+  };
   constexpr float kSquare = 0.5f, kHead = 1.8f, kFlat = 0.75f;  // the cosine of the steepest roof one can walk on
   std::vector<float> out;
   if (!g.tris) return out;
@@ -206,7 +239,7 @@ std::vector<float> find_roofs(const NavGraph& g, const Solids& s) {
         if (!c[i].flat || (i + 1 < c.size() && c[i + 1].z - c[i].z < kHead && c[i + 1].z - c[i].z > 0.02f)) continue;
         if (!keep.empty() && c[i].z - keep.back().z < 0.05f) continue;
         float p[3] = {mid(x, g.gx0), mid(y, g.gy0), c[i].z};
-        if (nav_locate(&g, p[0], p[1], p[2], 0.7f, false) >= 0) continue;  // the game's own ground
+        if (nav_locate(&g, p[0], p[1], p[2], 0.7f, false) >= 0 || on_rope(p)) continue;  // the game's own ground
         bool wall = false;
         for (float up : {0.45f, 1.1f})
           for (int k = 0; k < 4 && !wall; k++) {
@@ -364,8 +397,8 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
         // Sideways only hanging by the hands: that's how it was recorded.
         bool side = wide && !now.feet && now.g.move == NavGrab::Reach && away > 0.3f && edge[size_t(&h - at.data())] == edge[mine];
         if (!reach && !leap && !side) continue;
-        // About its seconds. Players leap less often than they reach, and hardly twice.
-        float cost = now.cost + (side ? nav_side_time(away) : !leap ? 0.67f : now.g.move == NavGrab::Leap ? 2.8f : 1.5f) + away * 0.2f, a[3], b[3];
+        // About its seconds. Players leap less often than they reach.
+        float cost = now.cost + (side ? nav_side_time(away) : !leap ? 0.67f : 1.5f) + away * 0.2f, a[3], b[3];
         auto known = std::find_if(steps.begin(), steps.end(), [&](const Step& x) { return x.feet == leap && !std::memcmp(x.g.at, h.at, sizeof h.at); });
         if (known != steps.end() && (known->done || known->cost <= cost)) continue;
         body(now.g, 0.3f, a), body(h, side ? 0.3f : 1.6f, b);
@@ -810,6 +843,42 @@ std::vector<NavHop> find_poles(const NavGraph& g, const Solids& s, const std::ve
           out.push_back(h);
         }
     }
+  }
+  return out;
+}
+
+std::vector<NavHop> find_ropes(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& ropes, const std::vector<Hold>& holds,
+                               const std::vector<NavPlace>& places) {
+  std::vector<NavHop> out;
+  for (auto& rope : ropes) {
+    const std::vector<NavGrab> line = rope_line(rope, holds, places);
+    if (line.empty()) continue;
+    const float d[2] = {-rope.x[1], rope.x[0]};
+    std::vector<Place> ends[2];
+    for (int k = 0; k < 2; k++) {
+      const NavGrab& e = k ? line.back() : line.front();
+      const float way = k ? 1.0f : -1.0f;
+      ends[k] = stand_places(g, e.at, 0.0f, 2.5f, 0.8f, 0.8f, [&](const float* p) {
+        return ((p[0] - e.at[0]) * d[0] + (p[1] - e.at[1]) * d[1]) * way > -0.3f && open_way(s, p, e.at);
+      });
+    }
+    bool room = true;
+    for (size_t i = 1; i < line.size(); i++) room &= open_way(s, line[i - 1].at, line[i].at);
+    if (!room) continue;
+    for (int k = 0; k < 2; k++)
+      for (auto& a : ends[k])
+        for (auto& b : ends[1 - k]) {
+          NavHop h;
+          h.kind = NavHop::Rope, h.a = a.t, h.b = b.t;
+          std::copy(a.at, a.at + 3, h.from), std::copy(b.at, b.at + 3, h.to);
+          h.wall[0] = k ? -d[0] : d[0], h.wall[1] = k ? -d[1] : d[1];
+          h.lift = rope.id;
+          std::copy(rope.at, rope.at + 3, h.lift_at), std::copy(rope.x, rope.x + 2, h.lift_x);
+          h.grabs = line;
+          if (k) std::reverse(h.grabs.begin(), h.grabs.end());
+          for (auto& q : h.grabs) std::copy(h.wall, h.wall + 2, q.wall), q.left = q.right = 0;
+          out.push_back(h);
+        }
   }
   return out;
 }

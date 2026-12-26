@@ -489,8 +489,8 @@ while time.time()<t_end:
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)
         if HOST_AT: pos=(HOST_AT[0],HOST_AT[1],HOST_AT[2]+(20 if 20<el<26 and not os.environ.get("CLIMB") and not os.environ.get("DROP") and not os.environ.get("LEDGE") and not os.environ.get("BUILDING") else 0))
-        if os.environ.get("BUILDING") in ("tower","leap","lift","side") and (el<8 or not bot_pos): pos=(HOST_AT[0],HOST_AT[1],0.0)  # begins in the street, as in the game
-        if os.environ.get("BUILDING") in ("hay","down","turn","far","pole"):
+        if os.environ.get("BUILDING") in ("tower","leap","leaps","lift","side") and (el<8 or not bot_pos): pos=(HOST_AT[0],HOST_AT[1],0.0)  # begins in the street, as in the game
+        if os.environ.get("BUILDING") in ("hay","down","turn","far","pole","rope"):
             # Here on the roof, and then nowhere on the map until the bot has begun where the host was.
             if el<8: pos=(0.0,0.0,8.0)
             elif not bot_pos: pos=(HOST_AT[0],HOST_AT[1],60.0)

@@ -30,6 +30,7 @@ struct BodyFrame {
   // On a beam (HumanNarrowObjectData, in place of the ground data), at beam_speed metres per second.
   bool beam = false;
   float beam_speed = 0;
+  bool beam_run = false;  // running over it, as over a rope; the game then sends 2.25 for its speed
   // In a kill / stun animation: the game sets the sign bit of NetPos' time (not Ground's).
   bool acting = false;
   // The body sinks to the ground by itself (HumanRagdollData, in place of the ground data).

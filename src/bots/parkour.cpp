@@ -95,6 +95,12 @@ std::vector<uint8_t> leap_step_on(const float* beam, const float* dir) {
   return m.b;
 }
 
+std::vector<uint8_t> rope_step_on(const float* at, const float* on) {
+  Bytes m;
+  m.raw({0x04, 0x34, 0x07, 0x23, 0x00, 0x02, 0x14}).at(at[0], at[1], at[2]).zeros(4).raw({0x14}).at(on[0], on[1], on[2]).zeros(4);
+  return m.b;
+}
+
 // Both of the others: where it is about, that in the hay's own axes, up, and the way back to the beam in both axes.
 static void put_hay(Bytes& m, const HayPlace& hay, const float* d, float off) {
   const float lx = d[0] * hay.x[0] + d[1] * hay.x[1], ly = d[1] * hay.x[0] - d[0] * hay.x[1];
