@@ -1168,6 +1168,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         out.push_back(rmc_call(0x587, host_player_, 18, state));
         if (!spawned_) {
           LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
+          assassinate_ = cfg_.mode && cfg_.mode() == kModeAssassinate;
+          if (assassinate_) LOGI("[bot %s] Assassinate: has to find its targets itself", cfg_.name.c_str());
           spawned_at_ = now_;
         }
         spawned_ = true;
@@ -1562,6 +1564,7 @@ void Peer::forget_match() {
   hit_open_ = false;
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
+  hunches_.clear(), lock_.reset(), assassinate_ = false, stalked_ = 0;
   chests_.clear(), chest_ = 0, chest_idle_ = chest_told_ = 0;
   prize_ = {}, prize_placed_ = false, prize_asked_ = prize_points_at_ = 0;
   artifacts_.clear(), own_artifact_ = 0, own_sure_ = false, artifact_asked_ = artifact_idle_ = artifact_near_ = prey_seen_ = 0;
@@ -2283,6 +2286,7 @@ void Peer::timers(uint64_t now) {
     revive(now);
     note_stall(now);
     if (now - target_picked_at_ >= 1000) pick_target(now);
+    if (assassinate_) lock_tick(now);
     fight(now);
     use_abilities(now);
     ability_timers(now);
@@ -2297,7 +2301,7 @@ void Peer::timers(uint64_t now) {
     // Our m_MainTargetData (ds2 member 13): the Deck set it to its contract target about 2 s
     // after contracts changed; the target's HUD shows the pursuer from it. We don't decode the
     // contract list yet: with two players the bot hunts the host unless the host hunts the bot.
-    if (target_check_at_ && now >= target_check_at_ && spawned_) {
+    if (target_check_at_ && now >= target_check_at_ && spawned_ && !assassinate_) {
       target_check_at_ = 0;
       uint32_t want = contracts_ok_ ? contract_target_ : (host_target_ == player_ ? 0 : host_player_);
       if (want != my_target_) {
@@ -3278,7 +3282,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   if (finish_ && (flee || come || counter_)) finish_ = 0;
   pick_revive(now, flee || come || counter_ || finish_);
   // Whom to go up to: a pursuer to stun, else a body to finish, else a teammate to help up, else the target.
-  uint32_t prey = counter_ ? counter_ : finish_ ? finish_ : revive_ ? revive_ : contract_target_;
+  uint32_t prey = counter_ ? counter_ : finish_ ? finish_ : revive_ ? revive_ : contract_target_ ? contract_target_ : stalked_;
   bool direct = counter_ || finish_ || revive_;
   bool hunt = !flee && !come && (finish_ || player_pos(prey, q));
   // Killed or stunned: nothing to stand and wait for beside it.
@@ -5163,6 +5167,88 @@ void Peer::pick_target(uint64_t now) {
   if (all.size() > 1) LOGI("[bot %s] goes after %08x, one of %zu targets", cfg_.name.c_str(), pick, all.size());
 }
 
+// What there is to see of another player.
+Sighting Peer::sight(uint32_t player, const float* at) const {
+  Sighting s;
+  s.at = {at[0], at[1], at[2]};
+  float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
+  s.in_view = in_view(at) && !hidden_.count(player);
+  s.ahead = d < 2 || dx * body_.fx + dy * body_.fy > 0;
+  if (player == host_player_) {
+    s.running = (host_bits_ & 0x04) != 0;
+    s.blended = host_blended_;
+    s.off_ground = on_nav_ && !nav_map().street(at[0], at[1], at[2], 1.2f);
+  } else if (auto o = others_.find(player); o != others_.end()) {
+    s.running = (o->second.bits & 0x04) != 0;
+    s.blended = o->second.blended;
+    s.off_ground = on_nav_ && !nav_map().street(at[0], at[1], at[2], 1.2f);
+  } else {
+    for (const Peer* p : all_peers())
+      if (p->player_ == player) s.running = p->running_;
+  }
+  return s;
+}
+
+// Assassinate: looks for players among the crowd by what they do, and locks the one it is surest of. The host then gives us
+// the contract, and takes it back when we let go.
+void Peer::lock_tick(uint64_t now) {
+  float dt = std::min(0.5f, float(now - hunch_at_) / 1000.0f);
+  if (now - hunch_at_ < 100) return;
+  hunch_at_ = now;
+  std::vector<uint32_t> all;
+  if (host_player_) all.push_back(host_player_);
+  for (auto& o : others_) all.push_back(o.first);
+  for (const Peer* p : all_peers())
+    if (p != this && p->player_ && !others_.count(p->player_)) all.push_back(p->player_);
+  bool able = spawned_ && placed_ && !dead_ && attacks();
+  std::vector<TargetLock::View> views;
+  Spot me{body_.x, body_.y, body_.z};
+  for (uint32_t p : all) {
+    float at[3];
+    auto down = down_until_.find(p);
+    if (!able || (down != down_until_.end() && now < down->second) || !player_pos(p, at)) {
+      hunches_.erase(p);
+      continue;
+    }
+    Sighting s = sight(p, at);
+    s.anybody = true;
+    Suspicion& su = hunches_[p];
+    su.see(s, me, dt * float(my_skill().notice) / 50.0f);
+    views.push_back({p, su.level(), std::hypot(at[0] - me.x, at[1] - me.y), s.in_view});
+  }
+  // Up to whoever it takes for a player, near enough for a lock.
+  float most = 0.6f, near = 1e9f;
+  uint32_t suspect = 0;
+  for (auto& v : views)
+    if (v.in_view && v.sure >= most && (v.sure > most || v.metres < near)) most = v.sure, near = v.metres, suspect = v.player;
+  if (suspect) stalked_ = suspect, stalked_at_ = now;
+  else if (now - stalked_at_ > kLockLostMs) stalked_ = 0;
+  bool free = able && !climbing_ && !leaping_ && !hide_step_ && !stun_step_ && !chaser_ && now - respawned_at_ >= 4000 && now - spawned_at_ >= 8000 &&
+              !out_of_action(now) && now >= dazzled_until_ && !muted_until_;
+  auto main_target = [&](uint32_t a, uint32_t b) {
+    std::vector<uint8_t> d{0x8d};
+    put32(d, a), put32(d, b);
+    d.push_back(0);
+    return update(player_, 2, d);
+  };
+  auto name = [&](const char* what) { LOGI("[bot %s] %s %08x", cfg_.name.c_str(), what, lock_.target()); };
+  auto tell = [&](uint32_t target) {
+    my_target_ = target;
+    std::vector<uint8_t> d{0x8e};
+    put32(d, target);
+    d.push_back(0);
+    send_msgs({update(player_, 2, d)});
+  };
+  switch (lock_.step(now, views, free)) {
+    case TargetLock::Say::Look: name("thinks this is a player:"), send_msgs({main_target(0, lock_.target())}); break;
+    case TargetLock::Say::Seen: send_msgs({main_target(lock_.target(), 0)}); break;
+    case TargetLock::Say::Locked: name("locks"), tell(lock_.target()); break;
+    case TargetLock::Say::LetGo: name("lets go of"), send_msgs({main_target(0, 0)}); break;
+    case TargetLock::Say::Free: tell(0); break;
+    case TargetLock::Say::Nothing: break;
+  }
+}
+
 // Kills our contract target within reach, and stuns a pursuer within reach once we are sure who it is.
 // Both take a moment, so a bot is never faster than a person.
 void Peer::fight(uint64_t now) {
@@ -5192,24 +5278,8 @@ void Peer::fight(uint64_t now) {
   for (auto& c : contracts_) {
     if (c.second != player_ || !player_pos(c.first, at)) continue;
     hunters.insert(c.first);
-    Sighting s;
-    s.at = {at[0], at[1], at[2]};
-    float dx = at[0] - me.x, dy = at[1] - me.y, d = std::hypot(dx, dy);
-    s.in_view = in_view(at) && !hidden_.count(c.first);
-    s.ahead = d < 2 || dx * body_.fx + dy * body_.fy > 0;
-    if (c.first == host_player_) {
-      s.running = (host_bits_ & 0x04) != 0;
-      s.blended = host_blended_;
-      s.off_ground = on_nav_ && !nav_map().street(at[0], at[1], at[2], 1.2f);
-    } else if (others_.count(c.first)) {
-      const Other& o = others_[c.first];
-      s.running = (o.bits & 0x04) != 0;
-      s.blended = o.blended;
-      s.off_ground = on_nav_ && !nav_map().street(at[0], at[1], at[2], 1.2f);
-    } else {
-      for (const Peer* o : all_peers())
-        if (o->player_ == c.first) s.running = o->running_;
-    }
+    Sighting s = sight(c.first, at);
+    float d = std::hypot(at[0] - me.x, at[1] - me.y);
     Suspicion& su = suspects_[c.first];
     su.see(s, me, dt * float(my_skill().notice) / 50.0f);
     if (c.first == chaser_ || (focus_ && s.in_view && real_player(c.first))) su.chased();

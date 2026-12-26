@@ -442,6 +442,30 @@ static void test_bot_move() {
       CHECK(field("840f83c0") != field("847fc080") && field("847fc080") == field("847fc000") && field("84c00000") != field("840f83c0"));
       CHECK(field("9406") == field("9412") && field("9406") != field("b000") && field("88000000") != field("89ff02"));
     }
+    // Assassinate: who gives itself away is looked at, locked, and let go 5 s after it is out of sight.
+    {
+      using namespace acr::bots;
+      using Say = TargetLock::Say;
+      TargetLock l;
+      std::vector<TargetLock::View> v{{1, 0.3f, 5, true}, {2, 0.9f, 10, true}, {3, 1.0f, 40, true}};
+      CHECK(l.step(10000, v, false) == Say::Nothing && l.step(10000, v, true) == Say::Look && l.target() == 2 && !l.locked());
+      CHECK(l.step(10400, v, true) == Say::Nothing && l.step(10500, v, true) == Say::Seen && l.step(10850, v, true) == Say::Locked && l.locked() == 2);
+      v[1].in_view = false;
+      CHECK(l.step(15800, v, true) == Say::Nothing && l.step(15910, v, true) == Say::LetGo && l.step(16070, v, true) == Say::Free && !l.target());
+      CHECK(l.step(16100, v, true) == Say::Nothing);
+      // Somebody much surer and nearer.
+      v = {{1, 1.0f, 3, true}, {2, 0.5f, 12, true}};
+      CHECK(l.step(20000, {{2, 0.9f, 10, true}}, true) == Say::Look && l.step(20500, v, true) == Say::Seen && l.step(20900, v, true) == Say::Locked);
+      CHECK(l.step(21000, v, true) == Say::LetGo);
+      // Standing about unblended close by is found out in time, a blended one isn't.
+      Suspicion open, hidden;
+      Sighting s;
+      s.at = {5, 0, 0}, s.in_view = s.ahead = s.anybody = true;
+      for (int i = 0; i < 200; i++) open.see(s, {0, 0, 0}, 0.1f);
+      s.blended = true;
+      for (int i = 0; i < 200; i++) hidden.see(s, {0, 0, 0}, 0.1f);
+      CHECK(open.level() > 0.6f && hidden.level() == 0);
+    }
     // Chest Capture (recorded 2026-12-26): a chest is made, put up elsewhere, somebody is at it, it is emptied.
     {
       using namespace acr::bots;

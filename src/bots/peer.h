@@ -118,6 +118,7 @@ struct PeerConfig {
   // after spawning: 0 walk the host's trail, 20+ m away (default), 1 copy the host player's movement
   // (a body inside yours), 2 stand at the trail point farthest from the host, 3 old idle frame (no position)
   int pose = 0;
+  std::function<uint32_t()> mode;  // the match's game mode (idGameMode), 0 = not known
   bool give_back_npcs = true;  // migrate objects the host hands us straight back
   uint32_t delay_ms = 0;
   // This bot's own difficulty and `bot attack`; unset = what holds for all bots.
@@ -295,6 +296,14 @@ class Peer {
   std::map<uint32_t, Chest> chests_;
   uint32_t chest_ = 0;              // the one we are after
   uint64_t chest_idle_ = 0, chest_told_ = 0;
+  // Assassinate: no contract without a lock
+  bool assassinate_ = false;
+  std::map<uint32_t, Suspicion> hunches_;
+  TargetLock lock_;
+  uint64_t hunch_at_ = 0, stalked_at_ = 0;
+  uint32_t stalked_ = 0;            // taken for a player, not locked yet
+  void lock_tick(uint64_t now);
+  Sighting sight(uint32_t player, const float* at) const;
   bool stealing() const;            // our team is the hunted one this round
   bool chest_step(uint64_t now, bool* run, bool* still);
   // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.

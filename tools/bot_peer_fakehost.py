@@ -249,10 +249,15 @@ def active_closure(el):  # the ability manager's list with one entry
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
     rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
+# ASSASSIN=1 (with FIGHT=kill, RUNNER=1): Assassinate. The bot gets its contract only once it has locked the runner.
+ASSASSIN=os.environ.get("ASSASSIN")
 def handle(m):
     global t_join
     got.append(m)
     t=m[0]
+    if ASSASSIN and t==2 and len(m)>=11 and u32(m,1)==0x05c00101 and m[5]==2 and m[6]==0x8e:
+        print("LOCK" if u32(m,7) else "UNLOCK", hex(u32(m,7)))
+        rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,0)],[0x05c00001,0x05c00101]) if u32(m,7) else contracts([],[])))
     if t==0x0f:
         o=1
         while o+4<=len(m):
@@ -450,7 +455,7 @@ while time.time()<t_end:
             hunted[0]=True; print("CONTRACT", FIGHT)
             if FIGHT=="stun" or RUNNER: rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02\xb0\x40")  # running
             if FIGHT=="calm": rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x02"+bytes.fromhex("923ec6a54e"))  # blended
-            rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,2)],[0x05c00001,0x05c00101,0x05c00201]) if second else contracts([(1,0),(1,2),(1,3)],[0x05c00001,0x05c00101,0x05c00301,0x05c00401]) if os.environ.get("MANY") else contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101])))
+            if not ASSASSIN: rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+(contracts([(1,2)],[0x05c00001,0x05c00101,0x05c00201]) if second else contracts([(1,0),(1,2),(1,3)],[0x05c00001,0x05c00101,0x05c00301,0x05c00401]) if os.environ.get("MANY") else contracts([(1,0) if FIGHT=="kill" else (0,1)],[0x05c00001,0x05c00101])))
         if os.environ.get("HUNT") and el>8 and not hunted[0]:
             hunted[0]=True; print("CONTRACT bot -> host")
             rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(1,0)],[0x05c00001,0x05c00101]))

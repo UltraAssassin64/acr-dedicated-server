@@ -116,6 +116,8 @@ equal, then a character, and spawn when the host does.
 
 In Artifact Assault half of a team goes for the enemy's artifact and brings it home, the other half stays by its own.
 Within 25 m of their own artifact bots only go for enemies they can see, because a player's compass is jammed there.
+In Assassinate bots aren't told who is a player: one that runs, climbs, turns about or just stands near them unblended is
+found out after a while (`notice` sets how fast). They get closer, lock it, and lose the lock after 5 s out of sight.
 In Steal the Artifact they run for it while it lies on the ground and hunt whoever carries it. In Chest Capture the hunted
 team's bots each go to a chest of their own and stay by it until it is open; the other team's hunt them there. These modes
 need the maps imported, which `bot nav import` does (the server does it by itself when it knows the game's folder).

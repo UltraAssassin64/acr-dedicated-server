@@ -76,6 +76,7 @@ RUNS = {
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
+    "finds a target by itself in Assassinate": ({"FIGHT": "kill", "RUNNER": "1", "ASSASSIN": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "opens one chest after the other": ({"TEAM": "1", "CHESTS": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes the artifact that all are after and holds it": ({"PRIZE": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends its dropped artifact home, then steals the enemy's": ({"TEAM": "1", "ARTIFACT": "dropped", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -299,7 +300,7 @@ def run(server, tmp, n, env, out):
     with open(os.path.join(folder, "t.ini"), "w") as f:
         f.write("data_dir = data\nauth_port = %d\nsecure_port = %d\nhttp_port = 0\nnat_port1 = %d\nnat_port2 = %d\n"
                 "relay_slots = 0\npublic_ip = 127.0.0.1\n" % tuple(ports + i for i in range(4)))
-        f.write("bot_near = %d\n" % (20 if "SAVED" in env or "BRING" in env else 40))  # near enough to the climb to get there in time
+        f.write("bot_near = %d\n" % (20 if "SAVED" in env or "BRING" in env or "ASSASSIN" in env else 40))  # near enough to the climb to get there in time
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env or "BUILDING" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
@@ -332,7 +333,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -482,7 +483,7 @@ def check_abilities(log, env):
             hits = [a for _, a in calls(129) if a[14:18] == b"\x9a\x99\x59\x3f"]
             if not hits or any(a[18] != 1 or mm.u32(a, 19) != 0x05c00001 for a in hits):
                 out["should have muted its pursuer: %s" % uses] = 1
-        elif "MUTED" not in env and "USED" not in env and env["SET"] != "ghost" and not clouds[18]:
+        elif "MUTED" not in env and "USED" not in env and "ASSASSIN" not in env and env["SET"] != "ghost" and not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
@@ -785,6 +786,10 @@ def main():
                     first = next((m for _, who, m in log[i:] if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21), None)
                     if first is None or first[17 + 7] != 0 or first[29:33].hex() != "060a0e08":
                         problems["a spawn without its first move"] = 1
+            if "ASSASSIN" in env:
+                said = [m[6:].hex() for _, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] in (0x8d, 0x8e)]
+                if said[:3] != ["8d000000000100c00500", "8d0100c0050000000000", "8e0100c00500"]:
+                    problems["should have locked the runner: %s" % said] = 1
             if "CHESTS" in env:
                 with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
                     told = f.read()

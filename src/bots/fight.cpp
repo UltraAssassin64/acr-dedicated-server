@@ -190,7 +190,44 @@ void Suspicion::see(const Sighting& s, const Spot& me, float dt) {
   if (s.off_ground) odd += 0.40f;
   if (turning_ > 1.5f) odd += 0.15f;
   if (following_ > 3) odd += 0.12f;
-  add(odd > 0 ? odd * eye : -0.08f);
+  add(odd > 0 ? odd * eye : s.anybody && dist < 12 ? 0.05f * eye : -0.08f);
+}
+
+TargetLock::Say TargetLock::step(uint64_t now, const std::vector<View>& all, bool free) {
+  const View *ours = nullptr, *best = nullptr;
+  for (auto& v : all) {
+    if (v.player == target_) ours = &v;
+    if (v.in_view && v.metres < kLockMax && v.sure >= 0.6f && (!best || v.sure - v.metres / 30 > best->sure - best->metres / 30)) best = &v;
+  }
+  if (step_ && step_ < 4) {
+    if (ours && ours->in_view) seen_at_ = now;
+    // Gone out of sight, or somebody else is much surer and nearer.
+    bool lost = !ours || now - seen_at_ >= (step_ == 3 ? kLockLostMs : 300);
+    bool other = step_ == 3 && best && ours && best->player != target_ && best->sure > ours->sure + 0.3f && best->metres * 2 < ours->metres;
+    if (lost || other) {
+      step_ = 4, at_ = now;
+      return Say::LetGo;
+    }
+  }
+  switch (step_) {
+    case 0:
+      if (!free || !best || now < next_) return Say::Nothing;
+      target_ = best->player, step_ = 1, at_ = seen_at_ = now;
+      return Say::Look;
+    case 1:
+      if (now - at_ < 500) return Say::Nothing;
+      step_ = 2;
+      return Say::Seen;
+    case 2:
+      if (now - at_ < 850) return Say::Nothing;
+      step_ = 3;
+      return Say::Locked;
+    case 4:
+      if (now - at_ < 160) return Say::Nothing;
+      target_ = 0, step_ = 0, next_ = now + 1000;
+      return Say::Free;
+  }
+  return Say::Nothing;
 }
 
 }  // namespace acr::bots

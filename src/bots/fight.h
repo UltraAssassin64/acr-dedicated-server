@@ -68,6 +68,7 @@ struct Sighting {
   bool running = false;   // the game's own flag
   bool blended = false;   // in a blend group or spot
   bool off_ground = false;  // climbing, jumping, on a roof
+  bool anybody = false;     // Assassinate: every player may be a target, so one close by and not blended is found out in time
 };
 
 // How sure a bot is that someone is its pursuer, 0..1. It rises while the pursuer does what no civilian
@@ -90,5 +91,31 @@ class Suspicion {
   float turning_ = 0;           // sharp turns lately, fades
   float following_ = 0;         // seconds spent coming straight at us
 };
+
+// Assassinate: nobody is told a target. A player picks one by its behaviour, looks at it for a moment and has it locked, which
+// makes it the contract. Times as recorded on 2026-12-26.
+class TargetLock {
+ public:
+  struct View {
+    uint32_t player;
+    float sure;    // Suspicion::level()
+    float metres;
+    bool in_view;
+  };
+  enum class Say { Nothing, Look, Seen, Locked, LetGo, Free };  // what to tell the others, see Peer::lock_tick
+  // Call often. `free`: we may start a lock now.
+  Say step(uint64_t now, const std::vector<View>& all, bool free);
+  uint32_t target() const { return target_; }      // looked at or locked
+  uint32_t locked() const { return step_ == 3 ? target_ : 0; }
+  void reset() { *this = TargetLock(); }
+
+ private:
+  uint32_t target_ = 0;
+  int step_ = 0;  // 1 looks, 2 seen, 3 locked, 4 letting go
+  uint64_t at_ = 0, seen_at_ = 0, next_ = 0;
+};
+constexpr uint32_t kModeAssassinate = 6;   // idGameMode
+constexpr float kLockMax = 15;             // recorded locks were from up to 15 m
+constexpr uint64_t kLockLostMs = 5060;     // out of sight for so long: the lock is gone
 
 }  // namespace acr::bots

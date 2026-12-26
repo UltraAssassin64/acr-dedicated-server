@@ -60,6 +60,7 @@ struct App::Impl {
   std::deque<std::string> commands;
   net::Endpoint bot_host_override;
   bool bot_logs = true, bot_skins = true;
+  uint32_t bot_mode = 0;  // `bot mode`
   int bot_pose = 0;
   struct Retry { bots::PeerConfig cfg; uint64_t at; int left; };
   std::vector<Retry> retries;  // bots the host turned away while busy
@@ -645,6 +646,11 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       LOGI("[bot] character %02x: weapon id not known yet, it will carry the Count's", pc.skin);
     if (pc.skin) LOGI("[bot] %s gets character %02x %s (%zu of %zu)", a->name.c_str(), pc.skin, bots::character_name(pc.skin),
                       (next_skin + skin_order.size() - 1) % skin_order.size() + 1, skin_order.size());
+    pc.mode = [this, host]() mutable {
+      uint32_t pid = 0;
+      GameSession* s = nullptr;
+      return bot_mode ? bot_mode : find_match_host(host, pid, &s) && s ? s->attr(117, 0) : 0;
+    };
     pc.delay_ms = (uint32_t)(i * 2500);
     pc.pose = bot_pose;
     pc.slot = int(peers.size());
@@ -1313,6 +1319,9 @@ void App::Impl::run_command(const std::string& line) {
     for (auto& p : peers)
       if (auto o = bot_options.find(p->config().pid); set && (o == bot_options.end() || !o->second.set)) p->set_loadout(set);
     LOGI("[bot] bots play with %s", set ? set->name : "a random set their level allows, from their next match on");
+  } else if (sub == "mode") {  // for a host this server has no session of
+    bot_mode = !args.empty() ? (uint32_t)std::strtoul(args[0].c_str(), nullptr, 10) : 0;
+    LOGI("[bot] game mode for the bots: %s", bot_mode ? std::to_string(bot_mode).c_str() : "the session's");
   } else if (sub == "focus") {
     if (!args.empty()) bots::Peer::set_focus(args[0] == "on");
     LOGI("[bot] bots %s", !args.empty() && args[0] == "on" ? "go after real players first, at once (for tests)" : "share out their targets");

@@ -232,13 +232,18 @@ const char* parkour_kind(const std::string& name) {
 }
 
 // What the game modes put at fixed places, by name: "steal" = where the artifact of Steal the Artifact starts, "flag1" and
-// "flag2" = the teams' artifacts in Artifact Assault, "chest" = the chests of Chest Capture.
-const char* mode_place(const std::string& name) {
-  if (name.rfind("CTF_", 0) == 0 && name.find("_Flag_Team1") != std::string::npos) return "flag1";
-  if (name.rfind("CTF_", 0) == 0 && name.find("_Flag_Team2") != std::string::npos) return "flag2";
-  if (name.rfind("Hijack_Chest", 0) == 0) return "steal";
-  if (name.rfind("Chest_Spawn", 0) == 0) return "chest";
-  return nullptr;
+// "flag2" = the teams' artifacts in Artifact Assault, "chest" = the chests of Chest Capture. Every map spells them its own way:
+// Hijack_Chest_01, HIJACK_Chest_02, HijackChest_01, Hijack_ChestSpawn_01; CTF_HOS_Flag_Team1, ctf_Flag_Team2, CTF_Flag_01.
+const char* mode_place(std::string name) {
+  for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+  auto has = [&](const char* w) { return name.find(w) != std::string::npos; };
+  if (has("hijack")) return has("chest") ? "steal" : nullptr;
+  if (has("ctf") && has("flag")) {
+    size_t digit = name.find_last_of("0123456789");
+    char team = digit == std::string::npos ? 0 : name[digit];
+    return team == '1' ? "flag1" : team == '2' ? "flag2" : nullptr;
+  }
+  return name.rfind("chest_spawn", 0) == 0 ? "chest" : nullptr;
 }
 
 void read_mode_place(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
