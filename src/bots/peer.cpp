@@ -1119,6 +1119,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (counts && my_decoy_ && victim == my_decoy_)
           for (auto& a : abilities_)
             if (a.info && a.info->id == kAbilityDecoy && a.off_at) a.off_at = now_, my_decoy_ = 0;
+        if (counts && my_guard_ && attacker == my_guard_)  // it has done its work, and goes 1.9 s later
+          for (auto& a : abilities_)
+            if (a.info && a.info->id == kAbilityBodyguard && a.off_at) a.off_at = std::min(a.off_at, now_ + 1900), my_guard_ = 0;
         if (counts) down_until_[victim] = now_ + (is_stun(hit) ? 9000 : 15000);
         if (attacker == player_ && victim == hit_victim_) {
           hit_open_ = false;
@@ -1587,7 +1590,8 @@ void Peer::forget_match() {
   host_target_ = my_target_ = contract_target_ = 0, contracts_ok_ = false, contracts_.clear(), target_check_at_ = 0;
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
-  clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear(), decoys_.clear(), my_decoy_ = 0;
+  clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear(), decoys_.clear(), my_decoy_ = my_guard_ = 0;
+  charge_at_ = 0, charge_for_ = 0;
   teleport_step_ = 0, brought_ = false, bring_until_ = 0;
   throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = muted_until_ = 0;
   gun_step_ = 0;
@@ -3461,6 +3465,10 @@ void Peer::nav_step(uint64_t now, float dt) {
     stand();
     return;
   }
+  if (charge_at_) {
+    charge_step(now, dt);
+    return;
+  }
   if (gun_step_ == 1) {
     if (player_pos(gun_victim_, q)) face(q[0] - body_.x, q[1] - body_.y, dt);
     stand();
@@ -5078,7 +5086,7 @@ bool Peer::can_hit(uint32_t player, uint64_t now, float reach, float* at, bool s
          !nav_map().height(at[0], at[1], at[2], 1.2f, &z) || nav_walkable(nav_map().graph(), me, at);
 }
 
-void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s) {
+void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s, bool charge) {
   float fx = host_fx_, fy = host_fy_;
   for (const Peer* o : all_peers())
     if (o->player_ == victim) fx = o->body_.fx, fy = o->body_.fy;
@@ -5099,9 +5107,9 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
   route_.clear();
   route_i_ = 0;
   goal_at_ = 0;
-  send_msgs({rmc_call(0x207, player_, 40, hit_args(victim, session_time(now), {body_.x, body_.y, body_.z},
-                                                   {at[0], at[1], at[2]}, fx, fy, stun,
-                                                   hidden_.count(victim) != 0, poison_s))});
+  Spot from{body_.x, body_.y, body_.z}, to{at[0], at[1], at[2]};
+  send_msgs({rmc_call(0x207, player_, 40, charge ? charge_args(victim, session_time(now), from, to, fx, fy, stun)
+                                                 : hit_args(victim, session_time(now), from, to, fx, fy, stun, hidden_.count(victim) != 0, poison_s))});
   LOGI("[bot %s] tries to %s %08x from %.1f m", cfg_.name.c_str(), stun ? "stun" : poison_s > 0 ? "poison" : "kill", victim, double(d));
 }
 
@@ -5488,6 +5496,7 @@ void Peer::fight(uint64_t now) {
     noticed_.clear();
     return;
   }
+  if (charge_at_) return;
   if (finish_) {
     finish(now);
     return;
@@ -5586,7 +5595,7 @@ void Peer::use_abilities(uint64_t now) {
   if (!cfg_.loadout) return;
   for (int i = 0; i < 2; i++) abilities_[i].info = ability_info(cfg_.loadout->abilities[i], cfg_.craft);
   if (!attacks() || my_skill().abilities <= 0 || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ ||
-      !contracts_ok_ || cfg_.pose != 0 || muted(now) || gun_step_ || throwing(now) || out_of_action(now) || now < dazzled_until_ || busy_hitting(now) ||
+      !contracts_ok_ || cfg_.pose != 0 || muted(now) || gun_step_ || charge_at_ || throwing(now) || out_of_action(now) || now < dazzled_until_ || busy_hitting(now) ||
       now - spawned_at_ < 8000 || now - respawned_at_ < 4000)
     return;
   float me[2] = {body_.x, body_.y};
@@ -5627,6 +5636,17 @@ void Peer::use_abilities(uint64_t now) {
     } else if (a.info->id == kAbilityDecoy) {
       // Leads a pursuer away that is after us, with a civilian beside us.
       if (hunter && hd > 3 && hd < 15 && crowd_.nearest(me[0], me[1], a.info->strength, now)) at = hunter, where = h;
+    } else if (a.info->id == kAbilityBodyguard) {
+      // Stuns whoever comes for us.
+      if (hunter && hd > 3 && hd < 15 && crowd_.nearest(me[0], me[1], a.info->strength, now)) at = hunter, where = h;
+    } else if (a.info->id == kAbilityCharge) {
+      // Straight at a pursuer, for a stun, or at a target that is too far for a blade. 7 m is what was recorded in 2 s.
+      float mine[3] = {body_.x, body_.y, body_.z};
+      auto clear = [&](const float* p, float d) {
+        return d > 2.5f && d < 7 && std::fabs(p[2] - body_.z) < 1 && !nav_gate_between(shut_places(), mine, p) && nav_walkable(nav_map().graph(), mine, p);
+      };
+      if (hunter && clear(h, hd)) at = hunter, where = h;
+      else if (hunting && !hunter && clear(t, td)) at = contract_target_, where = t;
     } else if (a.info->id == kAbilityMorph) {
       // Hides us among people who look the same.
       if (hunter && !chaser_ && hd > 4 && hd < 15) at = hunter, where = h;
@@ -5660,7 +5680,7 @@ void Peer::use_abilities(uint64_t now) {
     if (!at) continue;
     // Nobody throws behind them: turn first, unless it lands close enough as it is.
     float dx = where[0] - me[0], dy = where[1] - me[1], d = std::hypot(dx, dy);
-    bool ready = (!a.info->cloud_ms && a.info->id != kAbilityKnives && a.info->id != kAbilityGun) || dx * body_.fx + dy * body_.fy > 0.8f * d ||
+    bool ready = (!a.info->cloud_ms && a.info->id != kAbilityKnives && a.info->id != kAbilityGun && a.info->id != kAbilityCharge) || dx * body_.fx + dy * body_.fy > 0.8f * d ||
                  (a.info->id == kAbilitySmoke && std::hypot(dx - body_.fx * kThrowMetres, dy - body_.fy * kThrowMetres) < 2.2f);
     bool aiming = now < aim_until_ && aim_for_ == a.info->id;
     if (!aiming && !roll(my_skill().abilities)) {  // not this time: think again in a while
@@ -5674,9 +5694,55 @@ void Peer::use_abilities(uint64_t now) {
     }
     if (a.info->cloud_ms || a.info->id == kAbilityKnives) throw_ability(now, a, at, where);
     else if (a.info->id == kAbilityGun) aim_gun(now, at, where);
+    else if (a.info->id == kAbilityCharge) charge(now, a, at, where);
     else quiet_ability(now, a);
     return;
   }
+}
+
+// Bursts forward. It hits whoever it was meant for once that is in reach, or nobody.
+void Peer::charge(uint64_t now, Ability& a, uint32_t target, const float* at) {
+  float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
+  aim_until_ = strike_at_ = 0;
+  if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
+  charge_at_ = now, charge_for_ = target, charge_stun_ = target != contract_target_;
+  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.off_at = now + a.info->on_ms;
+  route_.clear(), route_i_ = 0, goal_at_ = 0;
+  send_msgs({transition(1, session_time(now), charge_state(body_.fx, body_.fy)),
+             rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(kAbilityCharge, true, player_)),
+             rmc_call(0x807, sound_, 128, ability_sound_args(kChargeSound, player_))});
+  LOGI("[bot %s] charges at %08x, %.1f m away", cfg_.name.c_str(), target, double(d));
+}
+
+// The recorded player began at 2 m/s and reached 6 after 0.6 s.
+void Peer::charge_step(uint64_t now, float dt) {
+  float at[3], z;
+  if (!charge_for_ || !player_pos(charge_for_, at)) {
+    stand();
+    return;
+  }
+  if (can_hit(charge_for_, now, 2.0f, at, charge_stun_)) {
+    uint32_t victim = charge_for_;
+    charge_for_ = 0;
+    hit(now, victim, at, charge_stun_, 0, true);
+    if (charge_stun_) suspects_.erase(victim), noticed_.erase(victim);
+    return;
+  }
+  // It can steer a little, but not turn back.
+  float dx = at[0] - body_.x, dy = at[1] - body_.y;
+  if (dx * body_.fx + dy * body_.fy > 0) face(dx, dy, dt);
+  float pace = now - charge_at_ < 600 ? 2.0f : 6.0f;
+  float me[3] = {body_.x, body_.y, body_.z}, to[3] = {body_.x + body_.fx * pace * dt, body_.y + body_.fy * pace * dt, body_.z};
+  if (nav_gate_between(shut_places(), me, to) || !nav_map().height(to[0], to[1], to[2], 1.2f, &z) || !nav_walkable(nav_map().graph(), me, to)) {
+    charge_for_ = 0;
+    stand();
+    return;
+  }
+  body_.x = to[0], body_.y = to[1], body_.z = z;
+  pace_ = pace;
+  body_.speed = kRunSpeed;
+  body_.gait = 0;
 }
 
 // It only aims now: nothing is used up until it shoots.
@@ -5890,20 +5956,21 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
       if (Breaker* k = find_breaker(b)) k->closed_at = now, k->closed_by = player_;
   }
   if (id == kAbilityMute) use.now_s = session_time(now), use.players = near_enemies(a.info->strength);
-  if (id == kAbilityDecoy) {
-    use.npc = my_decoy_ = crowd_.nearest(body_.x, body_.y, a.info->strength, now);
+  if (id == kAbilityDecoy || id == kAbilityBodyguard) {
+    use.npc = crowd_.nearest(body_.x, body_.y, a.info->strength, now);
     if (!use.npc) return;
+    (id == kAbilityDecoy ? my_decoy_ : my_guard_) = use.npc;
   }
   a.ready_at = now + uint64_t(a.info->cooldown * 1000);
   a.off_at = now + a.info->on_ms;
   std::vector<std::vector<uint8_t>> out;
-  if (id == kAbilityDecoy) {
-    // The civilian is the host's: it is told to run, away from who is after us.
+  if (id == kAbilityDecoy || id == kAbilityBodyguard) {
+    // The civilian is the host's: it is told to run, away from who is after us, or to guard us from them.
     uint32_t from = chaser_;
     for (auto& c : contracts_)
       if (!from && c.second == player_) from = c.first;
-    out.push_back(rmc_call(0x587, use.npc, 63, unhex("330000008080")));
-    out.push_back(rmc_call(0x587, use.npc, 20, decoy_args(player_, from)));
+    out.push_back(rmc_call(0x587, use.npc, 63, civilian_args(id)));
+    out.push_back(rmc_call(0x587, use.npc, 20, decoy_args(id, player_, from)));
   }
   out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft)));
   if (id == kAbilityClosure) out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kClosureSound, player_)));
@@ -6011,8 +6078,14 @@ void Peer::ability_timers(uint64_t now) {
     bool disguise = a.off_at && a.info->id == kAbilityDisguise;
     // A disguise ends with a kill, a stun or our own death.
     if (disguise && (dead_ || stun_step_ || busy_hitting(now))) a.off_at = now;
+    bool charges = a.off_at && a.info->id == kAbilityCharge;
+    if (charges && (dead_ || stun_step_)) a.off_at = now;
     if (a.off_at && now >= a.off_at) {
       a.off_at = 0;
+      if (charges) {
+        charge_at_ = 0, charge_for_ = 0;
+        out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kChargeOverSound, player_)));
+      }
       if (disguise) costume_ = cfg_.skin, costume_on_ = false, costume_at_ = now + 340;
       out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(a.info->id, false, player_)));
     }

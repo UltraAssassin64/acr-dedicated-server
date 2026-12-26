@@ -70,6 +70,8 @@ RUNS = {
     "shoots its target with the hidden gun": ({"FIGHT": "kill", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "mutes its pursuer": ({"FIGHT": "stun", "SET": "silencer", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends a decoy to its pursuer": ({"FIGHT": "stun", "SET": "illusionist", "CIVILIANS": "grid", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "sends a bodyguard at its pursuer": ({"FIGHT": "stun", "SET": "guarded", "CIVILIANS": "grid", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "charges at its target": ({"FIGHT": "kill", "SET": "vanguard", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "runs after its target's decoy first": ({"FIGHT": "kill", "DECOYED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted, can't kill until it is over": ({"FIGHT": "kill", "MUTED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted for less long with the Resilience perk": ({"FIGHT": "kill", "MUTED": "1", "SET": "runner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -493,7 +495,13 @@ def check_abilities(log, env):
             hits = [a for _, a in calls(129) if a[14:18] == b"\x9a\x99\x59\x3f"]
             if not hits or any(a[18] != 1 or mm.u32(a, 19) != 0x05c00001 for a in hits):
                 out["should have muted its pursuer: %s" % uses] = 1
-        elif env["SET"] == "illusionist":
+        elif env["SET"] == "vanguard":
+            on = [ms for ms, ability in ons if ability == 2364408419]
+            off = [ms for ms, on_, ability in uses if not on_ and ability == 2364408419]
+            hits = [ms for ms, a in calls(40) if a[20:24] == b"\x01\x80\x10\x92"]
+            if not on or not hits or not 0 <= hits[0] - on[0] < 2000 or not off or not 1900 < off[0] - on[0] < 2200:
+                out["should have killed its target with a charge: %s, %s" % (uses, hits)] = 1
+        elif env["SET"] in ("illusionist", "guarded"):
             sent = [(ms, mm.u32(a, 6)) for ms, a in calls(129) if a[:6].hex() == "08000101c005"]
             told = [(ms, n, mm.u32(m, 11)) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u32(m, 11) >> 22 == 24 for n in [mm.u16(m, 15)] if n in (20, 63)]
             if not sent or any(npc >> 22 != 24 or [n for at, n, to in told if to == npc and abs(at - ms) < 100] != [63, 20] for ms, npc in sent):

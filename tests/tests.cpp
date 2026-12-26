@@ -1443,8 +1443,18 @@ static void test_abilities() {
   AbilityUse decoy;
   decoy.npc = 0x0600012e;
   CHECK(ability_args(kAbilityDecoy, true, user, decoy) == H("08000101c0052e010006aa0177460080e00280") && ability_args(kAbilityDecoy, false, user) == H("00002a0177460080e00280"));
-  CHECK(decoy_args(user, 0x05c00001) == H("8080e002c04030015740000008104000202fc03fffffffd52203f000") &&
-        decoy_args(user, 0x06000049) == H("8080e002d24000019740000008104000202fc03fffffffd52203f000"));
+  CHECK(decoy_args(kAbilityDecoy, user, 0x05c00001) == H("8080e002c04030015740000008104000202fc03fffffffd52203f000") &&
+        decoy_args(kAbilityDecoy, user, 0x06000049) == H("8080e002d24000019740000008104000202fc03fffffffd52203f000"));
+  decoy.npc = 0x06000c83;
+  CHECK(ability_args(kAbilityBodyguard, true, user, decoy) == H("08000101c005830c0006b448ab848080e00280") && civilian_args(kAbilityBodyguard) == H("3f0000008080") &&
+        decoy_args(kAbilityBodyguard, user, 0x05c00001) == H("8080e002c040300159800000081080000010400fc00000152203f000"));
+  CHECK(ability_args(kAbilityCharge, true, user) == H("08000101c005cdcc4c3eb18177460080e00280") && ability_args(kAbilityCharge, false, user) == H("0000318177460080e00280"));
+  CHECK(charge_state(0, 0) == H("042b071200011400000000000000000000000000000000") && ability_sound_args(kChargeSound, user) == H("08000101c005"));
+  {
+    auto kill = charge_args(0x05c00201, 559.0f, {-41.38f, 28.99f, 28.99f}, {-40.24f, 30.36f, 28.45f}, 1, 0, false);
+    auto stun = charge_args(0x05c00001, 559.0f, {-41.38f, 28.99f, 28.99f}, {-40.24f, 30.36f, 28.45f}, 1, 0, true);
+    CHECK(std::vector<uint8_t>(kill.begin() + 18, kill.begin() + 28) == H("00700180109200000000") && std::vector<uint8_t>(stun.begin() + 18, stun.begin() + 28) == H("01000002109a00000000"));
+  }
   CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
   CHECK(knife_slow_args(0) == H("0000000000000000") && ability_sound_args(kKnifeSound, victim) == H("07000100c005"));
   auto smoke = H("010001c031c644cb404020203800b9b9898819b9898800000808000000000cccc4c7fa93c0");

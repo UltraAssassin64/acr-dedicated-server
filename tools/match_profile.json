@@ -6,7 +6,7 @@
  "123 TellServerSpawnIsDone > spawns": {"flags": ["587"]},
  "20 ? > npc": {"flags": ["587"]},
  "63 ? > npc": {"flags": ["587"]},
- "128 R2A_KnifeSound > sound": {"flags": ["807"], "kind": ["0", "14", "4", "7"], "victim": ["npc", "other", "own"]},
+ "128 R2A_KnifeSound > sound": {"flags": ["807"], "kind": ["0", "14", "4", "7", "8", "9"], "victim": ["npc", "other", "own"]},
  "129 R2M_AbilityActivation > abilities": {"flags": ["587"], "on": ["0", "1"], "user": ["other", "own"]},
  "156 ? > artifact": {"flags": ["3007"]},
  "158 ? > artifact": {"flags": ["587"]},

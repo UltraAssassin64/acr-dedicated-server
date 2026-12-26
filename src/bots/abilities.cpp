@@ -97,6 +97,14 @@ const AbilityInfo kStandard[][3] = {
     {{kAbilityDecoy, "a decoy", 5, 50, 10, 6, 10000, 0},
      {kAbilityDecoy, "a decoy", 5, 45, 12, 6, 12000, 0},
      {kAbilityDecoy, "a decoy", 5, 40, 15, 6, 15000, 0}},
+    // strength: the reach for the civilian.
+    {{kAbilityBodyguard, "a bodyguard", 15, 50, 8, 15, 8000, 0},
+     {kAbilityBodyguard, "a bodyguard", 15, 45, 10, 15, 10000, 0},
+     {kAbilityBodyguard, "a bodyguard", 15, 40, 12, 15, 12000, 0}},
+    // strength: its range in the game settings. Recorded hits were made from 1.8 m whatever that was set to.
+    {{kAbilityCharge, "charge", 20, 90, 2.0f, 2, 2000, 0},
+     {kAbilityCharge, "charge", 20, 80, 2.0f, 2, 2000, 0},
+     {kAbilityCharge, "charge", 20, 75, 2.0f, 2, 2000, 0}},
     {{kAbilityTeleport, "teleport", 22, 90, 2.5f, 35, 21640, 0},
      {kAbilityTeleport, "teleport", 22, 80, 2.0f, 40, 21640, 0},
      {kAbilityTeleport, "teleport", 22, 75, 1.5f, 45, 21640, 0}},
@@ -157,6 +165,8 @@ static const Loadout kLoadouts[] = {
     {"Marksman", {kAbilityGun, kAbilityDisguise}, 3, true},
     {"Silencer", {kAbilityMute, kAbilityKnives}},
     {"Illusionist", {kAbilityDecoy, kAbilitySmoke}, 2, true},
+    {"Vanguard", {kAbilityCharge, kAbilitySmoke}, 2},
+    {"Guarded", {kAbilityBodyguard, kAbilityFirecrackers}, 3, true},
 };
 
 const Loadout* find_loadout(const std::string& name) {
@@ -235,13 +245,26 @@ int playing_level(int bot_level, int players_level) {
   return bot_level > 0 && players_level > 0 ? std::min(bot_level, players_level + 10) : bot_level;
 }
 
-std::vector<uint8_t> decoy_args(uint32_t user, uint32_t from) {
+std::vector<uint8_t> civilian_args(uint32_t ability) {
+  return {uint8_t(ability == kAbilityBodyguard ? 0x3f : 0x33), 0, 0, 0, 0x80, 0x80};
+}
+
+std::vector<uint8_t> decoy_args(uint32_t ability, uint32_t user, uint32_t from) {
   Writer w;
   w.bit(true), w.u32(user), w.bit(true), w.u32(from);
-  // The rest was the same in both recordings; what it says isn't known.
-  static const uint8_t rest[] = {0x17, 0x40, 0x00, 0x00, 0x08, 0x10, 0x40, 0x00, 0x20, 0x2f, 0xc0, 0x3f, 0xff, 0xff, 0xff, 0xd5, 0x22, 0x03, 0xf0, 0x00};
+  // The rest was the same in both recordings of a decoy; what it says isn't known.
+  static const uint8_t decoy[] = {0x17, 0x40, 0x00, 0x00, 0x08, 0x10, 0x40, 0x00, 0x20, 0x2f, 0xc0, 0x3f, 0xff, 0xff, 0xff, 0xd5, 0x22, 0x03, 0xf0, 0x00};
+  static const uint8_t guard[] = {0x19, 0x80, 0x00, 0x00, 0x08, 0x10, 0x80, 0x00, 0x00, 0x10, 0x40, 0x0f, 0xc0, 0x00, 0x00, 0x15, 0x22, 0x03, 0xf0, 0x00};
+  const uint8_t* rest = ability == kAbilityBodyguard ? guard : decoy;
   for (int i = 5; i >= 0; i--) w.bit(rest[0] >> i & 1);
-  for (size_t i = 1; i < sizeof rest; i++) w.u8(rest[i]);
+  for (size_t i = 1; i < sizeof decoy; i++) w.u8(rest[i]);
+  return w.out;
+}
+
+std::vector<uint8_t> charge_state(float fx, float fy) {
+  Writer w;
+  for (uint8_t b : {0x04, 0x2b, 0x07, 0x12, 0x00, 0x01, 0x14}) w.u8(b);
+  w.f32(fx), w.f32(fy), w.f32(0), w.f32(0);
   return w.out;
 }
 
@@ -263,8 +286,10 @@ std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const Abi
     w.f32(a->seconds), w.f32(a->strength), w.f32(use.now_s), w.f32(kMutedSpeed);
     w.u8(uint8_t(use.players.size()));
     for (uint32_t p : use.players) w.u32(p);
-  } else if (on && id == kAbilityDecoy) {
+  } else if (on && (id == kAbilityDecoy || id == kAbilityBodyguard)) {
     w.u16(8), w.u32(user), w.u32(use.npc);
+  } else if (on && id == kAbilityCharge) {
+    w.u16(8), w.u32(user), w.f32(0.2f);
   } else if (on && id == kAbilityPoison) {
     w.u16(4), w.f32(ability_info(id, craft)->seconds);
   } else {
@@ -289,7 +314,9 @@ bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAb
     a.id = r.u32(), a.user = r.u32();
     if (a.id == kAbilityKnives) {
       r.at += 20 * 8;
-    } else if (a.id == kAbilityDecoy) {
+    } else if (a.id == kAbilityCharge) {
+      r.at += 8 * 8;
+    } else if (a.id == kAbilityDecoy || a.id == kAbilityBodyguard) {
       r.at += 4 * 8;
       a.npc = r.u32();
     } else if (a.id == kAbilityPoison) {

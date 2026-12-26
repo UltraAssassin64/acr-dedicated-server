@@ -553,7 +553,13 @@ class Peer {
   uint8_t costume_ = 0;                   // the character it wears then
   bool costume_on_ = false;               // a disguise, not our own
   std::map<uint32_t, uint32_t> decoys_;   // players with a decoy out -> the civilian we follow instead; 0 = not fooled
-  uint32_t my_decoy_ = 0;
+  uint32_t my_decoy_ = 0, my_guard_ = 0;
+  // Our charge: when it began, and whom it is for (0 = it has hit or failed).
+  uint64_t charge_at_ = 0;
+  uint32_t charge_for_ = 0;
+  bool charge_stun_ = false;
+  void charge(uint64_t now, Ability& a, uint32_t target, const float* at);
+  void charge_step(uint64_t now, float dt);
   std::map<uint32_t, bool> disguised_;    // players in a disguise now -> we fell for it
   std::set<uint32_t> closing_;            // players whose Closure is on now
   void on_knives(uint32_t user, float seconds);
@@ -634,7 +640,7 @@ class Peer {
   int hide_step_ = 0;                     // 1 getting in, 2 inside, 3 getting out
   uint64_t hide_at_ = 0, hide_stay_ = 0;
   float hide_from_[3] = {0, 0, 0};
-  void hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s = 0);
+  void hit(uint64_t now, uint32_t victim, const float* at, bool stun, float poison_s = 0, bool charge = false);
   bool busy_hitting(uint64_t now) const { return hit_at_ && now - hit_at_ < hit_motion_.end_ms; }
   bool grab_kill(uint64_t now);           // from a climb: the target is on a ledge right next to it
   void hit_step(uint64_t now);            // the attack's animation moves us

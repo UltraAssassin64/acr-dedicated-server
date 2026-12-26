@@ -27,6 +27,7 @@ constexpr uint8_t kHitDrop = 2;
 // From a wall, onto somebody on a ledge or a beam next to it.
 constexpr uint8_t kHitGrab = 0x16;
 std::vector<uint8_t> grab_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy);
+std::vector<uint8_t> charge_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy, bool stun);
 std::vector<uint8_t> drop_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy);
 std::vector<uint8_t> finish_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& body, float fx, float fy);
 // Where a body lies after a kill, and which way it faces there: the animation throws it 1.5 m on, away from the

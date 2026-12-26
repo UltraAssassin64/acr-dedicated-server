@@ -11,6 +11,7 @@
 namespace acr::bots {
 
 enum : uint32_t {
+  kAbilityBodyguard = 156733800u,
   kAbilityClosure = 2308572797u,
   kAbilityTeleport = 2308572798u,
   kAbilityTripwire = 2308572799u,
@@ -20,6 +21,7 @@ enum : uint32_t {
   kAbilityGun = 2364408411u,
   kAbilityMorph = 2364408414u,
   kAbilityPoison = 2364408417u,
+  kAbilityCharge = 2364408419u,
   kAbilityMute = 2364408423u,
   kAbilitySmoke = 2364408427u,
   kAbilityKnives = 2364408432u,
@@ -71,10 +73,14 @@ struct AbilityUse {
   float now_s = 0;                 // Closure, Mute: session time
   std::vector<uint32_t> breakers;  // Closure: ids of the chase breakers it shuts
   std::vector<uint32_t> players;   // Mute: whom it hits
-  uint32_t npc = 0;                // Decoy: the civilian
+  uint32_t npc = 0;                // Decoy, Bodyguard: the civilian
 };
-// What the user of a decoy sends to the civilian that is to run for it (RMC 20): from whom it leads away.
-std::vector<uint8_t> decoy_args(uint32_t user, uint32_t from);
+// What the user of a decoy or a bodyguard sends to the civilian that is to run for it or to guard it (RMC 63, then
+// 20): against whom.
+std::vector<uint8_t> civilian_args(uint32_t ability);
+std::vector<uint8_t> decoy_args(uint32_t ability, uint32_t user, uint32_t from);
+// The first move of a charge, in this direction.
+std::vector<uint8_t> charge_state(float fx, float fy);
 // R2M_AbilityActivation (RMC 129).
 std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use = {}, int craft = 0);
 
@@ -107,7 +113,7 @@ std::vector<uint8_t> knife_hit_args(uint32_t user, int craft = 0);  // RMC 30, t
 std::vector<uint8_t> knife_slow_args(uint32_t user);   // RMC 31, from the victim's game; 0 = over
 // RMC 128, on the user's sound object.
 std::vector<uint8_t> ability_sound_args(uint16_t sound, uint32_t at);
-constexpr uint16_t kGunSound = 4, kKnifeSound = 7, kClosureSound = 14;
+constexpr uint16_t kGunSound = 4, kKnifeSound = 7, kChargeSound = 8, kChargeOverSound = 9, kClosureSound = 14;
 // The Resilience perk of who is hit makes these shorter by this part (the game's own settings).
 constexpr int kResilienceLevel = 21;
 constexpr float kResilienceSmoke = 0.2f, kResilienceFirecrackers = 0.2f, kResilienceTrap = 0.2f, kResilienceKnives = 0.35f, kResilienceMute = 0.165f;

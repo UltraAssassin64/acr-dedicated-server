@@ -64,6 +64,14 @@ std::vector<uint8_t> shot_args(uint32_t victim, float now_s, const Spot& attacke
   return a;
 }
 
+// The end of a charge. The recorded kill had 5 more bytes, a player's id, that aren't understood.
+std::vector<uint8_t> charge_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy, bool stun) {
+  auto a = hit_args(victim, now_s, attacker, victim_at, fx, fy, stun);
+  a[19] = stun ? 0 : 0x70;
+  for (int i = 0; i < 4; i++) a[20 + i] = uint8_t((stun ? 0x9a100200u : 0x92108001u) >> 8 * i);
+  return a;
+}
+
 std::vector<uint8_t> drop_args(uint32_t victim, float now_s, const Spot& attacker, const Spot& victim_at, float fx, float fy) {
   auto a = hit_args(victim, now_s, attacker, victim_at, fx, fy, false);
   a[16] = 0x80, a[17] = 0xbf;  // -1 where others have the time of a late hit

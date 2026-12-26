@@ -727,6 +727,8 @@ void App::Impl::follow_rules() {
                {bots::kAbilityFirecrackers, "firecrackers", "stun", "full"}, {bots::kAbilityDisguise, "disguise", "duration", ""},
                {bots::kAbilityTripwire, "tripwire", "duration", "radius"},   {bots::kAbilityClosure, "closure", "duration", "range"},
                {bots::kAbilityMorph, "morph", "", "radius"},                 {bots::kAbilityTeleport, "teleport", "casting", "far"},
+               {bots::kAbilityDecoy, "decoy", "duration", ""},               {bots::kAbilityBodyguard, "bodyguard", "duration", "guards"},
+               {bots::kAbilityCharge, "charge", "duration", "range"},
                {bots::kAbilityPoison, "poison", "delay", "range"},
                {bots::kAbilityMute, "mute", "duration", "radius"},           {bots::kAbilityGun, "hiddengun", "focus", ""}};
   for (auto& a : kBots)
