@@ -1627,7 +1627,7 @@ void Peer::on_artifact(uint32_t obj, const Artifact& a) {
   learn_sides();
 }
 
-// The host never says whose artifact is whose. Nobody can take their own; and who hunts somebody without an artifact
+// The host never says whose artifact is whose. Without the map's word: nobody can take their own; and who hunts somebody without an artifact
 // is on its own side of the map.
 void Peer::learn_sides() {
   if (artifacts_.size() != 2 || own_sure_ || teams_.size() < 2) return;
@@ -1636,6 +1636,12 @@ void Peer::learn_sides() {
     own_artifact_ = own, own_sure_ = true;
     LOGI("[bot %s] our artifact is %08x", cfg_.name.c_str(), own);
   };
+  // The map file says it, where it was imported: flag1 is the place of team 0.
+  for (auto& t : teams_)
+    if (std::find(t.players.begin(), t.players.end(), player_) != t.players.end())
+      for (auto& m : nav_map().marks(t.id ? "flag2" : "flag1"))
+        for (auto& [id, a] : artifacts_)
+          if (std::hypot(m.x - a.state.home[0], m.y - a.state.home[1]) < 3) return set(id);
   for (auto& [id, a] : artifacts_)
     if (uint32_t h = a.state.holder) return set((h == player_ || same_team(h, player_)) == (id == one) ? two : one);
   for (auto& c : contracts_) {
@@ -1650,6 +1656,7 @@ void Peer::learn_sides() {
 
 ArtifactJob Peer::artifact_work(uint64_t now, float* at) {
   if (artifacts_.size() != 2 || !team_mode_ || break_) return ArtifactJob::None;
+  if (!own_sure_) learn_sides();
   if (!own_artifact_) {  // a guess, until the hunt tells
     auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].state.home[0] - body_.x, artifacts_[id].state.home[1] - body_.y); };
     uint32_t one = artifacts_.begin()->first, two = artifacts_.rbegin()->first;

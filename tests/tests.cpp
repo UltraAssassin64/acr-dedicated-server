@@ -699,7 +699,7 @@ static void test_forge() {
   auto u16 = [](std::string& s, uint32_t v) { s += char(v), s += char(v >> 8); };
   auto u32 = [&](std::string& s, uint32_t v) { u16(s, v & 0xffff), u16(s, v >> 16); };
   auto f32 = [&](std::string& s, float f) { uint32_t v; std::memcpy(&v, &f, 4); u32(s, v); };
-  u16(idx, 4);
+  u16(idx, 6);
   auto object = [&](uint32_t cls, uint32_t id, const std::string& name, const std::string& body) {
     u32(idx, id), u32(idx, uint32_t(12 + name.size() + body.size())), u16(idx, 0);
     u32(dat, cls), u32(dat, uint32_t(body.size())), u32(dat, uint32_t(name.size())), dat += name + body;
@@ -724,6 +724,8 @@ static void test_forge() {
   f32(group, -8), f32(group, 176), f32(group, 4.2f), f32(group, 1), u32(group, 0x1f090e42);
   object(0x3f742d26, 0x9ad0f657, "Chasebreaker_door_01A_Group_023", group);
   object(0x3f742d26, 0x9ad0f658, "AC2MP_GEN_CornerSpinBeam_Rich Group_035", group.substr(0, group.size() - 4));
+  object(0x3f742d26, 0x0f0959a4, "Hijack_Chest_01", group.substr(0, group.size() - 4));
+  object(0x3f742d26, 0xc5fffee3, "CTF_HOS_Flag_Team2", group.substr(0, group.size() - 4));
 
   std::string file = "scimitar";
   for (auto* c : {&idx, &dat}) {
@@ -745,6 +747,8 @@ static void test_forge() {
   CHECK(m.dump.find("spot lantern -8.00 176.00 4.20\n") != std::string::npos);
   NavMap spots;
   CHECK(spots.parse(m.dump) && spots.spots().size() == 1 && spots.spots().at("lantern")[0].y == 176);
+  CHECK(m.dump.find("mark steal 0f0959a4 -8.00 176.00 4.20\n") != std::string::npos);
+  CHECK(spots.marks("flag2").size() == 1 && spots.marks("flag2")[0].id == 0xc5fffee3 && spots.marks("flag1").empty());
   // Cut off anywhere: nothing read past the end, no half map.
   for (size_t n = 0; n < file.size(); n += 7) {
     ForgeMap part;

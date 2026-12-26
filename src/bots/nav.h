@@ -39,6 +39,12 @@ class NavMap {
     float x, y, z;
   };
   const std::vector<Hay>& hay() const { return hay_; }
+  // Fixed places of the game modes, by kind: steal, flag1, flag2, chest (forge.cpp). Empty when the map doesn't tell.
+  const std::vector<Hay>& marks(const std::string& kind) const {
+    static const std::vector<Hay> none;
+    auto it = marks_.find(kind);
+    return it == marks_.end() ? none : it->second;
+  }
   // Places for a player to try a move at, by kind (lantern, leap, rope, pole, lift, and highlift for more than 12 m), each kind sorted by x, then y.
   struct Spot {
     float x, y, z;
@@ -93,6 +99,7 @@ class NavMap {
   uint32_t world_ = 0;
   int things_ = 0;  // chase breakers and hay
   std::vector<Hay> hay_;
+  std::map<std::string, std::vector<Hay>> marks_;
   std::map<std::string, std::vector<Spot>> spots_;
   std::string path_;
 };

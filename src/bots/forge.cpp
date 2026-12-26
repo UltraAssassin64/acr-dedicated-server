@@ -231,6 +231,29 @@ const char* parkour_kind(const std::string& name) {
   return nullptr;
 }
 
+// What the game modes put at fixed places, by name: "steal" = where the artifact of Steal the Artifact starts, "flag1" and
+// "flag2" = the teams' artifacts in Artifact Assault, "chest" = the chests of Chest Capture.
+const char* mode_place(const std::string& name) {
+  if (name.rfind("CTF_", 0) == 0 && name.find("_Flag_Team1") != std::string::npos) return "flag1";
+  if (name.rfind("CTF_", 0) == 0 && name.find("_Flag_Team2") != std::string::npos) return "flag2";
+  if (name.rfind("Hijack_Chest", 0) == 0) return "steal";
+  if (name.rfind("Chest_Spawn", 0) == 0) return "chest";
+  return nullptr;
+}
+
+void read_mode_place(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
+  const char* kind = mode_place(name);
+  size_t at = kind ? find_u32(b, cls, 0) : std::string::npos;
+  if (at == std::string::npos) return;
+  Reader r{b, at + 4};
+  float v[16];
+  for (float& f : v) f = r.f32();
+  if (!r.ok || v[15] != 1) return;
+  char line[96];
+  std::snprintf(line, sizeof line, "mark %s %08x %.2f %.2f %.2f\n", kind, id, double(v[12]), double(v[13]), double(v[14]));
+  m.dump += line;
+}
+
 // A lift is known by its name (Elevator_8_..., 12 or 16: how many metres up), and so are the other parkour objects, which
 // become "spot" lines. The place is the matrix behind the class.
 void read_parkour(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
@@ -269,11 +292,13 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
     }
   } else if (cls == kEntity) {
     read_parkour(cls, id, name, b, m);
+    read_mode_place(cls, id, name, b, m);
   } else if (cls == kEntityGroup) {
     bool breaker = find_u32(b, kChaseBreaker, 0) != std::string::npos;
     bool hay = false;
     for (const char* kind : {"HayCart", "HayStack", "FlowerStack"}) hay |= name.find(kind) != std::string::npos;
     read_parkour(cls, id, name, b, m);
+    read_mode_place(cls, id, name, b, m);
     size_t at = find_u32(b, kEntityGroup, 0);
     if (at != std::string::npos && name.find("CornerSpinBeam") != std::string::npos) {
       // The hands go to a place in the axes of the part that hangs right at the group's own place.
@@ -490,7 +515,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v7 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v8 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -545,10 +570,10 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   std::error_code ec;
   if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
   std::ifstream f(dump, std::ios::binary);
-  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps.
+  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps, v7 no places of the game modes.
   std::string l;
   if (!std::getline(f, l)) return false;
-  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from"})
+  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from"})
     if (l.find(old) != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;

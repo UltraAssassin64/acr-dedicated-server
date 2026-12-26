@@ -321,6 +321,10 @@ bool NavMap::parse(const std::string& text) {
       std::string kind;
       Spot p;
       if (s >> kind >> p.x >> p.y >> p.z) spots_[kind].push_back(p);
+    } else if (w == "mark") {
+      std::string kind;
+      Hay p;
+      if (s >> kind >> std::hex >> p.id >> p.x >> p.y >> p.z) marks_[kind].push_back(p);
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
@@ -449,7 +453,7 @@ bool NavMap::level_route(const float* a, const float* b, std::vector<float>& out
 
 void NavMap::use(bool on) {
   if (on == (solids_ != nullptr) || !imported() || !more_) return;
-  things_ = 0, hay_.clear(), spots_.clear();
+  things_ = 0, hay_.clear(), spots_.clear(), marks_.clear();
   if (!on) {
     solids_.reset();
     parse(read(false));
@@ -464,7 +468,7 @@ void NavMap::use(bool on) {
   if (!s) {
     LOGW("[nav] %s: no roofs and walls, the bots stay in the streets", path_.c_str());
     more_ = false;
-    things_ = 0, hay_.clear(), spots_.clear();
+    things_ = 0, hay_.clear(), spots_.clear(), marks_.clear();
     parse(read(false));
     return;
   }
