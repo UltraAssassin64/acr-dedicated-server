@@ -85,6 +85,7 @@ struct NavAStar {  // search buffers (one per thread that plans)
   std::vector<float> gs, at;  // cost so far; where the path enters the triangle (3 per triangle)
   std::vector<int> came, came_j;
   std::vector<uint32_t> stamp;
+  std::vector<uint8_t> off;  // 1 per triangle that isn't in play (Deathmatch); empty = the whole map is
   uint32_t cur = 0;
 };
 
@@ -802,6 +803,9 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
     const float* p = &w.at[t * 3];
     return sqrtf((p[0] - ez[0]) * (p[0] - ez[0]) + (p[1] - ez[1]) * (p[1] - ez[1]) + (p[2] - ez[2]) * (p[2] - ez[2]));
   };
+  // Out of the part in play no way leads, only back in.
+  const bool limited = static_cast<int>(w.off.size()) == n;
+  auto closed = [&](int from, int to) { return limited && w.off[to] && !w.off[from]; };
   typedef std::pair<float, int> QE;
   std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
   w.stamp[a] = cur; w.gs[a] = 0; w.came[a] = -1; w.came_j[a] = -1;
@@ -824,6 +828,7 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
     for (int j = g->ofs[u]; j < g->ofs[u + 1]; ++j) {
       if (walk_only && g->kind[j] == 2) continue;
       int v = g->nb[j];
+      if (closed(u, v)) continue;
       float pv[3], step;
       if (g->kind[j] == 2) {  // freerun moves are slower and riskier than walking
         memcpy(pv, &g->c[v * 3], 12);
@@ -861,6 +866,7 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
     }
     for (int j = hops > 0 ? g->hofs[u] : 0; hops > 0 && j < g->hofs[u + 1]; ++j) {
       const NavHop& p = g->hops[j];
+      if (closed(u, p.b)) continue;
       float ng = w.gs[u] + dist(pu, p.from) + hops * nav_hop_metres(p);
       if ((w.stamp[p.b] == cur && ng >= w.gs[p.b]) || nav_shut(shut, pu, p.from) || nav_shut(shut, p.from, p.to)) continue;
       w.stamp[p.b] = cur; w.gs[p.b] = ng; w.came[p.b] = u; w.came_j[p.b] = -2 - j;

@@ -15,6 +15,19 @@ namespace acr::bots {
 // these belong to.
 std::string hops_text(const std::vector<NavPlace>& places, const std::vector<NavHop>& hops);
 
+// The part of a map that is in play in Deathmatch: the shape around every place we know to be in it, and a little more.
+class PlayArea {
+ public:
+  bool add(float x, float y);  // true = it grew
+  bool known() const { return hull_.size() >= 6; }
+  bool has(float x, float y, float room = 1.5f) const;
+  void clear() { hull_.clear(); }
+  const std::vector<float>& hull() const { return hull_; }  // x, y per corner, counter-clockwise
+
+ private:
+  std::vector<float> hull_;
+};
+
 class NavMap {
  public:
   static constexpr int kRoofs = 9999;  // the "mgr" number of the ground find_roofs adds
@@ -84,6 +97,8 @@ class NavMap {
   bool nearest_main(float x, float y, float z, float* out) const;
   // Standing on the main walkable part, not above or below it.
   bool on_main(float x, float y, float z) const;
+  // Only this part is in play from now on: random points and routes stay in it. An area not known = the whole map.
+  void limit(const PlayArea& area);
   // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
   bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }

@@ -464,6 +464,7 @@ while time.time()<t_end:
         if PRIZE: prize_tick(el)
         if CHESTS: chest_tick(el)
         if ESCORT: vip_tick(el)
+        if ESCORT=="guard" and vips: pos=(-vips[0][0],-40.0,0.0)  # far off: nobody to turn on
         if ARTIFACT:
             artifact_tick(el)
             if art_home: pos=(art_home[0][0]+(9 if art_home[0][0]>art_home[1][0] else -9),art_home[0][1],0.0)

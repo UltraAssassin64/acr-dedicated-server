@@ -1188,6 +1188,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
           const uint32_t mode = cfg_.mode ? cfg_.mode() : 0;
           assassinate_ = mode == kModeAssassinate, escort_ = mode == kModeEscort;
+          no_compass_ = mode == kModeDeathmatch || mode == kModeEasyDeathmatch;
+          if (!no_compass_ && area_.known()) area_.clear(), nav_map().limit(area_);
           if (assassinate_) LOGI("[bot %s] Assassinate: has to find its targets itself", cfg_.name.c_str());
           spawned_at_ = now_;
         }
@@ -1593,6 +1595,7 @@ void Peer::forget_match() {
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
   hunches_.clear(), lock_.reset(), assassinate_ = escort_ = false, stalked_ = 0, vips_.clear(), vip_ = 0, vip_seen_ = 0;
+  no_compass_ = false, sought_ = 0, last_seen_at_ = 0;
   chests_.clear(), chest_ = 0, chest_idle_ = chest_told_ = 0;
   prize_ = {}, prize_placed_ = false, prize_asked_ = prize_points_at_ = 0;
   artifacts_.clear(), own_artifact_ = 0, own_sure_ = false, artifact_asked_ = artifact_idle_ = artifact_near_ = prey_seen_ = 0;
@@ -1800,6 +1803,28 @@ bool Peer::escort_step(uint64_t now, bool* run, bool* still) {
     goal_at_ = now;
     if (nav_go(p)) std::copy(p, p + 3, goal_);
   }
+  return true;
+}
+
+// q: where the target is, changed to where we last saw it when it is out of sight. False = no idea where it is: walk about
+// and look at people. It wears a character of its own, so seeing it for a moment is enough.
+bool Peer::looks_for(uint32_t prey, float* q, uint64_t now) {
+  constexpr uint64_t kRemembers = 15000;
+  if (sought_ != prey) sought_ = prey, last_seen_at_ = 0;
+  const float dx = q[0] - body_.x, dy = q[1] - body_.y, d = std::hypot(dx, dy);
+  if (in_view(q) && !hidden_.count(prey) && (d < 5 || dx * body_.fx + dy * body_.fy > 0)) {
+    if (!last_seen_at_) LOGI("[bot %s] sees its target %08x, %.0f m away", cfg_.name.c_str(), prey, double(d));
+    last_seen_at_ = now;
+    std::copy(q, q + 3, last_seen_);
+    return true;
+  }
+  if (!last_seen_at_) return false;
+  if (now - last_seen_at_ > kRemembers || std::hypot(last_seen_[0] - body_.x, last_seen_[1] - body_.y) < 2) {
+    last_seen_at_ = 0;
+    LOGI("[bot %s] lost its target %08x", cfg_.name.c_str(), prey);
+    return false;
+  }
+  std::copy(last_seen_, last_seen_ + 3, q);
   return true;
 }
 
@@ -2385,7 +2410,10 @@ void Peer::timers(uint64_t now) {
     chase_timer(now);
     revive(now);
     note_stall(now);
-    if (now - target_picked_at_ >= 1000) pick_target(now);
+    if (now - target_picked_at_ >= 1000) {
+      pick_target(now);
+      if (no_compass_) learn_area();
+    }
     if (assassinate_) lock_tick(now);
     fight(now);
     use_abilities(now);
@@ -2703,7 +2731,11 @@ std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim) {
 
 // Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
 bool Peer::place_body(uint64_t now) {
-  if (on_nav_ && cfg_.pose == 0) return nav_place(now, 20, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
+  if (on_nav_ && cfg_.pose == 0) {
+    // Deathmatch before the area is known: not far from the host's player, who is surely in it.
+    if (no_compass_ && !area_.known()) return nav_place(now, 10, 20);
+    return nav_place(now, 20, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
+  }
   if (!host_pos_.has_pos || !trail_.size()) return false;
   float hx = host_pos_.x, hy = host_pos_.y;
   size_t idx = 0;
@@ -2832,6 +2864,19 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 // ---- navmesh brain ----
 
 float Peer::near_ = 0;
+PlayArea Peer::area_;
+
+// Deathmatch is played on a part of the map that no message or named object tells. Real players can't leave it, so every
+// place they are at is in it.
+void Peer::learn_area() {
+  static uint32_t map = 0;
+  bool grew = false;
+  if (map != nav_changes()) map = nav_changes(), area_.clear(), grew = true;
+  if (host_pos_.has_pos && now_ - host_pos_at_ < 1000) grew |= area_.add(host_pos_.x, host_pos_.y);
+  for (auto& [player, o] : others_)
+    if (o.pos.has_pos && now_ - o.at < 1000 && real_player(player)) grew |= area_.add(o.pos.x, o.pos.y);
+  if (grew) nav_map().limit(area_);
+}
 bool Peer::attack_ = false;
 bool Peer::focus_ = false;
 bool Peer::climb_ = false;
@@ -3176,10 +3221,13 @@ bool Peer::nav_new_goal(uint64_t now) {
   // The highest setting takes every climb it can, for tests and for fun.
   if (roll(my_skill().climbs >= 100 ? 100 : my_skill().climbs / 8) && go_climb(now, nullptr)) return true;
   float p[3];
-  for (int i = 0; i < 10; i++) {
+  for (int i = no_compass_ ? -30 : 0; i < 10; i++) {
     if (!nav_spot(5, near_ > 0 ? near_ : 1000.0f, p)) return false;
     float d = std::hypot(p[0] - body_.x, p[1] - body_.y);
-    if (d < 12 || (d > 60 && i < 4) || !nav_go(p)) continue;
+    if (d < 12 || (d > 60 && i < 4)) continue;
+    // Without a compass: where people are. The part of the map that isn't in play has none.
+    if (no_compass_ && crowd_.size() > 20 && i < 9 && crowd_.near_to(p[0], p[1], 10, now).empty()) continue;
+    if (!nav_go(p)) continue;
     float dx = route_[0] - body_.x, dy = route_[1] - body_.y;
     if (i >= 8 || dx * body_.fx + dy * body_.fy > -0.2f * std::hypot(dx, dy)) return true;
   }
@@ -3413,6 +3461,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   ArtifactJob job = come ? ArtifactJob::None : artifact_work(now, work);
   if (job == ArtifactJob::Bring) flee = hunt = false;
   if (escort_ && hunt && !direct && !guards(q, now)) hunt = false;
+  if (no_compass_ && hunt && !direct && !looks_for(prey, q, now)) hunt = false;
   if (job != ArtifactJob::None && hunt && !direct) {
     // Beside our own artifact the compass is no help: only a target we can see, or just saw.
     const float* home = artifact(true)->home;
@@ -3818,7 +3867,7 @@ bool Peer::go_climb(uint64_t now, const float* away_from, const float* toward) {
   for (auto& c : learned_climbs(climb_dir_)) {
     if (auto t = taken.find(c.get()); t != taken.end() && now - t->second < 120000) continue;
     float d = std::hypot(c->from[0] - body_.x, c->from[1] - body_.y);
-    if (d > near_by) continue;
+    if (d > near_by || (no_compass_ && !(area_.has(c->from[0], c->from[1]) && area_.has(c->to[0], c->to[1])))) continue;
     if (toward) {
       float s = (d + std::hypot(c->to[0] - toward[0], c->to[1] - toward[1])) * 1.2f / kWalkPace + float(c->ms()) / 1000;
       if (s < best_s) best_s = s, best = c;
@@ -4723,6 +4772,7 @@ bool Peer::nav_breaker(const float* from) {
     if (!b || !b->world || (b->closed_at && now_ - b->closed_at < 2 * kShutMs)) continue;
     float d = std::hypot(b->x - me[0], b->y - me[1]);
     // Only one we reach well before whoever is after us.
+    if (no_compass_ && !area_.has(b->x, b->y, -2)) continue;  // those at the edge lead out of the area
     if (d < 3 || d > top || d + 3 > std::hypot(b->x - from[0], b->y - from[1])) continue;
     top = d, best = b;
   }

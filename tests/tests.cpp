@@ -397,6 +397,11 @@ static void test_bot_move() {
     // Assassinate: a player locked a civilian. The list is good, with no player hunted (live run 2026-12-26).
     cl = read_contracts(acr::bots::unhex("c3400040005200804030014e01000180"));
     CHECK(cl.ok && !cl.guessed && cl.list.empty());
+    // Deathmatch: the area grows with every place somebody was at.
+    acr::bots::PlayArea area;
+    for (float p : {0.0f, 10.0f, 20.0f}) area.add(p, 0);
+    CHECK(!area.known() && area.add(20, 10) && area.known() && area.add(0, 10) && !area.add(5, 5));
+    CHECK(area.hull().size() == 8 && area.has(19, 9) && area.has(21, 5) && !area.has(23, 5) && !area.has(10, 1, -2) && area.has(10, 5, -2));
     // Escort, 2026-12-26: the Deck hunts two VIPs, civilians of the host, and the host's player hunts the Deck.
     cl = read_contracts(acr::bots::unhex("c6c000c000400040800040c0010040300140407001570000019740000180"));
     CHECK(cl.ok && !cl.guessed && cl.list.size() == 1 && cl.vips.size() == 2 && cl.vips[0].first == 0x05c00101 &&

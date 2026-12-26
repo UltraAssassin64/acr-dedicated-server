@@ -19,6 +19,7 @@
 #include "bots/skill.h"
 #include "bots/link.h"
 #include "bots/move.h"
+#include "bots/nav.h"
 #include "bots/navgraph.h"
 #include "net/socket.h"
 #include "prudp/packet.h"
@@ -308,6 +309,14 @@ class Peer {
   uint32_t stalked_ = 0;            // taken for a player, not locked yet
   void lock_tick(uint64_t now);
   Sighting sight(uint32_t player, const float* at) const;
+  // Deathmatch: no compass tells where the target is, it has to be seen
+  bool no_compass_ = false;
+  uint32_t sought_ = 0;             // whom last_seen_ is about
+  uint64_t last_seen_at_ = 0;       // 0 = not seen yet, or it is no longer there
+  float last_seen_[3] = {0, 0, 0};
+  bool looks_for(uint32_t prey, float* q, uint64_t now);
+  static PlayArea area_;            // learned from where real players are; unknown in the other modes
+  void learn_area();
   // Corruption: the corrupted hunt the clean and wear the Count; who is caught joins them till the round ends
   bool corruption_ = false, corrupted_ = false;
   uint8_t worn_ = 0;                // the character our body was last built with

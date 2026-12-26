@@ -77,6 +77,7 @@ RUNS = {
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "finds a target by itself in Assassinate": ({"FIGHT": "kill", "RUNNER": "1", "ASSASSIN": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "looks for its target without a compass": ({"FIGHT": "kill", "RUNNER": "1", "NOCOMPASS": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "wears the Count once corrupted, and its own character in the next round": ({"CORRUPT": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "kills both VIPs": ({"TEAM": "1", "ESCORT": "kill", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "walks with a VIP of its team": ({"TEAM": "1", "ESCORT": "guard", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -296,7 +297,7 @@ LEDGE_CLIMB = SAVED_CLIMB.replace("at 2000", "at 4000").replace(" 2500 ", " 5000
 
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
-    longer = 12 if "CLIMBER" in env or "SAVED" in env or env.get("BREAKERS") == "shut" else 0
+    longer = 12 if env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or env.get("BREAKERS") == "shut" else 0
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
@@ -336,7 +337,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else "bot mode 7" if "ESCORT" in env else "bot mode 16" if "CORRUPT" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else "bot mode 7" if "ESCORT" in env else "bot mode 16" if "CORRUPT" in env else "bot mode 9" if "NOCOMPASS" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -486,7 +487,7 @@ def check_abilities(log, env):
             hits = [a for _, a in calls(129) if a[14:18] == b"\x9a\x99\x59\x3f"]
             if not hits or any(a[18] != 1 or mm.u32(a, 19) != 0x05c00001 for a in hits):
                 out["should have muted its pursuer: %s" % uses] = 1
-        elif "MUTED" not in env and "USED" not in env and "ASSASSIN" not in env and env["SET"] != "ghost" and not clouds[18]:
+        elif "MUTED" not in env and "USED" not in env and "ASSASSIN" not in env and "NOCOMPASS" not in env and env["SET"] != "ghost" and not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
@@ -795,6 +796,10 @@ def main():
                 said = [m[6:].hex() for _, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] in (0x8d, 0x8e)]
                 if said[:3] != ["8d000000000100c00500", "8d0100c0050000000000", "8e0100c00500"]:
                     problems["should have locked the runner: %s" % said] = 1
+            if "NOCOMPASS" in env:
+                with open(os.path.join(tmp, str(n), "server.txt"), errors="replace") as f:
+                    if "sees its target 05c00001" not in f.read():
+                        problems["never saw its target"] = 1
             if "CORRUPT" in env:
                 worn = [(ms, m[7]) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] == 0x89]
                 points = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 75 and m[23] == 0x2a]

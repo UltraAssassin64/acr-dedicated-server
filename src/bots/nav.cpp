@@ -521,12 +521,58 @@ bool NavMap::on_main(float x, float y, float z) const {
   return t >= 0 && wcomp_[t] == main_walk_;
 }
 
+void NavMap::limit(const PlayArea& area) {
+  w_.off.clear();
+  if (!g_ || !area.known()) return;
+  w_.off.resize(g_->tris);
+  for (int t = 0; t < g_->tris; t++) w_.off[t] = !area.has(g_->c[t * 3], g_->c[t * 3 + 1]);
+}
+
+bool PlayArea::add(float x, float y) {
+  if (known() && has(x, y, 0)) return false;
+  // Andrew's hull over the corners so far and the new point.
+  std::vector<std::pair<float, float>> p;
+  for (size_t i = 0; i + 1 < hull_.size(); i += 2) p.push_back({hull_[i], hull_[i + 1]});
+  p.push_back({x, y});
+  std::sort(p.begin(), p.end());
+  p.erase(std::unique(p.begin(), p.end()), p.end());
+  std::vector<std::pair<float, float>> h;
+  for (int pass = 0; pass < 2; pass++) {
+    size_t from = h.size();
+    for (auto& q : p) {
+      while (h.size() >= from + 2) {
+        auto &a = h[h.size() - 2], &b = h.back();
+        if ((b.first - a.first) * (q.second - a.second) - (b.second - a.second) * (q.first - a.first) > 0) break;
+        h.pop_back();
+      }
+      h.push_back(q);
+    }
+    h.pop_back();
+    std::reverse(p.begin(), p.end());
+  }
+  if (p.size() < 3) h.assign(p.begin(), p.end());
+  hull_.clear();
+  for (auto& q : h) hull_.push_back(q.first), hull_.push_back(q.second);
+  return true;
+}
+
+bool PlayArea::has(float x, float y, float room) const {
+  const size_t n = hull_.size() / 2;
+  for (size_t i = 0; i < n; i++) {  // counter-clockwise: inside is to the left of every edge
+    const float *a = &hull_[i * 2], *b = &hull_[(i + 1) % n * 2];
+    float dx = b[0] - a[0], dy = b[1] - a[1], l = std::hypot(dx, dy);
+    if (dx * (y - a[1]) - dy * (x - a[0]) < -room * l) return false;
+  }
+  return n >= 3;
+}
+
 bool NavMap::random_point(uint32_t& seed, float* out, bool roofs) const {
   if (!g_ || main_walk_ < 0) return false;
   for (int tries = 0; tries < 2000; tries++) {
     seed = seed * 1664525u + 1013904223u;
     int t = int((seed >> 8) % uint32_t(g_->tris));
     if (roofs ? g_->comp[t] != g_->main_comp : wcomp_[t] != main_walk_) continue;
+    if (int(w_.off.size()) == g_->tris && w_.off[t]) continue;
     out[0] = g_->c[t * 3], out[1] = g_->c[t * 3 + 1], out[2] = g_->c[t * 3 + 2];
     if (tries < 1000 && nav_clearance(g_.get(), out[0], out[1], out[2], kNavRoom) < kNavRoom - 0.01f) continue;
     return true;
