@@ -605,6 +605,52 @@ std::vector<NavHop> find_leaps(const NavGraph& g, const Solids& s, const std::ve
   return out;
 }
 
+namespace {
+
+struct Place {
+  int t;
+  float at[3];
+};
+
+// The best places to stand within `far` metres: one per level.
+std::vector<Place> stand_places(const NavGraph& g, const float* c, float near, float far, float below, float above, const std::function<bool(const float*)>& good) {
+  std::vector<Place> found;
+  std::vector<float> score;
+  for (int r = 0; r < 24; r++)
+    for (float d = near; d <= far; d += 0.5f) {
+      float x = c[0] + std::cos(float(r) * 0.2618f) * d, y = c[1] + std::sin(float(r) * 0.2618f) * d;
+      for (float z = c[2] - below; z <= c[2] + above; z += 1.0f) {
+        Place p{nav_locate(&g, x, y, z, 0.6f, false), {x, y, 0}};
+        if (p.t < 0) continue;
+        p.at[2] = nav_height_in(&g, p.t, x, y);
+        if (p.at[2] < c[2] - below || p.at[2] > c[2] + above || nav_clearance(&g, x, y, p.at[2], 0.3f) < 0.25f || !good(p.at)) continue;
+        float cost = std::fabs(d - 2) + std::fabs(p.at[2] - c[2]) * 0.3f;
+        size_t i = 0;
+        while (i < found.size() && std::fabs(found[i].at[2] - p.at[2]) > 1.5f) i++;
+        if (i == found.size()) found.push_back(p), score.push_back(cost);
+        else if (cost < score[i]) found[i] = p, score[i] = cost;
+      }
+    }
+  return found;
+}
+
+// Room for a body along a way given by its feet.
+bool open_way(const Solids& s, const float* a, const float* b) {
+  for (float up : {0.5f, 1.5f}) {
+    float p[3] = {a[0], a[1], a[2] + up}, q[3] = {b[0], b[1], b[2] + up};
+    if (s.hit(p, q)) return false;
+  }
+  return true;
+}
+
+// A jump or a fall from a to b: up a little first, down at the end.
+bool open_arc(const Solids& s, const float* a, const float* b) {
+  float top[3] = {(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, std::max(a[2], b[2]) + 0.4f}, first[3] = {a[0], a[1], a[2] + 0.3f}, last[3] = {b[0], b[1], b[2] + 0.3f};
+  return open_way(s, first, top) && open_way(s, top, last);
+}
+
+}  // namespace
+
 std::vector<NavHop> find_lanterns(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& lanterns, const std::vector<Hold>& holds) {
   std::vector<NavHop> out;
   struct Side {
@@ -612,44 +658,11 @@ std::vector<NavHop> find_lanterns(const NavGraph& g, const Solids& s, const std:
     NavGrab in, off;  // the beam's edge towards the lantern and the one away from it, both as one touches them
     bool any = false;
   };
-  struct Place {
-    int t;
-    float at[3];
-  };
-  // The best places to stand within `far` metres: one per level.
   auto places = [&](const float* c, float near, float far, float below, float above, const std::function<bool(const float*)>& good) {
-    std::vector<Place> found;
-    std::vector<float> score;
-    for (int r = 0; r < 24; r++)
-      for (float d = near; d <= far; d += 0.5f) {
-        float x = c[0] + std::cos(float(r) * 0.2618f) * d, y = c[1] + std::sin(float(r) * 0.2618f) * d;
-        for (float z = c[2] - below; z <= c[2] + above; z += 1.0f) {
-          Place p{nav_locate(&g, x, y, z, 0.6f, false), {x, y, 0}};
-          if (p.t < 0) continue;
-          p.at[2] = nav_height_in(&g, p.t, x, y);
-          if (p.at[2] < c[2] - below || p.at[2] > c[2] + above || nav_clearance(&g, x, y, p.at[2], 0.3f) < 0.25f || !good(p.at)) continue;
-          float cost = std::fabs(d - 2) + std::fabs(p.at[2] - c[2]) * 0.3f;
-          size_t i = 0;
-          while (i < found.size() && std::fabs(found[i].at[2] - p.at[2]) > 1.5f) i++;
-          if (i == found.size()) found.push_back(p), score.push_back(cost);
-          else if (cost < score[i]) found[i] = p, score[i] = cost;
-        }
-      }
-    return found;
+    return stand_places(g, c, near, far, below, above, good);
   };
-  // Room for a body along a way given by its feet.
-  auto open = [&](const float* a, const float* b) {
-    for (float up : {0.5f, 1.5f}) {
-      float p[3] = {a[0], a[1], a[2] + up}, q[3] = {b[0], b[1], b[2] + up};
-      if (s.hit(p, q)) return false;
-    }
-    return true;
-  };
-  // A jump or a fall from a to b: up a little first, down at the end.
-  auto arc = [&](const float* a, const float* b) {
-    float top[3] = {(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, std::max(a[2], b[2]) + 0.4f}, first[3] = {a[0], a[1], a[2] + 0.3f}, last[3] = {b[0], b[1], b[2] + 0.3f};
-    return open(first, top) && open(top, last);
-  };
+  auto open = [&](const float* a, const float* b) { return open_way(s, a, b); };
+  auto arc = [&](const float* a, const float* b) { return open_arc(s, a, b); };
   for (auto& l : lanterns) {
     float hands[3];
     lantern_hands(l, hands);
@@ -745,6 +758,57 @@ std::vector<NavHop> find_lanterns(const NavGraph& g, const Solids& s, const std:
         if (next[2] < low - 8 || !open(last, next)) break;
         std::copy(next, next + 3, last);
       }
+    }
+  }
+  return out;
+}
+
+std::vector<NavHop> find_poles(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& poles) {
+  std::vector<NavHop> out;
+  for (auto& p : poles) {
+    float hands[3], floor;
+    pole_hands(p, hands);
+    const float hang[3] = {hands[0], hands[1], hands[2] - kPoleBody};
+    // The body hangs free, not on the ground.
+    if (const int under = nav_locate(&g, hang[0], hang[1], hang[2], 0.8f, false); under >= 0) {
+      floor = nav_height_in(&g, under, hang[0], hang[1]);
+      if (floor > hang[2] - 0.5f && floor < hands[2]) continue;
+    }
+    for (float side : {1.0f, -1.0f}) {
+      const float d[2] = {-p.x[1] * side, p.x[0] * side};  // the way one swings
+      auto on = [&](const float* q) { return (q[0] - hands[0]) * d[0] + (q[1] - hands[1]) * d[1]; };
+      auto aside = [&](const float* q) { return std::fabs((q[1] - hands[1]) * d[0] - (q[0] - hands[0]) * d[1]); };
+      // Recorded jumps: 2.1 to 5.5 m, with the pole from 0.7 m below to 1.9 m above the feet.
+      const auto starts = stand_places(g, hands, 2.0f, 5.5f, 2.0f, 0.8f, [&](const float* q) {
+        if (on(q) > -1.9f || aside(q) > -0.35f * on(q)) return false;
+        const float near[3] = {hands[0] - d[0] * 0.5f, hands[1] - d[1] * 0.5f, hang[2] + 0.4f}, first[3] = {q[0], q[1], q[2] + 0.3f};
+        return open_way(s, first, near);
+      });
+      if (starts.empty()) continue;
+      // Recorded swings: up to 5.7 m on, from 1.1 m above the body to 3.6 m below it.
+      const auto ends = stand_places(g, hang, 2.0f, 6.0f, 5.0f, 1.0f, [&](const float* q) {
+        if (on(q) < 1.9f || aside(q) > 0.35f * on(q)) return false;
+        const float time = pole_swing_time(hands, q);
+        float last[3] = {hang[0], hang[1], hang[2]};
+        for (float t = kPoleWind + 0.1f; t < time - 0.05f; t += 0.1f) {
+          float next[3];
+          pole_swing_place(t, hands, q, next);
+          if (!open_way(s, last, next)) return false;
+          std::copy(next, next + 3, last);
+        }
+        return true;
+      });
+      for (auto& a : starts)
+        for (auto& b : ends) {
+          if (nav_walkable(&g, a.at, b.at)) continue;
+          NavHop h;
+          h.kind = NavHop::Pole, h.a = a.t, h.b = b.t;
+          std::copy(a.at, a.at + 3, h.from), std::copy(b.at, b.at + 3, h.to);
+          std::copy(d, d + 2, h.wall);
+          h.lift = p.id;
+          std::copy(p.at, p.at + 3, h.lift_at), std::copy(p.x, p.x + 2, h.lift_x);
+          out.push_back(h);
+        }
     }
   }
   return out;

@@ -46,6 +46,7 @@ RUNS = {
     "climbs along an edge to where it goes on up": ({"FIGHT": "kill", "BUILDING": "side", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs down from a roof and drops": ({"FIGHT": "kill", "BUILDING": "down", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "swings round a corner lantern": ({"FIGHT": "kill", "BUILDING": "turn", "HOST_AT": "2,24,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "swings on a pole": ({"FIGHT": "kill", "BUILDING": "pole", "HOST_AT": "16,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "jumps far past a corner lantern": ({"FIGHT": "kill", "BUILDING": "far", "HOST_AT": "7,26,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps up a wall": ({"FIGHT": "kill", "BUILDING": "leap", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "finds the way round walls": ({"FIGHT": "kill", "BUILDING": "walls", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -143,6 +144,10 @@ def add_building(path, kind):
             tri = lambda x, y: 2 * (int((y + 60) // 4) * 30 + int((x + 60) // 4)) + ((y + 60) % 4 > (x + 60) % 4)
             f.write("hop 6 %d %d 5.6 0 8 14.5 1 0 1 0 a47f6e75 12.5 1 0 0 -1 6 0 8\n" % (first + 0, tri(14.5, 1)))
             return
+        if kind == "pole":  # sticks out from the north 3.5 m past the roof's east side, 9 m up: the only way down
+            tri = lambda x, y: 2 * (int((y + 60) // 4) * 30 + int((x + 60) // 4)) + ((y + 60) % 4 > (x + 60) % 4)
+            f.write("hop 10 %d %d 5.6 0.5 8 14.5 0.5 0 1 0 97f07fba 9 1.7 9 0 -1\n" % (first, tri(14.5, 0.5)))
+            return
         if kind in ("turn", "far"):
             tri = lambda x, y: 2 * (int((y + 60) // 4) * 30 + int((x + 60) // 4)) + ((y + 60) % 4 > (x + 60) % 4)
             x, y = (2.5, 10) if kind == "turn" else (7, 17.7)
@@ -192,7 +197,7 @@ def check_building(log, env):
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
         if env["BUILDING"] != "walls":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay", "down", "turn", "far") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay", "down", "turn", "far", "pole") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
@@ -205,6 +210,14 @@ def check_building(log, env):
         want = [("2e0001", "0434", -14), ("090002", "0a29", -11), ("730003", "0a29", 0), ("370001", "060b", 16), ("080000", "1802", 24), ("1d0001", "180f", 30), ("080000", "1811", 35)]
         if len(got) != 7 or any(g[:2] != w[:2] or abs(g[2] - w[2]) > (1 if i < 5 else 7) for i, (g, w) in enumerate(zip(got, want))):
             out["a leap of faith goes differently: %s" % got] = 1
+        return out
+    if env["BUILDING"] == "pole":
+        steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (21, 22)]
+        off = next((i for i, (_, a) in enumerate(steps) if a[12:16].hex() == "04470261"), 0)
+        got = [((a[13:17] if len(a) > 25 and a[13:17].hex() in ("10659202", "600c3e02") else a[12:16]).hex(), round((ms - steps[off][0]) / 100)) for ms, a in steps[off:off + 5]]
+        want = [("04470261", 0), ("10659202", 6), ("600c3e02", 8), ("07300f60", 8), ("060a0e08", 21)]
+        if len(got) != 5 or any(g[0] != w[0] or abs(g[1] - w[1]) > 2 for g, w in zip(got, want)):
+            out["a pole swing goes differently: %s" % got] = 1
         return out
     if env["BUILDING"] in ("turn", "far"):
         # Recorded: the same, from the grab on.

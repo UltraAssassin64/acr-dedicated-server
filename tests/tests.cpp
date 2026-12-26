@@ -986,6 +986,30 @@ static bool like(const std::vector<uint8_t>& a, const char* recorded, std::initi
   return true;
 }
 
+// A jump to a swing pole and a swing off it against the recorded ones. The hands were elsewhere on it then.
+static void test_pole() {
+  using namespace acr::bots;
+  const float in[2] = {-1, 0}, back[2] = {1, 0};
+  const HayPlace pole{0x97f07fba, {-36.95f, 157.75f, 13.2f}, {0, -1}};
+  auto a = pole_jump(pole, in, true);
+  auto b = acr::bots::unhex("0a070767000515ebd113c29a8d1c4313335341b529b93f0054383d0000803500007e7f0000007e0020108000000000ba7ff097168000000015"
+             "000000000000000000000000000000000000000000000000000000000000000000010100000000000000000016000000800000");
+  CHECK(a.size() == b.size());
+  std::fill(a.begin() + 7, a.begin() + 31, 0), std::fill(b.begin() + 7, b.begin() + 31, 0);
+  for (size_t i = 0; i < a.size() && i < b.size(); i++) CHECK(std::abs(int(int8_t(a[i])) - int(int8_t(b[i]))) <= 1);
+  a = pole_catch(pole, in), b = acr::bots::unhex("106592020000001f00000000000000803f00ffffffff0000000052154f3e91f1273d380480000000007fae0004000100007f00ba7ff09705720004000100007f00ba7ff097054d001dd70001080000");
+  CHECK(a.size() == b.size() && a[36] == 0x81);
+  auto s16 = [](const std::vector<uint8_t>& v, size_t i) { return int(int16_t(v[i] | v[i + 1] << 8)); };
+  CHECK(a.size() > 60 && std::abs(s16(a, 30) - s16(b, 30)) <= 2 && std::abs(s16(a, 32) - s16(b, 32)) <= 2 && std::abs(s16(a, 34) - s16(b, 34)) <= 3);
+  CHECK(s16(a, 42) - s16(a, 56) == 60 && s16(b, 42) - s16(b, 56) == 60 && a[49] == 0x7f && std::equal(a.begin() + 51, a.begin() + 55, b.begin() + 51));
+  a = pole_catch(pole, back);
+  CHECK(s16(a, 42) - s16(a, 56) == -60 && a[49] == 0x81);
+  const float to[3] = {-21.5601f, 157.1165f, 8.3950f};
+  a = pole_swing(to), b = acr::bots::unhex("07300f60007b14acc1d41e1d43a85106410000000000000000000000000000000000000000000101010000000000000000010000000000"
+                                       "00000000000000000000000000000000000000000000000000000000000000010100000000000000000000000080");
+  CHECK(a.size() == b.size() && std::equal(a.begin() + 17, a.end(), b.begin() + 17));
+}
+
 // Corner lanterns against the recorded ones, all round the same corner.
 static void test_lantern() {
   using namespace acr::bots;
@@ -1589,6 +1613,7 @@ int main() {
   test_levels();
   test_leap();
   test_lantern();
+  test_pole();
   test_learned();
   test_climbs();
   test_tidy_climb();

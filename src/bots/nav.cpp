@@ -334,7 +334,7 @@ bool NavMap::parse(const std::string& text) {
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
-      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Far) continue;
+      if (!(s >> kind >> h.a >> h.b >> h.from[0] >> h.from[1] >> h.from[2] >> h.to[0] >> h.to[1] >> h.to[2] >> h.wall[0] >> h.wall[1]) || kind < 0 || kind > NavHop::Pole) continue;
       h.kind = uint8_t(kind);
       if (h.by_object() && !(s >> std::hex >> h.lift >> std::dec >> h.lift_at[0] >> h.lift_at[1] >> h.lift_at[2] >> h.lift_x[0] >> h.lift_x[1])) continue;
       if (h.kind == NavHop::Leap && !(s >> h.beam[0] >> h.beam[1] >> h.beam[2])) continue;

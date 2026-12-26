@@ -37,9 +37,9 @@ struct NavPlace {
 struct NavHop {
   // Up a low step, running up a wall, down, over a gap, from hold to hold, on a lift's rope, off a beam into hay, over
   // the edge and down from hold to hold until one can drop, onto a beam and round a corner lantern to the next beam and off
-  // it, or past the lantern in one long jump.
-  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap, Down, Turn, Far };
-  bool by_object() const { return kind == Lift || kind == Leap || kind == Turn || kind == Far; }
+  // it, or past the lantern in one long jump, or to a pole, and with a swing off it on the other side.
+  enum Kind : uint8_t { Step, Run, Drop, Jump, Climb, Lift, Leap, Down, Turn, Far, Pole };
+  bool by_object() const { return kind == Lift || kind == Leap || kind == Turn || kind == Far || kind == Pole; }
   uint8_t kind = Step;
   int a = -1, b = -1;  // the triangles
   float from[3] = {}, to[3] = {};
@@ -759,6 +759,7 @@ inline float nav_hop_metres(const NavHop& p) {
     return across + (1.5f + 1.07f * float(p.grabs.size() - 1) + std::sqrt(std::max(0.0f, p.grabs.back().at[2] - 1.1f - p.to[2]) / 9)) * 4.5f;
   if ((p.kind == NavHop::Turn || p.kind == NavHop::Far) && p.grabs.size() > 1) return (p.kind == NavHop::Turn ? 4.6f : 4.0f) * 4.5f + high;
   if (p.kind == NavHop::Lift) return across + 2.6f * 4.5f;
+  if (p.kind == NavHop::Pole) return (2.1f + std::max(0.0f, high) / 8) * 4.5f;
   if (p.kind == NavHop::Leap) return (3.2f + std::sqrt(std::max(0.0f, high) / 6)) * 4.5f;  // over the beam, the fall, the hay and out of it
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);
 }

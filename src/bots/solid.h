@@ -77,6 +77,9 @@ std::vector<NavHop> find_leaps(const NavGraph& g, const Solids& s, const std::ve
 // Corner lanterns: from a place near a beam onto it, round the corner to the next beam and off that, or straight on.
 std::vector<NavHop> find_lanterns(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& lanterns, const std::vector<Hold>& holds);
 
+// Swing poles: from a place to jump at one, and with a swing to a place on its other side.
+std::vector<NavHop> find_poles(const NavGraph& g, const Solids& s, const std::vector<HayPlace>& poles);
+
 // Per triangle, whether one gets there from the largest part of the map, on foot and over the hops.
 std::vector<bool> nav_reached(const NavGraph& g, const std::vector<NavHop>& hops);
 

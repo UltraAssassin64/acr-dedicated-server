@@ -67,4 +67,29 @@ std::vector<uint8_t> lantern_grab(const HayPlace& lantern, const float* from, bo
 std::vector<uint8_t> lantern_leave(const float* aim, const float* on);                        // type 1
 std::vector<uint8_t> lantern_far(const HayPlace& lantern, const float* from, const float* in);  // type 1
 
+// ---- swing pole ----
+//
+// A pole sticks 2 m or more out of a wall. One jumps at it, catches it with both hands, hangs below it for a moment and
+// swings off on the other side. From four recorded catches and five swings. HayPlace = the pole: its first axis points
+// away from the wall.
+
+constexpr float kPoleOut = 1.2f;    // where the hands are, along it; recorded 0.88 to 1.45 m
+constexpr float kPoleBody = 2.39f;  // the body hangs this far below them
+constexpr float kPoleHang = 0.19f;  // seconds from the catch to the swing, at least
+constexpr float kPoleWind = 0.22f;  // and from telling of the swing until the body moves
+
+void pole_hands(const HayPlace& pole, float* out);
+float pole_jump_time(const float* from, const float* hands);
+float pole_swing_time(const float* hands, const float* to);  // from telling of the swing to the ground
+// Where the body is `t` seconds after the jump, and after telling of the swing.
+void pole_jump_place(float t, const float* from, const float* hands, float* out);
+void pole_swing_place(float t, const float* hands, const float* to, float* out);
+
+// Type 1; in = the way one jumps. Recorded only from the edge of a beam just touched. From a run it is put together from
+// that and from the jump at a beam (beam_jump), which begins with the same animation: a guess.
+std::vector<uint8_t> pole_jump(const HayPlace& pole, const float* in, bool from_edge);
+std::vector<uint8_t> pole_catch(const HayPlace& pole, const float* in);  // RMC 22, after the number
+std::vector<uint8_t> pole_hang();                                        // the same
+std::vector<uint8_t> pole_swing(const float* to);                        // type 1
+
 }  // namespace acr::bots

@@ -4245,7 +4245,62 @@ void Peer::lantern_hop(float t) {
   hop_.reset();
 }
 
+// A message for the climbing part of a move (S2C_TransitionToLedgeClimb).
+std::vector<uint8_t> Peer::ledge_message(const std::vector<uint8_t>& state) {
+  std::vector<uint8_t> a;
+  put32(a, uint32_t(session_time(now_) * 1000.0f));
+  put32(a, 0);
+  uint32_t hit;
+  std::memcpy(&hit, &hit_time_, 4);
+  put32(a, hit);
+  a.push_back(transitions_++);
+  a.insert(a.end(), state.begin(), state.end());
+  transition_at_ = session_time(now_);
+  return rmc_call(0x807, player_, 22, a);
+}
+
+// A jump at a pole, a moment of hanging, and a swing off it, message for message as recorded.
+void Peer::pole_hop(float t) {
+  const NavHop& p = *hop_;
+  const HayPlace pole{p.lift, {p.lift_at[0], p.lift_at[1], p.lift_at[2]}, {p.lift_x[0], p.lift_x[1]}};
+  float hands[3];
+  pole_hands(pole, hands);
+  const float caught = pole_jump_time(p.from, hands), off = caught + kPoleHang, land = off + pole_swing_time(hands, p.to);
+  size_t n = 0;
+  auto say = [&](float when, const std::function<std::vector<std::vector<uint8_t>>()>& what) {
+    if (hop_said_ == n && t >= when) hop_said_++, send_msgs(what());
+    n++;
+  };
+  say(0, [&]() -> std::vector<std::vector<uint8_t>> {
+    use_lift(p.lift, now_);
+    return {rmc_call(0x3007, player_, 41, unhex("010001")), transition(1, session_time(now_), pole_jump(pole, p.wall, false))};
+  });
+  say(caught, [&]() -> std::vector<std::vector<uint8_t>> { return {ledge_message(pole_catch(pole, p.wall))}; });
+  say(off, [&]() -> std::vector<std::vector<uint8_t>> {
+    auto hang = ledge_message(pole_hang());
+    return {hang, transition(1, session_time(now_), pole_swing(p.to))};
+  });
+  say(land, [&]() -> std::vector<std::vector<uint8_t>> {
+    return {rmc_call(0x3007, player_, 41, unhex("010081")), transition(1, session_time(now_), unhex("060a0e08000900000000000000"))};
+  });
+  body_.speed = body_.beam_speed = 0;
+  body_.gait = 0x08;
+  body_.fx = p.wall[0], body_.fy = p.wall[1];
+  hop_beam_ = false, hop_air_ = t < land;
+  if (t < off) pole_jump_place(t, p.from, hands, &body_.x);
+  else pole_swing_place(t - off, hands, p.to, &body_.x);
+  if (t < land + 0.3f) return;
+  std::copy(p.to, p.to + 3, &body_.x);
+  leaping_ = hop_air_ = false;
+  hop_.reset();
+}
+
 void Peer::hop_step(float dt) {
+  if (hop_->kind == NavHop::Pole) {
+    leap_s_ += dt;
+    pole_hop(leap_s_);
+    return;
+  }
   if (hop_->kind == NavHop::Leap) {
     leap_s_ += dt;
     leap_hop(leap_s_);

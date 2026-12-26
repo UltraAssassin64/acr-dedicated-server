@@ -276,6 +276,7 @@ void read_parkour(uint32_t cls, uint32_t id, const std::string& name, const std:
   m.dump += std::string("spot ") + (up > 12 ? "highlift" : up ? "lift" : kind) + " ";
   put(m.dump, "%.2f %.2f %.2f\n", v[12], v[13], v[14]);
   if (kind && kind == std::string("leap")) m.beams.push_back({id, {v[12], v[13], v[14]}, {v[0], v[1]}});
+  if (kind && kind == std::string("pole")) m.poles.push_back({id, {v[12], v[13], v[14]}, {v[0], v[1]}});
   if (!up) return;
   RopeLift l;
   l.id = id, l.up = float(up);
@@ -522,7 +523,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v9 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v10 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -695,10 +696,11 @@ static int add_levels(ForgeMap* m) {
   if (!all.parse(m->dump + roofs_text(roofs))) return 0;
   auto ways = [&](const NavGraph& g) {
     auto hops = find_hops(g, solids, m->holds), lifts = find_lifts(g, solids, m->lifts), leaps = find_leaps(g, solids, m->beams, m->hays);
-    auto lanterns = find_lanterns(g, solids, m->lanterns, m->holds);
+    auto lanterns = find_lanterns(g, solids, m->lanterns, m->holds), poles = find_poles(g, solids, m->poles);
     hops.insert(hops.end(), lifts.begin(), lifts.end());
     hops.insert(hops.end(), leaps.begin(), leaps.end());
     hops.insert(hops.end(), lanterns.begin(), lanterns.end());
+    hops.insert(hops.end(), poles.begin(), poles.end());
     return hops;
   };
   std::vector<bool> in = nav_reached(*all.graph(), ways(*all.graph()));

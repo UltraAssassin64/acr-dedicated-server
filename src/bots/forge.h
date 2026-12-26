@@ -25,6 +25,7 @@ struct ForgeMap {
   std::vector<RopeLift> lifts;
   std::vector<HayPlace> beams, hays;  // for leaps of faith: where they start and end
   std::vector<HayPlace> lanterns;     // at the corners of buildings
+  std::vector<HayPlace> poles;        // to swing on
   int shapes = 0, placed = 0, roofs = 0;
 };
 

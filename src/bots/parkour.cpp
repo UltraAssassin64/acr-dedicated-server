@@ -248,4 +248,81 @@ std::vector<uint8_t> lantern_far(const HayPlace& l, const float* from, const flo
   return m.b;
 }
 
+// ---- swing pole ----
+
+void pole_hands(const HayPlace& p, float* out) {
+  out[0] = p.at[0] + p.x[0] * kPoleOut, out[1] = p.at[1] + p.x[1] * kPoleOut, out[2] = p.at[2];
+}
+
+float pole_jump_time(const float* from, const float* hands) {
+  return std::max(0.44f, std::hypot(hands[0] - from[0], hands[1] - from[1]) / 6);
+}
+
+float pole_swing_time(const float* hands, const float* to) {
+  const float drop = std::max(0.0f, hands[2] - kPoleBody - to[2]);
+  return kPoleWind + std::max({0.4f, 0.15f + std::sqrt(drop / 7.4f), std::hypot(to[0] - hands[0], to[1] - hands[1]) / 6.8f});
+}
+
+void pole_jump_place(float t, const float* from, const float* hands, float* out) {
+  const float time = pole_jump_time(from, hands), f = std::max(0.0f, std::min(1.0f, t / time));
+  const float caught = hands[2] - 0.69f;  // the feet, when the hands touch it
+  for (int k = 0; k < 2; k++) out[k] = mix(from[k], hands[k], f);
+  out[2] = mix(from[2], caught, f) + 0.8f * f * (1 - f);
+  if (t > time) out[2] = mix(caught, hands[2] - kPoleBody, std::min(1.0f, (t - time) / kPoleHang));
+}
+
+void pole_swing_place(float t, const float* hands, const float* to, float* out) {
+  const float hang = hands[2] - kPoleBody, high = to[2] - hang;
+  const float f = std::max(0.0f, std::min(1.0f, (t - kPoleWind) / (pole_swing_time(hands, to) - kPoleWind)));
+  for (int k = 0; k < 2; k++) out[k] = mix(hands[k], to[k], f);
+  out[2] = hang + (high < 0 ? high * f * f : high * f) + (high < 0 ? 2.6f : 1.0f) * f * (1 - f);
+}
+
+std::vector<uint8_t> pole_jump(const HayPlace& p, const float* in, bool from_edge) {
+  float hands[3];
+  pole_hands(p, hands);
+  const float side = in[1] * p.x[0] - in[0] * p.x[1] > 0 ? -1.0f : 1.0f;  // which side of it one comes from
+  Bytes m;
+  if (from_edge) m.raw({0x0a, 0x07, 0x07, 0x67, 0, 5, 0x15});
+  else m.raw({0x04, 0x47, 0x02, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 0x80, 0});
+  m.at(hands[0], hands[1], hands[2]).at(kPoleOut, side * 0.05f, 0);
+  m.way(0, 0, 1).way(-p.x[1] * side, p.x[0] * side, 0).way(0, side, 0).raw({0x20, 0x10, 0x80, 0, 0, 0, 0}).id(p.id);
+  if (!from_edge) {
+    m.zeros(33).raw({1, 1}).zeros(9);
+    return m.b;
+  }
+  m.raw({0x16, 0x80, 0, 0, 0, 0x15}).zeros(33).raw({1, 1}).zeros(9).raw({0x16, 0, 0, 0, 0x80, 0, 0});
+  return m.b;
+}
+
+std::vector<uint8_t> pole_catch(const HayPlace& p, const float* in) {
+  float hands[3];
+  pole_hands(p, hands);
+  const float side = in[1] * p.x[0] - in[0] * p.x[1] > 0 ? -1.0f : 1.0f;
+  Bytes m;
+  auto cm = [&](float v) {
+    const uint16_t c = uint16_t(int16_t(std::lround(v * 100)));
+    m.raw({c & 0xff, c >> 8});
+  };
+  m.raw({0x10, 0x65, 0x92, 0x02, 0, 0, 0, 0x1f}).zeros(7).raw({0x80, 0x3f, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0x15, 0x44, 0x1a, 0x3e});
+  cm(hands[0]), cm(hands[1]), cm(hands[2] - kPoleBody + 0.01f);
+  m.way(in[0], in[1], 0).way(0, 0, 1);
+  for (float hand : {side * 0.3f, side * -0.3f}) {  // the left one first
+    cm(kPoleOut + hand), cm(side * 0.05f), cm(0);
+    m.way(0, side, 0).id(p.id).raw({5});
+  }
+  m.raw({0x4d}).zeros(8);
+  return m.b;
+}
+
+std::vector<uint8_t> pole_hang() {
+  return {0x60, 0x0c, 0x3e, 0x02, 0, 0, 0, 0x1a, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0x0d};
+}
+
+std::vector<uint8_t> pole_swing(const float* to) {
+  Bytes m;
+  m.raw({0x07, 0x30, 0x0f, 0x60, 0}).at(to[0], to[1], to[2]).zeros(21).raw({1, 1, 1}).zeros(8).raw({1}).zeros(36).raw({1, 1}).zeros(12).raw({0x80});
+  return m.b;
+}
+
 }  // namespace acr::bots

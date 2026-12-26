@@ -596,6 +596,8 @@ class Peer {
   void hop_step(float dt);
   void leap_hop(float t);
   void lantern_hop(float t);      // hop_step for a leap of faith
+  void pole_hop(float t);
+  std::vector<uint8_t> ledge_message(const std::vector<uint8_t>& state);
   bool hay_free(const NavHop& leap) const;
   static void use_lift(uint32_t lift, uint64_t now);
   static bool lift_free(uint32_t lift, uint64_t now);
