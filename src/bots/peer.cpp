@@ -4530,6 +4530,8 @@ bool Peer::nav_breaker(const float* from) {
     if (!nav_map().walk_route(at, p, out) || out.size() < 3) continue;
     float ox = out[0] - best->x, oy = out[1] - best->y, ol = std::max(0.1f, float(std::hypot(ox, oy)));
     if ((ix * ox + iy * oy) / (il * ol) < 0.3f) continue;
+    // Out on the other side: it doesn't close behind who only turns about in it.
+    if (best->h > 0 && breaker_side(*best, px, py) == breaker_side(*best, out[0], out[1])) continue;
     in.insert(in.end(), {at[0], at[1], at[2]});
     in.insert(in.end(), out.begin(), out.end());
     route_.swap(in);
