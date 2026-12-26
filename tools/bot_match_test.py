@@ -69,6 +69,8 @@ RUNS = {
     "poisons its target": ({"FIGHT": "kill", "SET": "poisoner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "shoots its target with the hidden gun": ({"FIGHT": "kill", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "mutes its pursuer": ({"FIGHT": "stun", "SET": "silencer", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "sends a decoy to its pursuer": ({"FIGHT": "stun", "SET": "illusionist", "CIVILIANS": "grid", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "runs after its target's decoy first": ({"FIGHT": "kill", "DECOYED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted, can't kill until it is over": ({"FIGHT": "kill", "MUTED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted for less long with the Resilience perk": ({"FIGHT": "kill", "MUTED": "1", "SET": "runner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "poisoned, dies later": ({"POISON": "1", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
@@ -307,8 +309,8 @@ def run(server, tmp, n, env, out):
         f.write("bot_near = %d\n" % (20 if "SAVED" in env or "BRING" in env or "ASSASSIN" in env else 40))  # near enough to the climb to get there in time
         if "FIGHT" in env or "BREAKERS" in env or "CLIMBER" in env or "TUCK" in env or "MAP" in env or "BUILDING" in env:
             f.write("bot_attack = on\nbot_navmesh = flat.txt\n")
-            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
-                100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50))
+            f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d%s\n" % (
+                100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50, " notice=0" if "DECOYED" in env else ""))
             flat_map(os.path.join(folder, "flat.txt"))
             if "PRIZE" in env:
                 with open(os.path.join(folder, "flat.txt"), "a") as f:
@@ -491,12 +493,22 @@ def check_abilities(log, env):
             hits = [a for _, a in calls(129) if a[14:18] == b"\x9a\x99\x59\x3f"]
             if not hits or any(a[18] != 1 or mm.u32(a, 19) != 0x05c00001 for a in hits):
                 out["should have muted its pursuer: %s" % uses] = 1
-        elif "MUTED" not in env and "USED" not in env and "ASSASSIN" not in env and "NOCOMPASS" not in env and env["SET"] != "ghost" and not clouds[18]:
+        elif env["SET"] == "illusionist":
+            sent = [(ms, mm.u32(a, 6)) for ms, a in calls(129) if a[:6].hex() == "08000101c005"]
+            told = [(ms, n, mm.u32(m, 11)) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u32(m, 11) >> 22 == 24 for n in [mm.u16(m, 15)] if n in (20, 63)]
+            if not sent or any(npc >> 22 != 24 or [n for at, n, to in told if to == npc and abs(at - ms) < 100] != [63, 20] for ms, npc in sent):
+                out["should have sent a civilian off as its decoy: %s, %s" % (uses, told)] = 1
+        elif "DECOYED" not in env and "MUTED" not in env and "USED" not in env and "ASSASSIN" not in env and "NOCOMPASS" not in env and env["SET"] != "ghost" and not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
             if 2308572799 not in [a for _, a in ons] or 2364408405 in done and faces != [0x48, 0x42, 0x48]:
                 out["should have left a tripwire bomb, and shown the other player's character and its own again: %s %s" % (uses, faces)] = 1
+    if "DECOYED" in env:
+        sent = next(ms for ms, who, m in log if who == "S" and m[0] == 18 and mm.u32(m, 1) == 0x060001f0)
+        tries = [ms - sent for ms, _ in calls(40)]
+        if not tries or tries[0] < 4000:
+            out["should have gone after the decoy before it killed its target: %s" % tries] = 1
     if "MUTED" in env:
         said = next((ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x07800001), None)
         tries = [ms for ms, _ in calls(40)]

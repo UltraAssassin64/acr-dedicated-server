@@ -23,6 +23,8 @@ class Crowd {
   size_t size() const { return all_.size(); }
   // Where one of them is. False = never told.
   bool find(uint32_t npc, uint64_t now, Passer* out) const;
+  // The nearest one within r metres of (x, y); 0 = none.
+  uint32_t nearest(float x, float y, float r, uint64_t now) const;
   // Those within r metres of (x, y).
   std::vector<Passer> near_to(float x, float y, float r, uint64_t now) const;
 

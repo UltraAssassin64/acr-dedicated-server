@@ -43,6 +43,15 @@ bool Crowd::find(uint32_t npc, uint64_t now, Passer* out) const {
   return true;
 }
 
+uint32_t Crowd::nearest(float x, float y, float r, uint64_t now) const {
+  uint32_t best = 0;
+  for (auto& [id, o] : all_) {
+    Passer p = guess(o, now);
+    if (float d = std::hypot(p.x - x, p.y - y); d <= r) r = d, best = id;
+  }
+  return best;
+}
+
 std::vector<Passer> Crowd::near_to(float x, float y, float r, uint64_t now) const {
   std::vector<Passer> out;
   for (auto& [id, o] : all_) {

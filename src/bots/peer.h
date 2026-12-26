@@ -552,6 +552,8 @@ class Peer {
   uint64_t costume_at_ = 0;               // when to change what our body looks like
   uint8_t costume_ = 0;                   // the character it wears then
   bool costume_on_ = false;               // a disguise, not our own
+  std::map<uint32_t, uint32_t> decoys_;   // players with a decoy out -> the civilian we follow instead; 0 = not fooled
+  uint32_t my_decoy_ = 0;
   std::map<uint32_t, bool> disguised_;    // players in a disguise now -> we fell for it
   std::set<uint32_t> closing_;            // players whose Closure is on now
   void on_knives(uint32_t user, float seconds);

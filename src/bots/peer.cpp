@@ -1116,6 +1116,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (counts && is_stun(hit)) stunned_[victim] = {now_, false};
         else if (counts) stunned_.erase(victim);
         if (counts) hidden_.erase(victim), vips_.erase(victim);
+        if (counts && my_decoy_ && victim == my_decoy_)
+          for (auto& a : abilities_)
+            if (a.info && a.info->id == kAbilityDecoy && a.off_at) a.off_at = now_, my_decoy_ = 0;
         if (counts) down_until_[victim] = now_ + (is_stun(hit) ? 9000 : 15000);
         if (attacker == player_ && victim == hit_victim_) {
           hit_open_ = false;
@@ -1584,7 +1587,7 @@ void Peer::forget_match() {
   host_target_ = my_target_ = contract_target_ = 0, contracts_ok_ = false, contracts_.clear(), target_check_at_ = 0;
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
-  clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear();
+  clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear(), decoys_.clear(), my_decoy_ = 0;
   teleport_step_ = 0, brought_ = false, bring_until_ = 0;
   throw_at_ = 0, knife_step_ = knifed_step_ = 0, dazed_until_ = dazzled_until_ = drops_at_ = muted_until_ = 0;
   gun_step_ = 0;
@@ -3494,6 +3497,12 @@ void Peer::nav_step(uint64_t now, float dt) {
   uint32_t prey = counter_ ? counter_ : finish_ ? finish_ : revive_ ? revive_ : contract_target_ ? contract_target_ : stalked_;
   bool direct = counter_ || finish_ || revive_;
   bool hunt = !flee && !come && (finish_ || player_pos(prey, q));
+  if (auto it = decoys_.find(prey); hunt && !direct && it != decoys_.end() && it->second) {
+    // Close to it everybody sees that it is only a civilian.
+    float w[3];
+    if (!player_pos(it->second, w) || std::hypot(w[0] - body_.x, w[1] - body_.y) < 2.5f) it->second = 0;
+    else std::copy(w, w + 3, q);
+  }
   // Killed or stunned: nothing to stand and wait for beside it.
   if (auto d = down_until_.find(prey); hunt && !direct && d != down_until_.end() && now + 1500 < d->second) hunt = false;
   if (finish_) {
@@ -5615,6 +5624,9 @@ void Peer::use_abilities(uint64_t now) {
       // Before anybody chases us: a pursuer looks for somebody else, a target sees nobody it knows.
       if (hunter && !chaser_ && hd > 6) at = hunter, where = h;
       else if (hunting && !flees && !chaser_ && td > 8 && td < 25) at = contract_target_, where = t;
+    } else if (a.info->id == kAbilityDecoy) {
+      // Leads a pursuer away that is after us, with a civilian beside us.
+      if (hunter && hd > 3 && hd < 15 && crowd_.nearest(me[0], me[1], a.info->strength, now)) at = hunter, where = h;
     } else if (a.info->id == kAbilityMorph) {
       // Hides us among people who look the same.
       if (hunter && !chaser_ && hd > 4 && hd < 15) at = hunter, where = h;
@@ -5878,9 +5890,22 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
       if (Breaker* k = find_breaker(b)) k->closed_at = now, k->closed_by = player_;
   }
   if (id == kAbilityMute) use.now_s = session_time(now), use.players = near_enemies(a.info->strength);
+  if (id == kAbilityDecoy) {
+    use.npc = my_decoy_ = crowd_.nearest(body_.x, body_.y, a.info->strength, now);
+    if (!use.npc) return;
+  }
   a.ready_at = now + uint64_t(a.info->cooldown * 1000);
   a.off_at = now + a.info->on_ms;
-  std::vector<std::vector<uint8_t>> out{rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft))};
+  std::vector<std::vector<uint8_t>> out;
+  if (id == kAbilityDecoy) {
+    // The civilian is the host's: it is told to run, away from who is after us.
+    uint32_t from = chaser_;
+    for (auto& c : contracts_)
+      if (!from && c.second == player_) from = c.first;
+    out.push_back(rmc_call(0x587, use.npc, 63, unhex("330000008080")));
+    out.push_back(rmc_call(0x587, use.npc, 20, decoy_args(player_, from)));
+  }
+  out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft)));
   if (id == kAbilityClosure) out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kClosureSound, player_)));
   if (id == kAbilityTeleport) {
     teleport_step_ = 1, teleport_at_ = now + uint64_t(a.info->seconds * 1000);
@@ -5899,7 +5924,7 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
 void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
   std::vector<ActiveAbility> list;
   if (!read_active_abilities(ds2, &list)) return;
-  std::set<uint32_t> disguised, closing;
+  std::set<uint32_t> disguised, closing, decoys;
   for (auto& a : list) {
     if (a.user == player_) continue;
     if (a.id == kAbilityMute) {
@@ -5919,6 +5944,12 @@ void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
     } else if (a.id == kAbilityDisguise) {
       disguised.insert(a.user);
       if (!disguised_.count(a.user)) disguised_[a.user] = !roll(my_skill().notice);
+    } else if (a.id == kAbilityDecoy) {
+      decoys.insert(a.user);
+      if (decoys_.count(a.user)) continue;
+      bool fooled = a.npc && a.user == contract_target_ && !roll(my_skill().notice);
+      decoys_[a.user] = fooled ? a.npc : 0;
+      if (fooled) LOGI("[bot %s] runs after the decoy of %08x", cfg_.name.c_str(), a.user);
     } else if (a.id == kAbilityClosure) {
       closing.insert(a.user);
       if (closing_.count(a.user)) continue;
@@ -5928,6 +5959,7 @@ void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
     }
   }
   closing_ = closing;
+  for (auto it = decoys_.begin(); it != decoys_.end();) it = decoys.count(it->first) ? std::next(it) : decoys_.erase(it);
   for (auto it = disguised_.begin(); it != disguised_.end();) it = disguised.count(it->first) ? std::next(it) : disguised_.erase(it);
 }
 

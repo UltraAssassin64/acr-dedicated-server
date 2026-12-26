@@ -1440,6 +1440,11 @@ static void test_abilities() {
     std::vector<ActiveAbility> on;
     CHECK(read_active_abilities(bits, &on) && on.size() == 1 && on[0].id == kAbilityMute && on[0].user == user2 && on[0].players == mute.players && on[0].seconds == 1.5f);
   }
+  AbilityUse decoy;
+  decoy.npc = 0x0600012e;
+  CHECK(ability_args(kAbilityDecoy, true, user, decoy) == H("08000101c0052e010006aa0177460080e00280") && ability_args(kAbilityDecoy, false, user) == H("00002a0177460080e00280"));
+  CHECK(decoy_args(user, 0x05c00001) == H("8080e002c04030015740000008104000202fc03fffffffd52203f000") &&
+        decoy_args(user, 0x06000049) == H("8080e002d24000019740000008104000202fc03fffffffd52203f000"));
   CHECK(knife_hit_args(user) == H("341351e733333340000000400101c005") && knife_slow_args(user) == H("341351e70101c005"));
   CHECK(knife_slow_args(0) == H("0000000000000000") && ability_sound_args(kKnifeSound, victim) == H("07000100c005"));
   auto smoke = H("010001c031c644cb404020203800b9b9898819b9898800000808000000000cccc4c7fa93c0");

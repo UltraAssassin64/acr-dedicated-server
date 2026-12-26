@@ -71,13 +71,17 @@ struct AbilityUse {
   float now_s = 0;                 // Closure, Mute: session time
   std::vector<uint32_t> breakers;  // Closure: ids of the chase breakers it shuts
   std::vector<uint32_t> players;   // Mute: whom it hits
+  uint32_t npc = 0;                // Decoy: the civilian
 };
+// What the user of a decoy sends to the civilian that is to run for it (RMC 20): from whom it leads away.
+std::vector<uint8_t> decoy_args(uint32_t user, uint32_t from);
 // R2M_AbilityActivation (RMC 129).
 std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use = {}, int craft = 0);
 
 // The host's list of what is switched on right now, perks too (ds2 of the ability manager, without its header).
 struct ActiveAbility {
   uint32_t id = 0, user = 0;
+  uint32_t npc = 0;                // Decoy
   std::vector<uint32_t> breakers;  // Closure
   std::vector<uint32_t> players;   // Mute: whom it hits
   float seconds = 0, radius = 0, at = 0;  // Mute: how long, how far, and the session time it began

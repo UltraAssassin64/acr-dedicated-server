@@ -84,7 +84,7 @@ def skins_used(*picks,left=0):  # NetGameInfo's list of characters in use: (char
     return b"\x02"+struct.pack("<I",0x06400001)+b"\x02\x88"+struct.pack("<H",len(d))+d+b"\0"
 TAKEN=int(os.environ.get("TAKEN","0"),16)  # the host's own character
 SWAP=int(os.environ.get("SWAP","0"),16)    # what the bot gets instead of its pick
-CIVILIANS=[(r*math.cos(6.2832*(i+r/20)/n),r*math.sin(6.2832*(i+r/20)/n)) for r,n in ((7,18),(9.5,24)) for i in range(n)] if os.environ.get("CIVILIANS") else []
+CIVILIANS=[(x,y) for x in range(-44,45,8) for y in range(-44,45,8)] if os.environ.get("CIVILIANS")=="grid" else [(r*math.cos(6.2832*(i+r/20)/n),r*math.sin(6.2832*(i+r/20)/n)) for r,n in ((7,18),(9.5,24)) for i in range(n)] if os.environ.get("CIVILIANS") else []
 def npc_place(x,y,speed=0):  # 6 bits, u8 speed, s16 x, s16 y, 2 bits
     v=0x27
     for b in struct.pack("<Bhh",int(speed*40),round(x*100),round(y*100)): v=v<<8|b
@@ -280,6 +280,21 @@ def mute_tick(el):  # MUTED=1: a mute of 4 s hits the bot when it gets near its 
     data=struct.pack("<IIffffBI",2364408423,0x05c00001,4.0,6.0,100+el,0.85,1,0x05c00101)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
     rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
+decoy_at=[0.0]; DECOY_NPC=0x060001f0
+def decoy_tick(el):  # DECOYED=1: the host, the bot's target, has a decoy for 6 s, off the bot's way
+    if not hunted[0] or not bot_pos: return
+    if not decoy_at[0]:
+        decoy_at[0]=time.time(); print("DECOY")
+        rsend(b"\x12"+struct.pack("<II",DECOY_NPC,HOST)+b"\x02\x01"+npc_place(*decoy_place())+b"\0"*24)
+        data=struct.pack("<IIII",2364408404,0x05c00001,0x05c00001,DECOY_NPC)
+    elif decoy_at[0]>1 and time.time()-decoy_at[0]>6:
+        decoy_at[0]=1.0; print("DECOY over"); data=b""
+    else: return
+    bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1 if data else 0)+data)+"000000"
+    rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
+def decoy_place():  # as far away as 25 m to the side of the line from the bot to the host
+    dx,dy=fight_pos[0]-bot_pos[-1][0],fight_pos[1]-bot_pos[-1][1]; d=math.hypot(dx,dy) or 1
+    return bot_pos[-1][0]-dy/d*25,bot_pos[-1][1]+dx/d*25
 def active_closure(el):  # the ability manager's list with one entry
     data=struct.pack("<IIffB",2308572797,0x05c00001,5.0,100+el,len(ring))+b"".join(struct.pack("<I",breaker_id(i)) for i in range(len(ring)))
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
@@ -469,6 +484,7 @@ while time.time()<t_end:
             artifact_tick(el)
             if art_home: pos=(art_home[0][0]+(9 if art_home[0][0]>art_home[1][0] else -9),art_home[0][1],0.0)
         if os.environ.get("MUTED"): mute_tick(el)
+        if os.environ.get("DECOYED"): decoy_tick(el)
         if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
         if BREAKERS=="run" and not RUNNER: pos=(0.0,0.0,0.0)

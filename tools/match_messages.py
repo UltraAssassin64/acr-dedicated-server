@@ -26,7 +26,7 @@ LAYOUTS = """
 17 S2C_SetMoveReplicationMode on=u8
 18 C2S_SetSpawnState set=u8 station_index:index=u32
 19 OnSendToEntity
-20 OnSendDecoyToEntity
+20 OnSendDecoyToEntity user:t=ref from:t=ref k0:t=bit k1:t=bit k2:t=bit k3:t=bit k4:t=bit k5:t=bit a:t=u64 b:t=u64 c:t=u16 d:t=u8
 21 S2C_Transition hit:t=u32 state:transition=buf
 22 S2C_TransitionToLedgeClimb a:t=u64 b:t=u32 c:t=u8 d:t=climb
 23 S2C_TransitFromLedgeOrClimbToDieRagdoll

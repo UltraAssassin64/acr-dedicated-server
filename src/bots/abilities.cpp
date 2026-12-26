@@ -93,6 +93,10 @@ const AbilityInfo kStandard[][3] = {
     {{kAbilityMorph, "morph", 15, 60, 0, 3.2f, 480, 0},
      {kAbilityMorph, "morph", 15, 55, 0, 3.6f, 480, 0},
      {kAbilityMorph, "morph", 15, 45, 0, 4.0f, 480, 0}},
+    // seconds: how long it runs at most. The reach for the civilian is a guess; recorded: 1 to 4 m.
+    {{kAbilityDecoy, "a decoy", 5, 50, 10, 6, 10000, 0},
+     {kAbilityDecoy, "a decoy", 5, 45, 12, 6, 12000, 0},
+     {kAbilityDecoy, "a decoy", 5, 40, 15, 6, 15000, 0}},
     {{kAbilityTeleport, "teleport", 22, 90, 2.5f, 35, 21640, 0},
      {kAbilityTeleport, "teleport", 22, 80, 2.0f, 40, 21640, 0},
      {kAbilityTeleport, "teleport", 22, 75, 1.5f, 45, 21640, 0}},
@@ -152,6 +156,7 @@ static const Loadout kLoadouts[] = {
     {"Ghost", {kAbilityTeleport, kAbilityDisguise}, 1},
     {"Marksman", {kAbilityGun, kAbilityDisguise}, 3, true},
     {"Silencer", {kAbilityMute, kAbilityKnives}},
+    {"Illusionist", {kAbilityDecoy, kAbilitySmoke}, 2, true},
 };
 
 const Loadout* find_loadout(const std::string& name) {
@@ -230,6 +235,16 @@ int playing_level(int bot_level, int players_level) {
   return bot_level > 0 && players_level > 0 ? std::min(bot_level, players_level + 10) : bot_level;
 }
 
+std::vector<uint8_t> decoy_args(uint32_t user, uint32_t from) {
+  Writer w;
+  w.bit(true), w.u32(user), w.bit(true), w.u32(from);
+  // The rest was the same in both recordings; what it says isn't known.
+  static const uint8_t rest[] = {0x17, 0x40, 0x00, 0x00, 0x08, 0x10, 0x40, 0x00, 0x20, 0x2f, 0xc0, 0x3f, 0xff, 0xff, 0xff, 0xd5, 0x22, 0x03, 0xf0, 0x00};
+  for (int i = 5; i >= 0; i--) w.bit(rest[0] >> i & 1);
+  for (size_t i = 1; i < sizeof rest; i++) w.u8(rest[i]);
+  return w.out;
+}
+
 std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use, int craft) {
   Writer w;
   if (on && id == kAbilityKnives) {
@@ -248,6 +263,8 @@ std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const Abi
     w.f32(a->seconds), w.f32(a->strength), w.f32(use.now_s), w.f32(kMutedSpeed);
     w.u8(uint8_t(use.players.size()));
     for (uint32_t p : use.players) w.u32(p);
+  } else if (on && id == kAbilityDecoy) {
+    w.u16(8), w.u32(user), w.u32(use.npc);
   } else if (on && id == kAbilityPoison) {
     w.u16(4), w.f32(ability_info(id, craft)->seconds);
   } else {
@@ -273,7 +290,8 @@ bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAb
     if (a.id == kAbilityKnives) {
       r.at += 20 * 8;
     } else if (a.id == kAbilityDecoy) {
-      r.at += 8 * 8;
+      r.at += 4 * 8;
+      a.npc = r.u32();
     } else if (a.id == kAbilityPoison) {
       r.at += 4 * 8;
     } else if (a.id == kAbilityMute) {
