@@ -108,6 +108,9 @@ int nav_load(const std::string& file_or_folder);
 // again during a match: the map changes when the game names another one, or when the player has been on another
 // map's ground far more often (now = milliseconds).
 bool nav_select(float x, float y, float z, uint64_t now);
+// The same without a player's place, for a match without bots: only the map the host's game named. False if it
+// named none, or one we don't have.
+bool nav_select_named();
 // Goes up whenever another map becomes the current one.
 uint32_t nav_changes();
 // The world id the host's game gave for its map (with its chase breakers).

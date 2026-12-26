@@ -146,6 +146,17 @@ void nav_set_world(uint32_t world) {
   g_world = world;
 }
 
+bool nav_select_named() {
+  auto& v = maps();
+  if (!g_world) return false;
+  for (size_t i = 0; i < v.size(); i++)
+    if (v[i]->world() == g_world) {
+      nav_use(i, "the game says so");
+      return true;
+    }
+  return false;
+}
+
 bool nav_select(float x, float y, float z, uint64_t now) {
   auto& v = maps();
   if (v.empty()) return false;

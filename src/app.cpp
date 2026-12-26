@@ -962,6 +962,7 @@ std::string App::Impl::teleport_text(const std::string& query, uint32_t ip) {
 void App::Impl::teleport(const std::vector<std::string>& args) {
   static const char* usage = "tp <player|me> <x> <y> [height], tp <player|me> <lantern|leap|rope|pole|ladder|lift> <number> [roof], tp spots [kind], "
                              "tp tests, tp <player|me> next|again|test <number> [ground]";
+  if (peers.empty()) bots::nav_select_named();  // bots see for themselves which map it is
   bots::NavMap& map = bots::nav_map();
   auto lower = [](std::string s) {
     for (auto& c : s) c = (char)std::tolower((unsigned char)c);
@@ -1059,10 +1060,11 @@ void App::Impl::teleport(const std::vector<std::string>& args) {
     if (args.size() > 3 && lower(args[3]) == "roof") {
       const float at[3] = {s.x, s.y, s.z};
       if (!bots::roof_near(map, at, t.to)) {
-        LOGW("[tp] no roof known next to it");
-        return;
+        LOGW("[tp] no roof known next to it: going to the street below");
+        ok = map.nearest_main(s.x, s.y, s.z, t.to);
+      } else {
+        ok = true;
       }
-      ok = true;
     } else {
       ok = map.nearest_main(s.x, s.y, s.z, t.to);
     }
