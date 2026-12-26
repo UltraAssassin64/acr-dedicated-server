@@ -81,6 +81,7 @@ struct ContractList {
   };
   std::vector<Limited> limited;
   bool guessed = false;  // not the known layout; contracts picked out by pattern
+  uint32_t prize = 0;    // the artifact everybody is after (Steal the Artifact)
 };
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
@@ -281,6 +282,13 @@ class Peer {
   bool carrying() const;            // the enemy's artifact
   ArtifactJob artifact_work(uint64_t now, float* at);
   bool artifact_step(uint64_t now, ArtifactJob job, const float* at, float dt, bool* run);  // true: stands there for now
+  // Steal the Artifact
+  Prize prize_;
+  bool prize_placed_ = false;       // prize_.at is known: from the map file, or since somebody had it
+  uint64_t prize_asked_ = 0, prize_points_at_ = 0;
+  int prize_points_ = 0;
+  void on_prize(const Prize& p);
+  bool prize_step(uint64_t now, bool* run);
   // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.
   bool team_skin();
   float top_pace(uint64_t now) const;  // m/s at most: knives slow us down

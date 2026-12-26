@@ -41,4 +41,21 @@ struct ArtifactView {
 // and sends it home when it was dropped.
 ArtifactJob artifact_job(const ArtifactView& v);
 
+// Steal the Artifact: one artifact for everybody, and all hunt who has it. A kill from close by hands it to the killer; shot or
+// poisoned, or when it leaves the match, its carrier drops it. The host keeps this in its game info. Where it starts isn't told:
+// its number is that of an object of the map file.
+struct Prize {
+  uint32_t id = 0;
+  uint32_t holder = 0;  // 0: on the ground, at `at`
+  bool by_kill = false;
+  float at[3] = {0, 0, 0};
+  float since = 0;
+};
+bool read_prize(const std::vector<uint8_t>& ds2, Prize* out);
+constexpr float kPrizeReach = 2;           // taken from 1 to 2.5 m
+constexpr uint64_t kPrizeEveryMs = 5030;   // points for holding it
+std::vector<uint8_t> prize_take_args(uint32_t id, uint32_t player, const float* at);        // RMC 72, to the host
+std::vector<uint8_t> prize_taken_args(uint32_t player, float now_s);                        // RMC 75, to all
+std::vector<uint8_t> prize_held_args(uint32_t player, float now_s, float held_s, int n);    // RMC 76, to all; n from 0
+
 }  // namespace acr::bots

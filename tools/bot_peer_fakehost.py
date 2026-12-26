@@ -187,6 +187,16 @@ def artifact_call(meth,m,el):
     elif meth==159:
         print("ARTIFACT HOME", round(math.dist(at,art_home[1][:2]),1)); art_state(0,0,struct.unpack("<f",m[21:25])[0],1); art_said[1]=el+3
         rsend(b"\x0a"+struct.pack("<HIIIH",0x7a,0x3007,HOST,0x0b400001,162)+m[17:25])
+# PRIZE=1: Steal the Artifact. Everybody is after an artifact that only the map file places; who takes it is hunted by the host.
+PRIZE=os.environ.get("PRIZE"); PRIZE_ID=0x0f0959a5; PRIZE_AT=(12.0,9.0,0.0); prize_told=[False]
+def prize_state(holder,el):
+    rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02\x8e"+struct.pack("<IBIIB3fBfB",PRIZE_ID,0,holder,0,0,*PRIZE_AT,0,el,0))
+def prize_tick(el):
+    if bot_pos and not prize_told[0]:
+        prize_told[0]=True; rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,2),(1,2)],[0x05c00001,0x05c00101,PRIZE_ID]))
+def prize_call(m,el):
+    print("PRIZE TAKEN", round(math.dist(bot_pos[-1][:2],PRIZE_AT[:2]),1)); prize_state(0x05c00101,el)
+    rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1)],[0x05c00001,0x05c00101]))
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]
 BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
 ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
@@ -251,6 +261,7 @@ def handle(m):
             if TEAM and not team_step[2]: print("TOO EARLY")
             if team_step[0]==3: team_step[0]=4; team_step[1]=time.time()
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
+        elif PRIZE and meth==72: prize_call(m,time.time()-t_join)
         elif ARTIFACT and meth in (156,159,160): artifact_call(meth,m,time.time()-t_join)
         elif meth==40:
             a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
@@ -385,6 +396,7 @@ while time.time()<t_end:
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
         if HIDE: hide_tick()
+        if PRIZE: prize_tick(el)
         if ARTIFACT:
             artifact_tick(el)
             if art_home: pos=(art_home[0][0]+(9 if art_home[0][0]>art_home[1][0] else -9),art_home[0][1],0.0)

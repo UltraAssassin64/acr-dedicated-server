@@ -435,6 +435,23 @@ static void test_bot_move() {
       v.carrying = true;
       CHECK(artifact_job(v) == ArtifactJob::Bring);
     }
+    // Steal the Artifact (recorded 2026-12-26): changed hands by a kill, dropped by a shot; what a carrier sends.
+    {
+      using namespace acr::bots;
+      Prize p;
+      CHECK(read_prize(acr::bots::unhex("8ea559090f000100c0050101c0050175140642b4434c436e44884000fc89654300"), &p) && p.id == 0x0f0959a5 &&
+            p.holder == 0x05c00101 && p.by_kill && std::fabs(p.at[0] - 33.52f) < 0.01f);
+      CHECK(read_prize(acr::bots::unhex("8ea559090f000100c00500000000010a4f3a4164590e43eb828a4000026bda4300"), &p) && !p.holder && std::fabs(p.at[2] - 4.33f) < 0.01f);
+      CHECK(!read_prize(acr::bots::unhex("8ea559090f00"), &p));
+      const float at[3] = {21.55f, 151.77f, 4.2f};
+      auto take = prize_take_args(0x0f0959a5, 0x05c00101, at);
+      CHECK(take.size() == 25 && take[4] == 1 && take[0] == 0xa5);
+      auto v = acr::bots::unhex("2500000000001b0000000000000000000000000000000058392b4301000001000000010100c005");
+      CHECK(prize_taken_args(0x05c00001, f(0x432b3958u)) == v);
+      auto held = prize_held_args(0x05c00001, f(0x432b3958u), 1, 2);
+      CHECK(held.size() == 45 && held[6] == 0x1a && held[43] == 1 && held[44] == 0);
+      CHECK(read_contracts(acr::bots::unhex("c5000080004100804100c040700169564243c040300140")).prize == 0x0f0959a5);
+    }
     // Characters in use: made-up lists in the recorded layout, byte aligned (update) and 3 bits off (create).
     {
       std::vector<uint8_t> list{0x89, 0x00, 2};

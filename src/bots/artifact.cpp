@@ -78,4 +78,47 @@ ArtifactJob artifact_job(const ArtifactView& v) {
   return thief && v.free ? ArtifactJob::Steal : ArtifactJob::Guard;
 }
 
+// 8e, u32 id, 00, u32 who had it, u32 who got it from there, u8 how, f32 x y z, 00, f32 time, 00. how: 0 = the first of the two
+// picked it up; else (killed, dead without a killer) the second has it, or nobody.
+bool read_prize(const std::vector<uint8_t>& d, Prize* out) {
+  if (d.size() != 33 || d[0] != 0x8e) return false;
+  Prize p;
+  auto u32 = [&](size_t o) { return bits32(d, o * 8); };
+  p.id = u32(1);
+  p.by_kill = d[14] != 0;
+  p.holder = u32(p.by_kill ? 10 : 6);
+  for (size_t i = 0; i < 3; i++) p.at[i] = real(u32(15 + 4 * i));
+  p.since = real(u32(28));
+  if (!p.id || (p.holder && p.holder >> 22 != 0x17)) return false;
+  for (float v : p.at)
+    if (!std::isfinite(v) || std::fabs(v) > 5000) return false;
+  *out = p;
+  return true;
+}
+
+std::vector<uint8_t> prize_take_args(uint32_t id, uint32_t player, const float* at) {
+  std::vector<uint8_t> v;
+  put(v, id), put(v, player), put(v, 0u), v.push_back(0);
+  put(v, at[0]), put(v, at[1]), put(v, at[2]);
+  return v;
+}
+
+static std::vector<uint8_t> feat(uint8_t kind, uint32_t player, float now_s) {
+  std::vector<uint8_t> v(23, 0);
+  v[0] = 0x25, v[6] = kind;
+  put(v, now_s);
+  for (uint8_t b : {1, 0, 0, 1, 0, 0, 0, 1}) v.push_back(b);
+  put(v, player);
+  return v;
+}
+
+std::vector<uint8_t> prize_taken_args(uint32_t player, float now_s) { return feat(0x1b, player, now_s); }
+
+std::vector<uint8_t> prize_held_args(uint32_t player, float now_s, float held_s, int n) {
+  auto v = feat(0x1a, player, now_s);
+  put(v, held_s);
+  v.push_back(uint8_t(n >> 1)), v.push_back(uint8_t(n << 7));  // 0000, 0080, 0100, ...
+  return v;
+}
+
 }  // namespace acr::bots

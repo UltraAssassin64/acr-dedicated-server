@@ -76,6 +76,7 @@ RUNS = {
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
+    "takes the artifact that all are after and holds it": ({"PRIZE": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends its dropped artifact home, then steals the enemy's": ({"TEAM": "1", "ARTIFACT": "dropped", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "steals the enemy's artifact and takes it home": ({"TEAM": "1", "ARTIFACT": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -303,6 +304,9 @@ def run(server, tmp, n, env, out):
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d\n" % (
                 100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50))
             flat_map(os.path.join(folder, "flat.txt"))
+            if "PRIZE" in env:
+                with open(os.path.join(folder, "flat.txt"), "a") as f:
+                    f.write("mark steal 0f0959a4 -30 -30 0\nmark steal 0f0959a5 12 9 0\n")
             if "BUILDING" in env:
                 add_building(os.path.join(folder, "flat.txt"), env["BUILDING"])
             if "GATES" in env:
@@ -780,6 +784,11 @@ def main():
                     first = next((m for _, who, m in log[i:] if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21), None)
                     if first is None or first[17 + 7] != 0 or first[29:33].hex() != "060a0e08":
                         problems["a spawn without its first move"] = 1
+            if "PRIZE" in env:
+                acts = [(ms, mm.u16(m, 15), m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (72, 75, 76)]
+                held = [ms for ms, meth, _ in acts if meth == 76]
+                if [a[1] for a in acts][:4] != [72, 75, 76, 76] or abs(held[1] - held[0] - 5030) > 150 or acts[0][2][:4].hex() != "a559090f":
+                    problems["should have taken the artifact and got points for it: %s" % [(a[0], a[1], a[2].hex()) for a in acts]] = 1
             if "ARTIFACT" in env:
                 acts = [mm.u16(m, 15) for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (156, 157, 158, 159, 160)]
                 if acts[:3] != [160, 156, 159] if env["ARTIFACT"] == "dropped" else acts[:2] != [156, 159]:

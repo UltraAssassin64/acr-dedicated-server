@@ -1205,6 +1205,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (int phase = read_game_phase(d); phase && phase != game_phase_) game_phase_ = phase, game_phase_at_ = now_;
         if (game_phase_ == 6) break_ = true;  // the match is over: stand still
         if (d[0] == 0x89 && read_teams(d, teams_)) on_teams();
+        Prize prize;
+        if (read_prize(d, &prize)) on_prize(prize);
         // Teams swap sides after a round. b0 1b starts the first one.
         // The host also changes the time a round ends while it runs (sudden death, new rules): nothing starts then.
         if (int64_t start = read_round_start(d); team_mode_ && ((start >= 0 && (start == 0 || break_)) || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
@@ -1226,6 +1228,12 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (cs.ok) {
           contracts_ok_ = true;
           contracts_ = cs.list;
+          if (cs.prize && cs.prize != prize_.id) {
+            prize_ = {}, prize_.id = cs.prize, prize_placed_ = false;
+            for (auto& p : nav_map().marks("steal"))
+              if (p.id == cs.prize) prize_placed_ = true, prize_.at[0] = p.x, prize_.at[1] = p.y, prize_.at[2] = p.z;
+            LOGI("[bot %s] everybody is after artifact %08x, %s", cfg_.name.c_str(), prize_.id, prize_placed_ ? "the map says where" : "place unknown");
+          }
           learn_sides();
           for (auto& l : cs.limited) {
             auto f = fallen_.find(l.target);
@@ -1539,6 +1547,7 @@ void Peer::forget_match() {
   hit_open_ = false;
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
+  prize_ = {}, prize_placed_ = false, prize_asked_ = prize_points_at_ = 0;
   artifacts_.clear(), own_artifact_ = 0, own_sure_ = false, artifact_asked_ = artifact_idle_ = artifact_near_ = prey_seen_ = 0;
   route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = nav_checked_at_ = 0, on_nav_ = false;
 }
@@ -1659,6 +1668,43 @@ void Peer::learn_sides() {
     if (std::max(a, b) < 1.5f * std::min(a, b)) continue;  // too near the middle to tell
     return set((c.first == player_ || same_team(c.first, player_)) == (a < b) ? one : two);
   }
+}
+
+void Peer::on_prize(const Prize& p) {
+  bool ours = player_ && p.holder == player_, had = player_ && prize_.holder == player_;
+  prize_ = p, prize_placed_ = true;
+  if (!ours) {
+    prize_points_at_ = 0;
+    return;
+  }
+  if (had) return;
+  LOGI("[bot %s] has the artifact", cfg_.name.c_str());
+  if (!p.by_kill) send_msgs({rmc_call(0x3007, game_info_, 75, prize_taken_args(player_, session_time(now_)))});
+  prize_points_ = 0, prize_points_at_ = now_ + (p.by_kill ? 3500 : 2100);
+}
+
+// Nobody to hunt or to run from, while all are after the artifact: to where it lies and takes it. False = not that mode.
+bool Peer::prize_step(uint64_t now, bool* run) {
+  if (!prize_.id || !prize_placed_ || prize_.holder || break_) return false;
+  const float* at = prize_.at;
+  float d = std::hypot(at[0] - body_.x, at[1] - body_.y);
+  *run = true;
+  if (d < kPrizeReach && std::fabs(at[2] - body_.z) < 2) {
+    if (now - prize_asked_ >= 1000) {
+      prize_asked_ = now;
+      LOGI("[bot %s] picks up the artifact", cfg_.name.c_str());
+      send_msgs({rmc_call(0x587, game_info_, 72, prize_take_args(prize_.id, player_, at))});
+    }
+    return true;
+  }
+  float moved = std::hypot(at[0] - goal_[0], at[1] - goal_[1]);
+  if (now - goal_at_ >= 1500 && (route_i_ * 3 >= route_.size() || moved > 2)) {
+    goal_at_ = now;
+    if (nav_go(at)) std::copy(at, at + 3, goal_);
+    // Dropped up on a roof, or the like.
+    if (std::fabs(at[2] - body_.z) > 3 && route_jump_.empty()) go_climb(now, nullptr, at);
+  }
+  return true;
 }
 
 ArtifactJob Peer::artifact_work(uint64_t now, float* at) {
@@ -2293,6 +2339,7 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
         uint8_t a = in[entries[k]], b = in[entries[k] + 1];
         if (a >= np || b >= np || !is_player(h[a])) ok = false;
         else if (is_player(h[b])) r.list.push_back({h[a], h[b]});
+        else if (h[b] >> 22 != kClsNpc) r.prize = h[b];
         if (ok && is_player(h[b]) && in[entries[k] + 2] & 0x80) {
           uint32_t v = rd32(in, entries[k] + 3);
           float seconds;
@@ -2304,7 +2351,7 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
         r.ok = true;
         return r;
       }
-      r.list.clear(), r.limited.clear();
+      r.list.clear(), r.limited.clear(), r.prize = 0;
     }
   }
   // Not that layout: pick out {02, player, player} triples wherever they are (old guess).
@@ -3306,7 +3353,8 @@ void Peer::nav_step(uint64_t now, float dt) {
     if (chasing_) route_.clear(), route_i_ = 0, goal_at_ = 0;
     chasing_ = false;
     bool done = route_i_ * 3 >= route_.size();
-    if ((done && now - goal_at_ > 1500) || now - goal_at_ > 60000) nav_new_goal(now);
+    if (prize_step(now, &run)) {
+    } else if ((done && now - goal_at_ > 1500) || now - goal_at_ > 60000) nav_new_goal(now);
   }
   running_ = run;
   if (climb_next_) {
@@ -5597,6 +5645,15 @@ void Peer::ability_timers(uint64_t now) {
     if (knifed_step_ > 3 && t >= knifed_ms_ + 2000) {
       knifed_step_ = 0;
       out.push_back(rmc_call(0x207, player_, 31, knife_slow_args(0)));
+    }
+  }
+  // The carrier's own game counts the time it holds the artifact.
+  if (prize_points_at_ && now >= prize_points_at_) {
+    if (dead_ || break_ || prize_.holder != player_) {
+      prize_points_at_ = 0;
+    } else {
+      send_msgs({rmc_call(0x3007, game_info_, 76, prize_held_args(player_, session_time(now), 1.0f + 5.03f * float(prize_points_), prize_points_))});
+      prize_points_++, prize_points_at_ += kPrizeEveryMs;
     }
   }
   if (muted_until_ && now >= muted_until_) {
