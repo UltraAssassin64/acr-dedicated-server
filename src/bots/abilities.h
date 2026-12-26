@@ -4,6 +4,7 @@
 // (class 29) and each game works out by itself whether its player stands in it; knives name their victim.
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bots/fight.h"
@@ -25,6 +26,12 @@ enum : uint32_t {
   kAbilityMute = 2364408423u,
   kAbilitySmoke = 2364408427u,
   kAbilityKnives = 2364408432u,
+  // Streaks are switched on and off like abilities.
+  kStreakTracker = 2351491837u,
+  kStreakLuckyShot = 2308572795u,
+  kStreakCooldowns = 3359707201u,
+  kStreakThreeKills = 3828100794u,
+  kStreakFiveKills = 3828100792u,
 };
 
 // The values of one ability at one crafting level (0 = as unlocked, 1 and 2 = crafted).
@@ -83,6 +90,18 @@ std::vector<uint8_t> decoy_args(uint32_t ability, uint32_t user, uint32_t from);
 std::vector<uint8_t> charge_state(float fx, float fy);
 // R2M_AbilityActivation (RMC 129).
 std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use = {}, int craft = 0);
+
+// A player's kill streak and loss streak, as recorded: the bonus of a streak of five kills comes on with the fourth success
+// (a stun is one too) and is spent by the next kill or lost with a death; a loss streak comes on with the fifth failure since
+// the last kill (killed, stunned, target lost, kill called off) and stays until a kill.
+struct Streaks {
+  enum Event { Kill, Stun, Fail, Death };
+  uint32_t loss = 0, kills = 0;  // which ones they have; 0 = none unlocked
+  int lost = 0, won = 0;
+  bool loss_on = false, kills_on = false;
+  std::vector<std::pair<uint32_t, bool>> count(Event e);  // what is switched on or off by it
+};
+Streaks pick_streaks(int level, uint32_t seed);  // level 0 = not known
 
 // The host's list of what is switched on right now, perks too (ds2 of the ability manager, without its header).
 struct ActiveAbility {

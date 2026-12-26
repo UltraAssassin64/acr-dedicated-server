@@ -500,6 +500,9 @@ class Peer {
     bool off = false;        // a tripwire bomb that went off
   };
   Ability abilities_[2];
+  std::optional<Streaks> streaks_;        // picked at the first event of a match
+  void streak(Streaks::Event e);
+  uint64_t cooldown_ms(const AbilityInfo& a) const;
   const Loadout* next_loadout_ = nullptr;
   uint32_t clouds_made_ = 0;
   std::map<uint32_t, CloudSeen> clouds_;  // by object: everybody's, also our own bots'

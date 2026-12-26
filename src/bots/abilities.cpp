@@ -268,6 +268,35 @@ std::vector<uint8_t> charge_state(float fx, float fy) {
   return w.out;
 }
 
+std::vector<std::pair<uint32_t, bool>> Streaks::count(Event e) {
+  std::vector<std::pair<uint32_t, bool>> out;
+  if (e == Kill || e == Stun) {
+    if (e == Kill) {
+      lost = 0;
+      if (loss_on) loss_on = false, out.push_back({loss, false});
+    }
+    if (kills_on) {
+      if (e == Kill) kills_on = false, won = 0, out.push_back({kills, false});
+    } else if (++won >= (kills == kStreakThreeKills ? 2 : 4) && kills) {
+      kills_on = true, out.push_back({kills, true});
+    }
+    return out;
+  }
+  won = 0;
+  if (e == Death && kills_on) kills_on = false, out.push_back({kills, false});
+  if (++lost >= 5 && loss && !loss_on) loss_on = true, out.push_back({loss, true});
+  return out;
+}
+
+Streaks pick_streaks(int level, uint32_t seed) {
+  if (!level) level = 50;
+  Streaks s;
+  if (level >= 8) s.kills = seed & 1 ? kStreakFiveKills : kStreakThreeKills;
+  const uint32_t losses[] = {kStreakTracker, kStreakCooldowns, kStreakLuckyShot};  // unlocked at 6, 13 and 19
+  if (level >= 6) s.loss = losses[(seed >> 1) % (level >= 19 ? 3u : level >= 13 ? 2u : 1u)];
+  return s;
+}
+
 std::vector<uint8_t> ability_args(uint32_t id, bool on, uint32_t user, const AbilityUse& use, int craft) {
   Writer w;
   if (on && id == kAbilityKnives) {

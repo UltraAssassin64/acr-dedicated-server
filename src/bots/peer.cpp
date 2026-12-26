@@ -1129,6 +1129,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           hit_open_ = false;
           LOGI("[bot %s] our %s of %08x %s", cfg_.name.c_str(), hit_stun_ ? "stun" : "kill", victim,
                counts ? "counts" : "was called off by the host");
+          const bool somebody = victim >> 22 == kClsPlayer || escort_;  // not a civilian or a decoy
+          if (counts && somebody) streak(hit_stun_ ? Streaks::Stun : Streaks::Kill);
+          else if (!hit_stun_ && !dead_ && !stun_step_) streak(Streaks::Fail);
           if (!counts) {
             stun_told_ = true;
             if (busy_hitting(now_)) hit_motion_.end_ms = uint32_t(now_ - hit_at_);  // stops where it is
@@ -1166,6 +1169,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         }
       } else if (method == 71 && args.size() >= 8 && chaser_ && rd32(args, 0) == chaser_ && rd32(args, 4) == player_) {
         end_chase("the chaser gave up");
+      } else if (method == 71 && args.size() >= 8 && rd32(args, 0) == player_ && player_ && spawned_ && !dead_) {
+        streak(Streaks::Fail);  // our target got away
       } else if (method == 26 && target == player_ && player_ && placed_ && !dead_ && now_ - resynced_at_ > 2000) {
         // C2S_NeedsResynchro: the host lost track of our state (a transition out of order). Announce
         // our body afresh: S2C_GettingIrrelevant, then S2C_GettingRelevant (walking, at our spot).
@@ -1393,6 +1398,7 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   checking_ = tucked_ = pushed_ = false;
   dazed_until_ = dazzled_until_ = drops_at_ = 0;
   end_chase(stun ? "stunned" : "killed");
+  streak(stun ? Streaks::Fail : Streaks::Death);
   if (stun) {
     stunned_at_ = now_;
     stun_step_ = 1;
@@ -1436,6 +1442,7 @@ void Peer::undo_hit(uint32_t attacker, const std::vector<uint8_t>& args, std::ve
   std::memcpy(&at, &args[6], 4);
   if (!hit_seen_ || at != hit_time_ || (!dead_ && !stun_step_) || respawn_asked_) return;
   LOGW("[bot %s] the host says the hit by %08x didn't count: standing up again", cfg_.name.c_str(), attacker);
+  if (streaks_ && streaks_->lost) streaks_->lost--;
   dead_ = false;
   stun_step_ = 0;
   transitions_ = 0;
@@ -1596,6 +1603,7 @@ void Peer::forget_match() {
   host_target_ = my_target_ = contract_target_ = 0, contracts_ok_ = false, contracts_.clear(), target_check_at_ = 0;
   coming_until_ = blocked_at_ = 0, chasing_ = running_ = false;
   for (auto& a : abilities_) a = {};
+  streaks_.reset();
   clouds_.clear(), declined_.clear(), disguised_.clear(), closing_.clear(), decoys_.clear(), my_decoy_ = my_guard_ = 0;
   charge_at_ = 0, charge_for_ = 0;
   teleport_step_ = 0, brought_ = false, bring_until_ = 0;
@@ -5699,7 +5707,7 @@ bool Peer::poison(uint64_t now, uint32_t victim, const float* at) {
   for (auto& a : abilities_) {
     if (!a.info || a.info->id != kAbilityPoison || now < a.ready_at || hidden_.count(victim)) continue;
     if (std::hypot(at[0] - body_.x, at[1] - body_.y) > a.info->strength || !roll(my_skill().abilities)) continue;
-    a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+    a.ready_at = now + cooldown_ms(*a.info);
     a.off_at = now + a.info->on_ms;
     poison_until_ = now + uint64_t(a.info->seconds * 1000) + 1000;  // the host's answer takes a moment
     hit(now, victim, at, false, a.info->seconds);
@@ -5841,7 +5849,7 @@ void Peer::charge(uint64_t now, Ability& a, uint32_t target, const float* at) {
   aim_until_ = strike_at_ = 0;
   if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   charge_at_ = now, charge_for_ = target, charge_stun_ = target != contract_target_;
-  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.ready_at = now + cooldown_ms(*a.info);
   a.off_at = now + a.info->on_ms;
   route_.clear(), route_i_ = 0, goal_at_ = 0;
   send_msgs({transition(1, session_time(now), charge_state(body_.fx, body_.fy)),
@@ -5925,7 +5933,7 @@ void Peer::gun_timer(uint64_t now) {
     hit_from_[0] = me.x, hit_from_[1] = me.y, hit_from_[2] = me.z;
     std::copy(p, p + 3, hit_to_);
     gun_step_ = 2, gun_at_ = now;
-    a->ready_at = now + uint64_t(a->info->cooldown * 1000);
+    a->ready_at = now + cooldown_ms(*a->info);
     a->off_at = now + 67 + a->info->on_ms;
     send_msgs({rmc_call(0x207, player_, 40, shot_args(gun_victim_, session_time(now), me, at, fx, fy))});
     LOGI("[bot %s] shoots %08x from %.1f m", cfg_.name.c_str(), gun_victim_, double(std::hypot(at.x - me.x, at.y - me.y)));
@@ -6096,7 +6104,7 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
     if (!use.npc) return;
     (id == kAbilityDecoy ? my_decoy_ : my_guard_) = use.npc;
   }
-  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.ready_at = now + cooldown_ms(*a.info);
   a.off_at = now + a.info->on_ms;
   std::vector<std::vector<uint8_t>> out;
   if (id == kAbilityDecoy || id == kAbilityBodyguard) {
@@ -6123,6 +6131,23 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
 }
 
 // What everybody has switched on, as the host tells it with every change.
+// Counts it towards our streaks, and tells the host what that switches on or off.
+void Peer::streak(Streaks::Event e) {
+  if (!streaks_) streaks_ = pick_streaks(cfg_.level, uint32_t(cfg_.pid) * 2654435761u + ability_mgr_);
+  for (auto& [id, on] : streaks_->count(e)) {
+    LOGI("[bot %s] %s streak bonus %s", cfg_.name.c_str(), id == streaks_->loss ? "loss" : "kill", on ? "on" : "over");
+    later_.push_back({now_ + 110, rmc_call(0x587, ability_mgr_, 129, ability_args(id, on, player_))});
+    if (on && id == kStreakCooldowns)
+      for (auto& a : abilities_)
+        if (a.ready_at > now_) a.ready_at = now_ + (a.ready_at - now_) / 2;
+  }
+}
+
+uint64_t Peer::cooldown_ms(const AbilityInfo& a) const {
+  const bool half = streaks_ && streaks_->loss_on && streaks_->loss == kStreakCooldowns;
+  return uint64_t(a.cooldown * (half ? 500 : 1000));
+}
+
 void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
   std::vector<ActiveAbility> list;
   if (!read_active_abilities(ds2, &list)) return;
@@ -6173,7 +6198,7 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
   if (!a.info->cloud_ms && d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   throw_at_ = now;
   throw_knives_ = !a.info->cloud_ms;
-  a.ready_at = now + uint64_t(a.info->cooldown * 1000);
+  a.ready_at = now + cooldown_ms(*a.info);
   a.off_at = now + a.info->on_ms;
   strike_at_ = 0;
   std::vector<std::vector<uint8_t>> out;

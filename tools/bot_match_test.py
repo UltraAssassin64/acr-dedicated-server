@@ -31,6 +31,7 @@ RUNS = {
     "jumps down on its target": ({"FIGHT": "kill", "DROP": "1", "SAVED": "roof", "BREAKERS": "none", "HOST_AT": "11,5,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hacked by its target": ({"STUN": "hack", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
+    "gets a loss streak, and spends it on a kill": ({"FIGHT": "kill", "STREAK": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills its target": ({"FIGHT": "kill", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "picks one of several targets": ({"FIGHT": "kill", "MANY": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "kills another player, not the host": ({"FIGHT": "kill", "SECOND": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -329,7 +330,7 @@ LEDGE_CLIMB = SAVED_CLIMB.replace("at 2000", "at 4000").replace(" 2500 ", " 5000
 
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
-    longer = 12 if env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or env.get("BREAKERS") == "shut" else 0
+    longer = 12 if env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or env.get("BREAKERS") == "shut" else 0
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
@@ -480,6 +481,13 @@ def check_abilities(log, env):
     calls = lambda n: [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == n]
     clouds = {kind: [ms for ms, who, m in log if who == "R" and m[0] == kind and mm.u32(m, 1) >> 22 == 29] for kind in (18, 4)}
     out = {}
+    if "STREAK" in env:
+        ids = (2351491837, 2308572795, 3359707201)
+        said = [(ms, f["on"]) for ms, a in calls(129) for f in [{n: v for n, _, v in mm.parse_args(129, a)}] if f["ability"] in ids]
+        fifth = [ms for ms, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 40][4:5]
+        kill = [ms for ms, a in calls(40)]
+        if [on for _, on in said] != [1, 0] or not fifth or not 0 < said[0][0] - fifth[0] < 700 or not kill or not 0 < said[1][0] - kill[-1] < 2000:
+            out["its loss streak went differently: %s, fifth stun %s, kills %s" % (said, fifth, kill)] = 1
     if "SET" in env:
         uses = []
         for ms, a in calls(129):
@@ -496,6 +504,7 @@ def check_abilities(log, env):
             out["didn't say that an ability ended: %s" % uses] = 1
         bombs = [ability for _, ability in ons if ability in (2364408427, 2364408410, 2308572799)]
         lying = bombs.count(2308572799)  # a tripwire bomb nobody walked into is still there at the end
+        lying += sum(ms > log[-1][0] - 8000 for ms, ability in ons if ability in (2364408427, 2364408410))  # thrown just before the end
         if len(clouds[18]) != len(bombs) or not len(clouds[18]) - lying <= len(clouds[4]) <= len(clouds[18]):
             out["wrong number of smoke bombs or firecrackers: %s, %s" % (uses, clouds)] = 1
         if env["SET"] == "escape":
@@ -722,7 +731,7 @@ def main():
             problems, notes = mm.check(log[:end], 2, profile)
             # Revives, Teleport and getting onto a roof came after the profile was recorded; check_new_moves and check_building
             # know how they go.
-            for p in [p for p in problems if ("BUILDING" in env and re.search("S2C_GettingRelevant > own: next is", p)) or ("REVIVE" in env and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
+            for p in [p for p in problems if ("BUILDING" in env and re.search("S2C_GettingRelevant > own: next is", p)) or (("REVIVE" in env or "STREAK" in env) and p.startswith("stunned: ")) or ("HELP" in env and "42 M2All_WantsInteract" in p) or (
                     env.get("SET") == "ghost" and re.search("5[35] M2All|PostRespawn > own: b is 1", p) or
                     # what the recorded teleport of a player says instead of a respawn
                     "BRING" in env and "PostRespawn > own: b is 1" in p)]:

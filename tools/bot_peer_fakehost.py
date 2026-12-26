@@ -301,7 +301,7 @@ def active_closure(el):  # the ability manager's list with one entry
     data=struct.pack("<IIffB",2308572797,0x05c00001,5.0,100+el,len(ring))+b"".join(struct.pack("<I",breaker_id(i)) for i in range(len(ring)))
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
     rsend(b"\x02"+struct.pack("<I",ABILITY_MGR)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
-stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
+streak_hits=[0]; stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 # ASSASSIN=1 (with FIGHT=kill, RUNNER=1): Assassinate. The bot gets its contract only once it has locked the runner.
 ASSASSIN=os.environ.get("ASSASSIN")
 def handle(m):
@@ -542,6 +542,10 @@ while time.time()<t_end:
     if t_join and os.environ.get("STUN") and not stunned[0] and time.time()-t_join>15 and jsig is not None:
         stunned[0]=time.time(); print("STUN the bot")
         rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("0000000000000000"+("3040" if os.environ["STUN"]=="hack" else "0100")+"080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
+    # STREAK=1: five stuns in a row, which bring the bot its loss streak.
+    if t_join and os.environ.get("STREAK") and streak_hits[0]<5 and time.time()-t_join>9+1.5*streak_hits[0] and jsig is not None:
+        streak_hits[0]+=1; print("STUN the bot again")
+        rsend(bytes.fromhex("0a7600070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+bytes.fromhex("2b00")+struct.pack("<f",100+time.time()-t_join)+bytes.fromhex("00000000000000000100080010980000000052f83010000072f9ff0f0000ff8416000000000100"))
     if stunned[0] and os.environ.get("REVIVE") and not helped[0] and time.time()-stunned[0]>2:
         helped[0]=1; print("HELP the bot up")
         rsend(bytes.fromhex("0a7a00073000000100c0000100400660000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("02000001"))

@@ -1441,6 +1441,24 @@ static void test_abilities() {
   CHECK(ability_args(kAbilitySmoke, false, user) == H("0000358177460080e00280"));
   CHECK(ability_args(kAbilityFirecrackers, true, user) == H("0000ad0177460080e00280"));
   CHECK(ability_args(kAbilityKnives, true, user, knives) == H("14000101c0050100c005333333400000a04200000040b80177460080e00280"));
+  CHECK(ability_args(kStreakTracker, true, 0x05c0010a) == H("0000fef514460500e00280"));
+  CHECK(ability_args(kStreakCooldowns, false, user) == H("0000208820e40080e00280"));
+  {
+    Streaks s;
+    s.loss = kStreakLuckyShot, s.kills = kStreakFiveKills;
+    using P = std::vector<std::pair<uint32_t, bool>>;
+    for (int i = 0; i < 4; i++) CHECK(s.count(i & 1 ? Streaks::Fail : Streaks::Death).empty());
+    CHECK(s.count(Streaks::Stun).empty());  // no kill: the failures still count
+    CHECK((s.count(Streaks::Fail) == P{{kStreakLuckyShot, true}}));
+    CHECK(s.count(Streaks::Death).empty());
+    CHECK((s.count(Streaks::Kill) == P{{kStreakLuckyShot, false}}));
+    CHECK(s.count(Streaks::Stun).empty() && s.count(Streaks::Kill).empty());
+    CHECK((s.count(Streaks::Kill) == P{{kStreakFiveKills, true}}));
+    CHECK((s.count(Streaks::Kill) == P{{kStreakFiveKills, false}}));
+    Streaks none = pick_streaks(5, 3);
+    for (int i = 0; i < 9; i++) CHECK(none.count(Streaks::Kill).empty() && none.count(Streaks::Fail).empty());
+    for (uint32_t i = 0; i < 9; i++) CHECK(pick_streaks(7, i).loss == kStreakTracker && !pick_streaks(7, i).kills);
+  }
   CHECK(ability_args(kAbilityPoison, true, user) == H("04000000d040b08177460080e00280"));
   {
     // The same poison: the hit, 6.5 s before the victim drops. The recorded one also names the third player.
