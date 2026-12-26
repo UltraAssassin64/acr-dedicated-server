@@ -2993,7 +2993,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     run = true;
     float d = std::hypot(check_.x - body_.x, check_.y - body_.y);
     bool done = route_i_ * 3 >= route_.size();
-    if (d < 2.2f || (done && d < 4)) {
+    if (!muted(now) && (d < 2.2f || (done && d < 4))) {
       jump_in(now);
       return;
     }
@@ -3021,7 +3021,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     bool done = route_i_ * 3 >= route_.size();
     if (hiding_) {
       float d = std::hypot(check_.x - body_.x, check_.y - body_.y);
-      if (d < 2.2f || (done && d < 4)) {
+      if (!muted(now) && (d < 2.2f || (done && d < 4))) {
         hiding_ = false;
         if (!in_view(q)) {
           tucked_ = true;
@@ -4659,7 +4659,7 @@ void Peer::pick_revive(uint64_t now, bool busy) {
 // Next to it: M2All_WantsInteract {u32 whom, u16 9, u8 kind 0, f32 now, f32 when it is up}, as recorded.
 void Peer::revive(uint64_t now) {
   float p[3];
-  if (!revive_ || dead_ || stun_step_ || !player_pos(revive_, p)) return;
+  if (!revive_ || dead_ || muted(now) || stun_step_ || !player_pos(revive_, p)) return;
   if (std::hypot(p[0] - body_.x, p[1] - body_.y) > 1.5f || std::fabs(p[2] - body_.z) > 1) return;
   std::vector<uint8_t> a;
   put32(a, revive_);
@@ -5287,10 +5287,18 @@ void Peer::on_active_abilities(const std::vector<uint8_t>& ds2) {
   for (auto& a : list) {
     if (a.user == player_) continue;
     if (a.id == kAbilityMute) {
-      if (std::find(a.players.begin(), a.players.end(), player_) == a.players.end() || !spawned_ || dead_) continue;
       // The entry stays in the list until it is over; the first sight of it counts.
-      if (!muted(now_)) LOGI("[bot %s] muted by %08x for %.1f s", cfg_.name.c_str(), a.user, double(a.seconds));
-      if (!muted(now_)) muted_until_ = now_ + uint64_t(std::max(0.0f, std::min(a.seconds, 10.0f)) * 1000);
+      if (a.at == mute_seen_ || !spawned_ || dead_ || same_team(a.user, player_)) continue;
+      mute_seen_ = a.at;
+      // Each player's own game decides whether it is hit, by the distance: the user's list left out a bot 10 m away
+      // with a radius of 30, and a player at its edge who was silenced all the same (live 2026-12-26).
+      float p[3];
+      bool near = player_pos(a.user, p) && std::hypot(p[0] - body_.x, p[1] - body_.y, p[2] - body_.z) <= a.radius;
+      if (!near && std::find(a.players.begin(), a.players.end(), player_) == a.players.end()) continue;
+      float seconds = std::max(0.0f, std::min(a.seconds, 10.0f)) * shorter(kResilienceMute);
+      LOGI("[bot %s] muted by %08x for %.1f s", cfg_.name.c_str(), a.user, double(seconds));
+      if (!muted_until_) send_msgs({rmc_call(0x207, player_, 49, {0x80})});
+      muted_until_ = now_ + uint64_t(seconds * 1000);
       strike_at_ = 0;
     } else if (a.id == kAbilityDisguise) {
       disguised.insert(a.user);
@@ -5405,6 +5413,11 @@ void Peer::ability_timers(uint64_t now) {
       out.push_back(rmc_call(0x207, player_, 31, knife_slow_args(0)));
     }
   }
+  if (muted_until_ && now >= muted_until_) {
+    muted_until_ = 0;
+    out.push_back(rmc_call(0x207, player_, 49, {0x00}));
+    if (shorter(1) < 1) out.push_back(rmc_call(0x207, player_, 34, {0x01}));  // our perk made it shorter
+  }
   if (dazed_until_ && now >= dazed_until_) {
     dazed_until_ = 0;
     if (!down) out.push_back(transition(1, session_time(now), {0x04, 0x79, 0x01, 0x00, 0x00}));
@@ -5431,14 +5444,15 @@ void Peer::ability_timers(uint64_t now) {
       float left = float(s.until - now) / 1000.0f;
       if (c.kind != kFirecrackerCloud) {
         s.done = true;
-        dazed_until_ = s.until;
+        left *= shorter(c.kind == kSmokeCloud ? kResilienceSmoke : kResilienceTrap);
+        dazed_until_ = now + uint64_t(left * 1000);
         throw_at_ = 0, knife_step_ = 0;
         out.push_back(update(player_, 2, smoke_stun_update(session_time(now), left, c.user, c.kind)));
         out.push_back(transition(1, session_time(now), smoke_victim_state()));
         LOGI("[bot %s] in the %s of %08x for %.1f s", cfg_.name.c_str(), c.kind == kSmokeCloud ? "smoke" : "tripwire bomb", c.user, double(left));
       } else if ((p[0] - body_.x) * body_.fx + (p[1] - body_.y) * body_.fy > 0 && in_view(p)) {
         s.done = true;  // only for who looks that way
-        dazzled_until_ = s.until;
+        dazzled_until_ = now + uint64_t(left * 1000 * shorter(kResilienceFirecrackers));
         LOGI("[bot %s] dazzled by the firecrackers of %08x", cfg_.name.c_str(), c.user);
       }
     }
@@ -5447,11 +5461,17 @@ void Peer::ability_timers(uint64_t now) {
   if (!out.empty()) send_msgs(out);
 }
 
+float Peer::shorter(float part) const {
+  bool perk = cfg_.loadout && cfg_.loadout->resilient && (cfg_.level == 0 || cfg_.level >= kResilienceLevel);
+  return perk ? 1 - part : 1;
+}
+
 void Peer::on_knives(uint32_t user, float seconds) {
   if (!spawned_ || dead_ || stun_step_ || hide_step_) return;
   if (knifed_step_ && now_ - knifed_at_ < 1000) return;  // the same throw, heard twice
   knifed_at_ = now_;
   knifed_ms_ = seconds > 0 && seconds < 10 ? uint64_t(seconds * 1000) : 2800;
+  knifed_ms_ = uint64_t(float(knifed_ms_) * shorter(kResilienceKnives));
   knifed_step_ = 1;
   std::vector<std::vector<uint8_t>> out{rmc_call(0x207, player_, 31, knife_slow_args(user))};
   if (!out_of_action(now_) && !climbing_ && !leaping_)

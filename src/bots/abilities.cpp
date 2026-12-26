@@ -144,13 +144,13 @@ static const Loadout kLoadouts[] = {
     {"Gatekeeper", {kAbilityClosure, kAbilityFirecrackers}, 2},
     {"Blender", {kAbilityDisguise, kAbilityMorph}, 1},
     {"Stalker", {kAbilityDisguise, kAbilityKnives}, 1},
-    {"Runner", {kAbilityClosure, kAbilitySmoke}, 2},
+    {"Runner", {kAbilityClosure, kAbilitySmoke}, 2, true},
     {"Chaser", {kAbilityKnives, kAbilityFirecrackers}, 2},
     {"Poisoner", {kAbilityPoison, kAbilityDisguise}, 1},
-    {"Escape artist", {kAbilitySmoke, kAbilityKnives}},
+    {"Escape artist", {kAbilitySmoke, kAbilityKnives}, 3, true},
     {"Disruptor", {kAbilitySmoke, kAbilityFirecrackers}, 2},
     {"Ghost", {kAbilityTeleport, kAbilityDisguise}, 1},
-    {"Marksman", {kAbilityGun, kAbilityDisguise}},
+    {"Marksman", {kAbilityGun, kAbilityDisguise}, 3, true},
     {"Silencer", {kAbilityMute, kAbilityKnives}},
 };
 
@@ -277,8 +277,8 @@ bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAb
     } else if (a.id == kAbilityPoison) {
       r.at += 4 * 8;
     } else if (a.id == kAbilityMute) {
-      a.seconds = r.f32();
-      r.at += 12 * 8;
+      a.seconds = r.f32(), a.radius = r.f32(), a.at = r.f32();
+      r.at += 4 * 8;
       for (int n = r.u8(); r.ok && n > 0; n--) a.players.push_back(r.u32());
     } else if (a.id == kAbilityClosure) {
       r.at += 8 * 8;

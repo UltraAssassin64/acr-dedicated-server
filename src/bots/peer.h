@@ -433,6 +433,8 @@ class Peer {
   uint32_t knife_victim_ = 0;
   int knife_step_ = 0;                    // of our own throw
   uint64_t muted_until_ = 0;              // somebody's Mute: no abilities, no hits, slower
+  float mute_seen_ = 0;                   // when the last Mute we looked at began
+  float shorter(float part) const;        // what is left of an effect on us, with our perks
   bool muted(uint64_t now) const { return now < muted_until_; }
   // The hidden gun: stands still and aims, shoots, puts it away.
   int gun_step_ = 0;                      // 1 aiming, 2 the shot is off, 3 heard as well

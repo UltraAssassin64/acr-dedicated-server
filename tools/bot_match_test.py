@@ -70,6 +70,7 @@ RUNS = {
     "shoots its target with the hidden gun": ({"FIGHT": "kill", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "mutes its pursuer": ({"FIGHT": "stun", "SET": "silencer", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted, can't kill until it is over": ({"FIGHT": "kill", "MUTED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "muted for less long with the Resilience perk": ({"FIGHT": "kill", "MUTED": "1", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "poisoned, dies later": ({"POISON": "1", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -483,8 +484,13 @@ def check_abilities(log, env):
     if "MUTED" in env:
         said = next((ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x07800001), None)
         tries = [ms for ms, _ in calls(40)]
-        if said is None or any(said + 150 < ms < said + 3900 for ms in tries) or not any(ms >= said + 3900 for ms in tries):
+        perk = env["SET"] == "marksman"
+        over = 3340 if perk else 4000
+        if said is None or any(said + 150 < ms < said + over - 100 for ms in tries) or not any(ms >= said + over - 100 for ms in tries):
             out["should have attacked only once the mute was over: %s, %s" % (said, tries)] = 1
+        told = [(ms, a.hex()) for ms, a in calls(49)]
+        if [a for _, a in told] != ["80", "00"] or abs(told[1][0] - told[0][0] - over) > 200 or len(calls(34)) != perk:
+            out["should have said that it was muted for %d ms: %s, perk %s" % (over, told, calls(34))] = 1
     if "POISON" in env:
         hit = next((ms for ms, who, m in log if who == "S" and m[0] == 10 and mm.u16(m, 15) == 40), 0)
         died = [ms for ms, _ in calls(28)]

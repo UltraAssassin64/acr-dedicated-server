@@ -46,6 +46,7 @@ struct Loadout {
   const char* name;
   uint32_t abilities[2];  // 0 = that slot is still locked, or empty
   uint32_t suits = 3;     // kinds of game mode it is best in: bit 0 = everyone for themselves, bit 1 = teams
+  bool resilient = false; // with the Resilience perk, from kResilienceLevel on
 };
 // One that a player of this level could have, picked by `seed` and rather not one of `taken`. `level` 0 = not known.
 // In a mode of a known kind (see mode_kind) most bots take a set that suits it, some another one.
@@ -79,7 +80,7 @@ struct ActiveAbility {
   uint32_t id = 0, user = 0;
   std::vector<uint32_t> breakers;  // Closure
   std::vector<uint32_t> players;   // Mute: whom it hits
-  float seconds = 0;               // Mute
+  float seconds = 0, radius = 0, at = 0;  // Mute: how long, how far, and the session time it began
 };
 bool read_active_abilities(const std::vector<uint8_t>& ds2, std::vector<ActiveAbility>* out);  // false: not such a list
 
@@ -103,6 +104,9 @@ std::vector<uint8_t> knife_slow_args(uint32_t user);   // RMC 31, from the victi
 // RMC 128, on the user's sound object.
 std::vector<uint8_t> ability_sound_args(uint16_t sound, uint32_t at);
 constexpr uint16_t kGunSound = 4, kKnifeSound = 7, kClosureSound = 14;
+// The Resilience perk of who is hit makes these shorter by this part (the game's own settings).
+constexpr int kResilienceLevel = 21;
+constexpr float kResilienceSmoke = 0.2f, kResilienceFirecrackers = 0.2f, kResilienceTrap = 0.2f, kResilienceKnives = 0.35f, kResilienceMute = 0.165f;
 constexpr float kMutedSpeed = 0.85f;  // of the usual one
 
 // NetPlayer ds2 member 24, alone: stunned from `now_s` on by `user`'s smoke or tripwire bomb.
