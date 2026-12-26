@@ -396,6 +396,14 @@ static void test_bot_move() {
     // Assassinate: a player locked a civilian. The list is good, with no player hunted (live run 2026-12-26).
     cl = read_contracts(acr::bots::unhex("c3400040005200804030014e01000180"));
     CHECK(cl.ok && !cl.guessed && cl.list.empty());
+    // Steal the Artifact, 2026-12-26: the artifact lies on the ground, then three hunt who has it.
+    for (const char* raw : {"c5000080004100804100c040700169564243c040300140", "c6c000c0004100804100802207a16fd000c040700169564243c040300140"}) {
+      cl = read_contracts(acr::bots::unhex(raw));
+      CHECK(cl.ok && !cl.guessed);
+      for (auto& c : cl.list) CHECK((c.second >> 22) == 0x17);
+    }
+    cl = read_contracts(acr::bots::unhex("ca400140004100804100c04101004100c0223b5f2fd0014040b00169564243c040f001404070014040300140"));
+    CHECK(cl.ok && !cl.guessed);
     // Artifacts of Artifact Assault (recorded 2026-12-26): created, taken, dropped, brought home.
     {
       using namespace acr::bots;

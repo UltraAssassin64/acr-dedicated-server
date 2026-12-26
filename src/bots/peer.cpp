@@ -2268,8 +2268,9 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
       bool ok = true;
       for (size_t k = 0; k < np; k++) {
         h.push_back(rd32(in, tab + 1 + 4 * k));
-        ok &= is_player(h.back()) || h.back() >> 22 == 0x18;  // 0x18: a civilian (Assassinate, locked by mistake)
       }
+      // Only a hunter is always a player. A target can also be a civilian (Assassinate, locked by mistake) or the
+      // artifact itself (Steal the Artifact, on the ground or just taken): nobody to hunt then.
       for (size_t k = 0; ok && k < n; k++) {
         uint8_t a = in[entries[k]], b = in[entries[k] + 1];
         if (a >= np || b >= np || !is_player(h[a])) ok = false;
