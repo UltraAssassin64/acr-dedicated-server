@@ -1333,7 +1333,12 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   } else {
     dead_ = true;
     uint32_t theirs = 0;
-    if (carrying() && artifact(false, &theirs)) send_msgs({rmc_call(0x587, theirs, 158, {})});  // drops it
+    if (carrying() && artifact(false, &theirs)) {
+      // Shot or poisoned it falls to the ground here, else it goes home.
+      const float here[3] = {body_.x, body_.y, body_.z};
+      bool far = args.size() > 18 && (args[18] == 0x25 || args[18] == 0x26);
+      send_msgs({far ? rmc_call(0x587, theirs, 157, artifact_drop_args(player_, here)) : rmc_call(0x587, theirs, 158, {})});
+    }
     stun_step_ = 0;
     post_respawn_step_ = 0;
     transitions_ = 0;
@@ -1622,7 +1627,9 @@ void Peer::on_artifact(uint32_t obj, const Artifact& a) {
   auto [it, fresh] = artifacts_.try_emplace(obj);
   Artifact old = it->second.state;
   it->second.state = a;
-  if (!fresh && !a.holder && (old.holder || a.scored)) it->second.back_at = now_ + (a.scored ? kArtifactScoredMs : kArtifactBackMs);
+  if (fresh || (!a.holder && a.taken_at < 0)) std::copy(a.at, a.at + 3, it->second.home);
+  if (a.scored) it->second.back_at = now_ + kArtifactScoredMs;
+  if (a.dropped()) LOGI("[bot %s] artifact %08x lies on the ground", cfg_.name.c_str(), obj);
   if (a.holder && a.holder != old.holder) LOGI("[bot %s] %08x has artifact %08x", cfg_.name.c_str(), a.holder, obj);
   learn_sides();
 }
@@ -1641,13 +1648,13 @@ void Peer::learn_sides() {
     if (std::find(t.players.begin(), t.players.end(), player_) != t.players.end())
       for (auto& m : nav_map().marks(t.id ? "flag2" : "flag1"))
         for (auto& [id, a] : artifacts_)
-          if (std::hypot(m.x - a.state.home[0], m.y - a.state.home[1]) < 3) return set(id);
+          if (std::hypot(m.x - a.home[0], m.y - a.home[1]) < 3) return set(id);
   for (auto& [id, a] : artifacts_)
     if (uint32_t h = a.state.holder) return set((h == player_ || same_team(h, player_)) == (id == one) ? two : one);
   for (auto& c : contracts_) {
     float p[3] = {body_.x, body_.y, body_.z};
     if (c.first != player_ && !player_pos(c.first, p)) continue;
-    auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].state.home[0] - p[0], artifacts_[id].state.home[1] - p[1]); };
+    auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].home[0] - p[0], artifacts_[id].home[1] - p[1]); };
     float a = far(one), b = far(two);
     if (std::max(a, b) < 1.5f * std::min(a, b)) continue;  // too near the middle to tell
     return set((c.first == player_ || same_team(c.first, player_)) == (a < b) ? one : two);
@@ -1658,7 +1665,7 @@ ArtifactJob Peer::artifact_work(uint64_t now, float* at) {
   if (artifacts_.size() != 2 || !team_mode_ || break_) return ArtifactJob::None;
   if (!own_sure_) learn_sides();
   if (!own_artifact_) {  // a guess, until the hunt tells
-    auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].state.home[0] - body_.x, artifacts_[id].state.home[1] - body_.y); };
+    auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].home[0] - body_.x, artifacts_[id].home[1] - body_.y); };
     uint32_t one = artifacts_.begin()->first, two = artifacts_.rbegin()->first;
     own_artifact_ = far(one) < far(two) ? one : two;
   }
@@ -1669,12 +1676,16 @@ ArtifactJob Peer::artifact_work(uint64_t now, float* at) {
   v.carrying = holder == player_;
   if (holder && same_team(holder, player_)) v.friend_carrying = holder;
   v.free = !holder && now >= theirs->back_at;
+  v.dropped = own->state.dropped();
+  v.dropped_near = std::hypot(own->state.at[0] - body_.x, own->state.at[1] - body_.y) < 25;
   for (auto& t : teams_) {
     auto me = std::find(t.players.begin(), t.players.end(), player_);
     if (me != t.players.end()) v.place = int(me - t.players.begin()), v.mates = int(t.players.size());
   }
   ArtifactJob job = artifact_job(v);
-  const float* to = job == ArtifactJob::Steal ? theirs->state.home : own->state.home;
+  const float* to = job == ArtifactJob::Steal    ? (theirs->state.dropped() ? theirs->state.at : theirs->home)
+                    : job == ArtifactJob::Return ? own->state.at
+                                                 : own->home;
   std::copy(to, to + 3, at);
   if (job == ArtifactJob::Escort && !player_pos(v.friend_carrying, at)) job = ArtifactJob::Guard;
   return job;
@@ -1710,15 +1721,15 @@ bool Peer::artifact_step(uint64_t now, ArtifactJob job, const float* at, float d
       return true;
     }
   } else {
-    bool bring = job == ArtifactJob::Bring;
-    const float* home = artifact(true)->state.home;
+    bool bring = job == ArtifactJob::Bring, back = job == ArtifactJob::Return;
+    const float* home = artifact(true)->home;
     // Loud on its own side, calm where it is hunted, and quick for the last few steps.
-    *run = bring || d < 12 || std::hypot(home[0] - body_.x, home[1] - body_.y) < d;
+    *run = bring || back || d < 12 || std::hypot(home[0] - body_.x, home[1] - body_.y) < d;
     uint32_t theirs = 0;
-    artifact(false, &theirs);
+    artifact(back, &theirs);  // for `back` it is ours
     if (d < kArtifactReach && flat < 3) {
       if (!artifact_near_) artifact_near_ = now;
-      if (!bring && !own_sure_) {
+      if (!bring && !back && !own_sure_) {
         // Nobody came for us here: perhaps it is our own.
         if (now - artifact_near_ > 3000) own_artifact_ = theirs, artifact_near_ = 0;
         return true;
@@ -1726,9 +1737,9 @@ bool Peer::artifact_step(uint64_t now, ArtifactJob job, const float* at, float d
       if (now - artifact_asked_ >= 2000) {
         artifact_asked_ = now;
         float me[3] = {body_.x, body_.y, body_.z}, t = session_time(now);
-        send_msgs({bring ? rmc_call(0x587, theirs, 159, artifact_score_args(player_, t))
-                         : rmc_call(0x3007, theirs, 156, artifact_take_args(player_, me, t))});
-        LOGI("[bot %s] %s", cfg_.name.c_str(), bring ? "brings the artifact home" : "takes the enemy's artifact");
+        send_msgs({bring || back ? rmc_call(0x587, theirs, back ? 160 : 159, artifact_score_args(player_, t))
+                                 : rmc_call(0x3007, theirs, 156, artifact_take_args(player_, me, t))});
+        LOGI("[bot %s] %s", cfg_.name.c_str(), back ? "sends our artifact home" : bring ? "brings the artifact home" : "takes the enemy's artifact");
       }
       if (d < 1.5f) return true;
     } else {
@@ -3144,7 +3155,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   if (job == ArtifactJob::Bring) flee = hunt = false;
   if (job != ArtifactJob::None && hunt && !direct) {
     // Beside our own artifact the compass is no help: only a target we can see, or just saw.
-    const float* home = artifact(true)->state.home;
+    const float* home = artifact(true)->home;
     float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
     if (in_view(q)) prey_seen_ = now;
     if (std::hypot(home[0] - body_.x, home[1] - body_.y) < kArtifactJam && now - prey_seen_ > 5000) hunt = false;

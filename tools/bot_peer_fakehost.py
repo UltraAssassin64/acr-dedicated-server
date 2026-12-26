@@ -161,8 +161,8 @@ def team_tick(el):
 ARTIFACT=os.environ.get("ARTIFACT"); art_home=[]; art_said=[False,0.0]
 def art_bits(holder,t,home,scored=0):
     return "".join(f"{b:08b}" for b in struct.pack("<I4f",holder,t,*home))+str(scored)
-def art_state(i,holder,t,scored=0):
-    rsend(b"\x02"+struct.pack("<I",0x0b400001+i)+b"\x02"+int("1010"+art_bits(holder,t,art_home[i],scored)+"000",2).to_bytes(21,"big"))
+def art_state(i,holder,t,scored=0,at=None):
+    rsend(b"\x02"+struct.pack("<I",0x0b400001+i)+b"\x02"+int("1010"+art_bits(holder,t,at or art_home[i],scored)+"000",2).to_bytes(21,"big"))
 def artifact_tick(el):
     if not art_home and bot_pos and team_step[0]>=6:
         x,y=bot_pos[-1][:2]; way=-1 if x>0 else 1
@@ -171,6 +171,8 @@ def artifact_tick(el):
             bits=f"{int(head,16):036b}"+"1"+art_bits(0,-1.0,art_home[i])+"00"
             rsend(b"\x12"+struct.pack("<II",0x0b400001+i,HOST)+bytes.fromhex("02010001")+int(bits,2).to_bytes(25,"big"))
         print("ARTIFACTS", art_home)
+        # ARTIFACT=dropped: the host's player was shot with the bot's, 9 m from its place.
+        if ARTIFACT=="dropped": art_state(1,0x05c00001,el); art_state(1,0,el+1,at=(x+9*way,y,0.0))
     if art_home and bot_pos and not art_said[0] and math.dist(bot_pos[-1][:2],art_home[0][:2])<7:
         art_said[0]=True; print("CONTRACT host -> bot")
         rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1)],[0x05c00001,0x05c00101]))
@@ -179,6 +181,9 @@ def artifact_call(meth,m,el):
     at=bot_pos[-1][:2]
     if meth==156:
         print("ARTIFACT TAKEN", round(math.dist(at,art_home[0][:2]),1)); art_state(0,0x05c00101,struct.unpack("<f",m[33:37])[0])
+    elif meth==160:
+        print("ARTIFACT RETURNED", round(math.dist(at,(art_home[1][0]+(art_home[0][0]-art_home[1][0])*9/16,art_home[1][1])),1)); art_state(1,0,-1.0)
+        rsend(b"\x0a"+struct.pack("<HIIIH",0x7a,0x3007,HOST,0x0b400002,161)+m[17:25])
     elif meth==159:
         print("ARTIFACT HOME", round(math.dist(at,art_home[1][:2]),1)); art_state(0,0,struct.unpack("<f",m[21:25])[0],1); art_said[1]=el+3
         rsend(b"\x0a"+struct.pack("<HIIIH",0x7a,0x3007,HOST,0x0b400001,162)+m[17:25])
@@ -246,7 +251,7 @@ def handle(m):
             if TEAM and not team_step[2]: print("TOO EARLY")
             if team_step[0]==3: team_step[0]=4; team_step[1]=time.time()
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
-        elif ARTIFACT and meth in (156,159): artifact_call(meth,m,time.time()-t_join)
+        elif ARTIFACT and meth in (156,159,160): artifact_call(meth,m,time.time()-t_join)
         elif meth==40:
             a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
             print("BOT HITS", "stun" if a[23]&8 else "kill", hex(u32(a,0)), "at", [v/100 for v in at], "host", fight_pos)

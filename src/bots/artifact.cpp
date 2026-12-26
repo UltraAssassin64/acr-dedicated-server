@@ -26,11 +26,11 @@ static bool read_at(const std::vector<uint8_t>& d, size_t bit, Artifact* out) {
   Artifact a;
   a.holder = bits32(d, bit);
   a.taken_at = real(bits32(d, bit + 32));
-  for (int i = 0; i < 3; i++) a.home[i] = real(bits32(d, bit + 64 + 32 * size_t(i)));
+  for (int i = 0; i < 3; i++) a.at[i] = real(bits32(d, bit + 64 + 32 * size_t(i)));
   size_t end = bit + 5 * 32;
   a.scored = (d[end / 8] >> (7 - end % 8)) & 1;  // just brought home
   if (a.holder && a.holder >> 22 != 0x17) return false;
-  for (float h : a.home)
+  for (float h : a.at)
     if (!std::isfinite(h) || std::fabs(h) > 5000) return false;
   *out = a;
   return true;
@@ -64,9 +64,16 @@ std::vector<uint8_t> artifact_score_args(uint32_t player, float now_s) {
   return v;
 }
 
+std::vector<uint8_t> artifact_drop_args(uint32_t player, const float* at) {
+  std::vector<uint8_t> v;
+  put(v, player), put(v, at[0]), put(v, at[1]), put(v, at[2]);
+  return v;
+}
+
 ArtifactJob artifact_job(const ArtifactView& v) {
   if (v.carrying) return ArtifactJob::Bring;
   bool thief = v.place * 2 < v.mates;  // the odd one out steals
+  if (v.dropped && (!thief || !v.free || v.dropped_near)) return ArtifactJob::Return;
   if (v.friend_carrying) return thief ? ArtifactJob::Escort : ArtifactJob::Guard;
   return thief && v.free ? ArtifactJob::Steal : ArtifactJob::Guard;
 }

@@ -76,6 +76,7 @@ RUNS = {
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
+    "sends its dropped artifact home, then steals the enemy's": ({"TEAM": "1", "ARTIFACT": "dropped", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "steals the enemy's artifact and takes it home": ({"TEAM": "1", "ARTIFACT": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "focus: at once after the real player among several": ({"FIGHT": "kill", "MANY": "1", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -780,8 +781,8 @@ def main():
                     if first is None or first[17 + 7] != 0 or first[29:33].hex() != "060a0e08":
                         problems["a spawn without its first move"] = 1
             if "ARTIFACT" in env:
-                acts = [mm.u16(m, 15) for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (156, 158, 159)]
-                if acts[:2] != [156, 159]:
+                acts = [mm.u16(m, 15) for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (156, 157, 158, 159, 160)]
+                if acts[:3] != [160, 156, 159] if env["ARTIFACT"] == "dropped" else acts[:2] != [156, 159]:
                     problems["should have taken the enemy's artifact home: %s" % acts] = 1
             if "TAKEN" in env:
                 # The host's player has the bot's first choice, and the host swaps the second: the bot

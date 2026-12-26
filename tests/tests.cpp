@@ -409,11 +409,15 @@ static void test_bot_move() {
       using namespace acr::bots;
       Artifact a;
       CHECK(read_artifact_create(acr::bots::unhex("f63fbff15800000000000405fb2a39e615dcf1921ba3e81208"), &a) && !a.holder && a.taken_at == -1 &&
-            std::fabs(a.home[0] + 47.07f) < 0.01f && std::fabs(a.home[1] - 178.62f) < 0.01f && !a.scored);
+            std::fabs(a.at[0] + 47.07f) < 0.01f && std::fabs(a.at[1] - 178.62f) < 0.01f && !a.scored);
       CHECK(read_artifact(acr::bots::unhex("a0101c0052526344365473cc2bb9e3243747d02410"), &a) && a.holder == 0x05c00101 && !a.scored);
-      CHECK(std::fabs(a.home[2] - 8.16f) < 0.01f && a.taken_at > 180 && a.taken_at < 181);
+      CHECK(std::fabs(a.at[2] - 8.16f) < 0.01f && a.taken_at > 180 && a.taken_at < 181);
       CHECK(read_artifact(acr::bots::unhex("a000000002b27984365473cc2bb9e3243747d02418"), &a) && !a.holder && a.scored);
+      CHECK(!a.dropped());
+      CHECK(read_artifact(acr::bots::unhex("a00000000a4303243256447429e50f542072c49410"), &a) && a.dropped() && std::fabs(a.at[0] - 49.85f) < 0.01f);
       CHECK(!read_artifact(acr::bots::unhex("c08000002c18"), &a));
+      const float lies[3] = {f(0x42476425u), f(0x42f5509eu), f(0x41492c07u)};
+      CHECK(artifact_drop_args(0x05c00101, lies) == acr::bots::unhex("0101c005256447429e50f542072c4941"));
       float at[3] = {f(0xc23f7c48u), f(0x432db67du), f(0x41066679u)};
       CHECK(artifact_take_args(0x05c00101, at, f(0x42e96e98u)) == acr::bots::unhex("0101c005487c3fc27db62d4379660641986ee942"));
       CHECK(artifact_score_args(0x05c00101, f(0x4396a72bu)) == acr::bots::unhex("0101c0052ba79643"));
@@ -422,6 +426,12 @@ static void test_bot_move() {
       CHECK(artifact_job(v) == ArtifactJob::Steal);
       v.place = 2;
       CHECK(artifact_job(v) == ArtifactJob::Guard);
+      v.dropped = true;
+      CHECK(artifact_job(v) == ArtifactJob::Return);
+      v.place = 0;
+      CHECK(artifact_job(v) == ArtifactJob::Steal);
+      v.dropped_near = true;
+      CHECK(artifact_job(v) == ArtifactJob::Return);
       v.carrying = true;
       CHECK(artifact_job(v) == ArtifactJob::Bring);
     }

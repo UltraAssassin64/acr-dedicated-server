@@ -11,29 +11,34 @@ namespace acr::bots {
 constexpr uint32_t kClsArtifact = 45;
 constexpr float kArtifactReach = 4.9f;             // to take it, and to score: 5 m in the game's settings
 constexpr float kArtifactJam = 25;                 // this close to its own artifact a player's compass shows nothing useful
-constexpr uint64_t kArtifactBackMs = 15000;        // a dropped one can't be taken for so long
-constexpr uint64_t kArtifactScoredMs = 3000;       // nor one that was brought home
+constexpr uint64_t kArtifactScoredMs = 3000;       // one that was brought home can't be taken for so long
 
 struct Artifact {
   uint32_t holder = 0;                             // player handle
   float taken_at = -1;                             // session time
-  float home[3] = {0, 0, 0};
+  float at[3] = {0, 0, 0};                         // its home, or where it lies on the ground
   bool scored = false;
+  // Its carrier died by a shot or by poison: it lies there until a defender's touch sends it home. After any other kill it is home at once.
+  bool dropped() const { return !holder && !scored && taken_at >= 0; }
 };
 bool read_artifact_create(const std::vector<uint8_t>& data, Artifact* out);  // `data` follows the message's 13-byte header
 bool read_artifact(const std::vector<uint8_t>& ds2, Artifact* out);          // an update, without its header
 
 std::vector<uint8_t> artifact_take_args(uint32_t player, const float* at, float now_s);  // RMC 156, to all
-std::vector<uint8_t> artifact_score_args(uint32_t player, float now_s);                  // RMC 159, to the host; dropping it (158) has none
+std::vector<uint8_t> artifact_score_args(uint32_t player, float now_s);                  // RMC 159, to the host; 160 (sends it home) has the same
+std::vector<uint8_t> artifact_drop_args(uint32_t player, const float* at);                 // RMC 157; killed from close by it is 158, without any
 
-enum class ArtifactJob { None, Bring, Steal, Escort, Guard };
+enum class ArtifactJob { None, Bring, Steal, Escort, Guard, Return };
 struct ArtifactView {
   bool carrying = false;       // we have theirs
   uint32_t friend_carrying = 0;
   bool free = false;           // theirs can be taken now
+  bool dropped = false;        // ours lies somewhere
+  bool dropped_near = false;   // close enough for a thief to turn back for it
   int place = 0, mates = 0;    // our number among the team's players, and how many there are
 };
-// What to do when nobody is there to hunt: half of a team steals, the other half stays by its own artifact.
+// What to do when nobody is there to hunt: half of a team steals, the other half stays by its own artifact
+// and sends it home when it was dropped.
 ArtifactJob artifact_job(const ArtifactView& v);
 
 }  // namespace acr::bots

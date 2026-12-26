@@ -268,6 +268,7 @@ class Peer {
   // Artifact Assault
   struct ArtifactSeen {
     Artifact state;
+    float home[3] = {0, 0, 0};
     uint64_t back_at = 0;  // when it can be taken again
   };
   std::map<uint32_t, ArtifactSeen> artifacts_;
