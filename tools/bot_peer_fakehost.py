@@ -602,6 +602,7 @@ types={}
 for m in got: types[m[0]]=types.get(m[0],0)+1
 if vip_far: print("VIP FAR", round(max(vip_far[80:] or [99]),1), "m at most,", round(sum(vip_far[80:])/max(1,len(vip_far[80:])),1), "on average")
 if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))
+if bot_pos: print("BOT BOX", *(round(max(abs(p[k]) for p in bot_pos),1) for k in (0,1)))
 big=[(a,b) for a,b in zip(bot_pos,bot_pos[1:]) if ((a[0]-b[0])**2+(a[1]-b[1])**2)**.5>6.5*max(b[2]-a[2],0.05)+0.1]
 print("JUMPS", len(big), big[:4], "clock steps back", sum(b[2]<=a[2] for a,b in zip(bot_pos,bot_pos[1:])))
 if HOST_AT and bot_pos: print("DISTANCE to host over time", [round(((p[0]-HOST_AT[0])**2+(p[1]-HOST_AT[1])**2)**.5) for p in bot_pos[::20]], "heights", [p[3] for p in bot_pos[::20]])

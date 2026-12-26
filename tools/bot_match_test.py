@@ -77,7 +77,7 @@ RUNS = {
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "finds a target by itself in Assassinate": ({"FIGHT": "kill", "RUNNER": "1", "ASSASSIN": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
-    "looks for its target without a compass": ({"FIGHT": "kill", "RUNNER": "1", "NOCOMPASS": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "looks for its target without a compass, inside the walls of Deathmatch": ({"FIGHT": "kill", "RUNNER": "1", "NOCOMPASS": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "wears the Count once corrupted, and its own character in the next round": ({"CORRUPT": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "kills both VIPs": ({"TEAM": "1", "ESCORT": "kill", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "walks with a VIP of its team": ({"TEAM": "1", "ESCORT": "guard", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -313,6 +313,10 @@ def run(server, tmp, n, env, out):
             if "PRIZE" in env:
                 with open(os.path.join(folder, "flat.txt"), "a") as f:
                     f.write("mark steal 0f0959a4 -30 -30 0\nmark steal 0f0959a5 12 9 0\n")
+            if "NOCOMPASS" in env:  # Deathmatch: 52 x 52 m around 0, 0
+                with open(os.path.join(folder, "flat.txt"), "a") as f:
+                    f.write("mark dmspawn 1 10 10 0\nmark dmspawn 2 -10 -10 0\n")
+                    f.write("".join("wall dm %d %d %d %d 0 30\n" % w for w in ((-26, -26, 26, -26), (26, -26, 26, 26), (26, 26, -26, 26), (-26, 26, -26, -26))))
             if "BUILDING" in env:
                 add_building(os.path.join(folder, "flat.txt"), env["BUILDING"])
             if "GATES" in env:
@@ -800,6 +804,10 @@ def main():
                 with open(os.path.join(tmp, str(n), "server.txt"), errors="replace") as f:
                     if "sees its target 05c00001" not in f.read():
                         problems["never saw its target"] = 1
+                with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
+                    box = re.search(r"BOT BOX (\S+) (\S+)", f.read())
+                if not box or max(map(float, box.groups())) > 26:
+                    problems["left the part Deathmatch is played on: %s" % (box and box.group(0))] = 1
             if "CORRUPT" in env:
                 worn = [(ms, m[7]) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] == 0x89]
                 points = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 75 and m[23] == 0x2a]

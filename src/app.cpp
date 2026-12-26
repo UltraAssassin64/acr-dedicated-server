@@ -651,6 +651,7 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       LOGI("[bot] character %02x: weapon id not known yet, it will carry the Count's", pc.skin);
     if (pc.skin) LOGI("[bot] %s gets character %02x %s (%zu of %zu)", a->name.c_str(), pc.skin, bots::character_name(pc.skin),
                       (next_skin + skin_order.size() - 1) % skin_order.size() + 1, skin_order.size());
+    pc.mode_forced = [this] { return bot_mode != 0; };
     pc.mode = [this, host]() mutable {
       uint32_t pid = 0;
       GameSession* s = nullptr;

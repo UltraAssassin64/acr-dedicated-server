@@ -116,6 +116,9 @@ equal, then a character, and spawn when the host does.
 
 In Artifact Assault half of a team goes for the enemy's artifact and brings it home, the other half stays by its own.
 Within 25 m of their own artifact bots only go for enemies they can see, because a player's compass is jammed there.
+In Deathmatch there is no compass: bots walk about until they see their target and lose it again when it gets out of sight.
+They stay inside the part of the map that Deathmatch is played on, which the map file tells (maps are read again once).
+In Escort they kill the other team's VIPs or walk with their own; in Corruption a caught bot comes back as the Count.
 In Assassinate bots aren't told who is a player: one that runs, climbs, turns about or just stands near them unblended is
 found out after a while (`notice` sets how fast). They get closer, lock it, and lose the lock after 5 s out of sight.
 In Steal the Artifact they run for it while it lies on the ground and hunt whoever carries it. In Chest Capture the hunted

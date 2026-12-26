@@ -237,6 +237,7 @@ const char* parkour_kind(const std::string& name) {
 const char* mode_place(std::string name) {
   for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
   auto has = [&](const char* w) { return name.find(w) != std::string::npos; };
+  if (has("deathmatch")) return has("oob") ? "dmout" : has("spawn") ? "dmspawn" : nullptr;
   if (has("hijack")) return has("chest") ? "steal" : nullptr;
   if (has("ctf") && has("flag")) {
     size_t digit = name.find_last_of("0123456789");
@@ -520,7 +521,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v8 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v9 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -575,10 +576,10 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   std::error_code ec;
   if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
   std::ifstream f(dump, std::ios::binary);
-  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps, v7 no places of the game modes.
+  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps, v7 no places of the game modes, v8 not those of Deathmatch.
   std::string l;
   if (!std::getline(f, l)) return false;
-  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from"})
+  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from", "dump v8 from"})
     if (l.find(old) != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;
@@ -616,6 +617,56 @@ static std::string roofs_text(const std::vector<float>& tri) {
   return "mgr 0 id " + std::to_string(NavMap::kRoofs) + "\nmesh 0\n" + v + t + "i" + i + "\n";
 }
 
+// An invisible wall across the streets as "wall" lines, one per upright piece: x and y of its two ends, its foot, its height.
+// "dm" = that of Deathmatch (ACFE_RHO_HOS_DM_OOB_02A, ACFE_CONS_Deathmatch_OOB), "mode" = another mode's.
+static std::string wall_text(const std::string& bound) {
+  std::istringstream in(bound);
+  std::string w, name;
+  int k = 0, corners = 0, triangles = 0;
+  if (!(in >> w >> k >> name >> corners >> triangles) || corners <= 0 || triangles <= 0) return "";
+  std::vector<float> at(size_t(corners) * 3);
+  for (float& v : at) in >> v, v /= 100;
+  std::vector<size_t> tri(size_t(triangles) * 3);
+  for (size_t& t : tri) in >> t;
+  float m[12];
+  in >> w >> k;
+  for (float& v : m) in >> v;
+  if (!in) return "";
+  std::vector<std::array<float, 3>> p(size_t(corners), {0, 0, 0});
+  for (size_t i = 0; i < p.size(); i++)
+    for (size_t a = 0; a < 3; a++) p[i][a] = m[9 + a] + at[i * 3] * m[a] + at[i * 3 + 1] * m[3 + a] + at[i * 3 + 2] * m[6 + a];
+  for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+  const char* kind = name.find("dm_") != std::string::npos || name.find("deathmatch") != std::string::npos ? "dm" : "mode";
+  std::map<std::array<long, 4>, std::pair<float, float>> pieces;
+  for (size_t t = 0; t + 2 < tri.size(); t += 3) {
+    if (tri[t] >= p.size() || tri[t + 1] >= p.size() || tri[t + 2] >= p.size()) return "";
+    const std::array<float, 3>* c[3] = {&p[tri[t]], &p[tri[t + 1]], &p[tri[t + 2]]};
+    float longest = 0, low = 1e9f, high = -1e9f;
+    size_t from = 0;
+    for (size_t e = 0; e < 3; e++) {
+      const auto &a = *c[e], &b = *c[(e + 1) % 3];
+      float l = std::hypot(b[0] - a[0], b[1] - a[1]);
+      if (l > longest) longest = l, from = e;
+      low = std::min(low, a[2]), high = std::max(high, a[2]);
+    }
+    const auto &a = *c[from], &b = *c[(from + 1) % 3], &o = *c[(from + 2) % 3];
+    // Lying flat, it is a lid or a floor.
+    if (longest < 0.1f || std::fabs((b[0] - a[0]) * (o[1] - a[1]) - (b[1] - a[1]) * (o[0] - a[0])) / longest > 0.2f) continue;
+    std::array<long, 4> key = {std::lround(a[0] * 100), std::lround(a[1] * 100), std::lround(b[0] * 100), std::lround(b[1] * 100)};
+    if (std::make_pair(key[2], key[3]) < std::make_pair(key[0], key[1])) std::swap(key[0], key[2]), std::swap(key[1], key[3]);
+    auto [it, fresh] = pieces.insert({key, {low, high}});
+    if (!fresh) it->second = {std::min(low, it->second.first), std::max(high, it->second.second)};
+  }
+  std::string text;
+  char line[128];
+  for (auto& [e, z] : pieces) {
+    std::snprintf(line, sizeof line, "wall %s %.2f %.2f %.2f %.2f %.2f %.2f\n", kind, double(e[0]) / 100, double(e[1]) / 100, double(e[2]) / 100,
+                  double(e[3]) / 100, double(z.first), double(z.second - z.first));
+    text += line;
+  }
+  return text;
+}
+
 // Adds the roofs that can be reached from the streets, and a "hop" line for each way from one level to another.
 static int add_levels(ForgeMap* m) {
   Solids solids;
@@ -627,7 +678,11 @@ static int add_levels(ForgeMap* m) {
   m->bounds.erase(std::unique(m->bounds.begin(), m->bounds.end()), m->bounds.end());
   for (auto& b : m->bounds) {
     Solids one;
-    if (!one.parse(b) || walked_through(*map.graph(), one)) continue;
+    if (!one.parse(b)) continue;
+    if (walked_through(*map.graph(), one)) {
+      m->dump += wall_text(b);
+      continue;
+    }
     std::string n = std::to_string(m->shapes++);
     size_t place = b.find("\nsolid 0 ");
     m->solids += "shape " + n + b.substr(7, place - 6) + "solid " + n + b.substr(place + 8);

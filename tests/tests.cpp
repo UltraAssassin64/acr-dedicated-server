@@ -397,6 +397,10 @@ static void test_bot_move() {
     // Assassinate: a player locked a civilian. The list is good, with no player hunted (live run 2026-12-26).
     cl = read_contracts(acr::bots::unhex("c3400040005200804030014e01000180"));
     CHECK(cl.ok && !cl.guessed && cl.list.empty());
+    // The host's word on the mode, in matches of 2026-12-26: Wanted, Assassinate, Escort, Corruption, Deathmatch.
+    const std::pair<const char*, uint32_t> modes[] = {{"c0bc889d8181004000000000000083410040", 4}, {"fe14e75d0181804000000000000083410040", 6},
+        {"ff8180d34181c04000000000000083410080", 7}, {"ff8180d34184004000000000000083410080", 16}, {"f71a381d0182404000000000000083410080", 9}, {"0140", 0}};
+    for (auto& [raw, mode] : modes) CHECK(acr::bots::read_match_mode(acr::bots::unhex(raw)) == mode);
     // Deathmatch: the area grows with every place somebody was at.
     acr::bots::PlayArea area;
     for (float p : {0.0f, 10.0f, 20.0f}) area.add(p, 0);

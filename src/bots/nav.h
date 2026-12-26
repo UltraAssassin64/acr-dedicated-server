@@ -99,6 +99,12 @@ class NavMap {
   bool on_main(float x, float y, float z) const;
   // Only this part is in play from now on: random points and routes stay in it. An area not known = the whole map.
   void limit(const PlayArea& area);
+  // The part Deathmatch is played on, when the map file tells: from its spawn points up to its invisible walls.
+  bool limit_deathmatch();
+  const std::vector<NavShut>& limits() const { return limits_; }  // those walls; none unless limited to them
+  // Whether this place is in the part in play, and not right at its edge.
+  bool playable(float x, float y, float z) const;
+  size_t in_play() const;  // triangles; all of them without a limit
   // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
   bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
@@ -115,6 +121,8 @@ class NavMap {
   int things_ = 0;  // chase breakers and hay
   std::vector<Hay> hay_;
   std::map<std::string, std::vector<Hay>> marks_;
+  std::map<std::string, std::vector<NavShut>> walls_;  // invisible ones of the modes that use a part of the map
+  std::vector<NavShut> limits_;
   std::map<std::string, std::vector<Spot>> spots_;
   std::string path_;
 };

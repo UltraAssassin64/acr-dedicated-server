@@ -325,6 +325,12 @@ bool NavMap::parse(const std::string& text) {
       std::string kind;
       Hay p;
       if (s >> kind >> std::hex >> p.id >> p.x >> p.y >> p.z) marks_[kind].push_back(p);
+    } else if (w == "wall") {
+      std::string kind;
+      NavShut p{};
+      if (!(s >> kind >> p.wall[0] >> p.wall[1] >> p.wall[2] >> p.wall[3] >> p.z >> p.h)) continue;
+      p.x = (p.wall[0] + p.wall[2]) / 2, p.y = (p.wall[1] + p.wall[3]) / 2, p.r = 1;
+      walls_[kind].push_back(p);
     } else if (w == "hop") {
       NavHop h;
       int kind = 0;
@@ -453,7 +459,7 @@ bool NavMap::level_route(const float* a, const float* b, std::vector<float>& out
 
 void NavMap::use(bool on) {
   if (on == (solids_ != nullptr) || !imported() || !more_) return;
-  things_ = 0, hay_.clear(), spots_.clear(), marks_.clear();
+  things_ = 0, hay_.clear(), spots_.clear(), marks_.clear(), walls_.clear();
   if (!on) {
     solids_.reset();
     parse(read(false));
@@ -468,7 +474,7 @@ void NavMap::use(bool on) {
   if (!s) {
     LOGW("[nav] %s: no roofs and walls, the bots stay in the streets", path_.c_str());
     more_ = false;
-    things_ = 0, hay_.clear(), spots_.clear(), marks_.clear();
+    things_ = 0, hay_.clear(), spots_.clear(), marks_.clear(), walls_.clear();
     parse(read(false));
     return;
   }
@@ -521,8 +527,57 @@ bool NavMap::on_main(float x, float y, float z) const {
   return t >= 0 && wcomp_[t] == main_walk_;
 }
 
+bool NavMap::limit_deathmatch() {
+  w_.off.clear(), limits_.clear();
+  if (!g_ || marks("dmspawn").empty()) return false;
+  auto walls = walls_.find("dm");
+  if (walls == walls_.end()) walls = walls_.find("mode");
+  if (walls == walls_.end()) return false;
+  const std::vector<NavShut>& shut = walls->second;
+  std::vector<uint8_t> off(size_t(g_->tris), 1);
+  std::vector<int> next;
+  for (auto& p : marks("dmspawn")) {
+    int t = locate(p.x, p.y, p.z, 2);
+    if (t >= 0 && off[size_t(t)]) off[size_t(t)] = 0, next.push_back(t);
+  }
+  size_t in = next.size();
+  while (!next.empty()) {
+    int u = next.back();
+    next.pop_back();
+    // By their middles, hops too: one can begin on a triangle that the wall cuts, on the far side of it.
+    auto go = [&](int v) {
+      if (!off[size_t(v)] || nav_shut(&shut, &g_->c[size_t(u) * 3], &g_->c[size_t(v) * 3])) return;
+      off[size_t(v)] = 0, in++, next.push_back(v);
+    };
+    for (int j = g_->ofs[size_t(u)]; j < g_->ofs[size_t(u) + 1]; j++) go(g_->nb[size_t(j)]);
+    if (!g_->hofs.empty())
+      for (int j = g_->hofs[size_t(u)]; j < g_->hofs[size_t(u) + 1]; j++) go(g_->hops[size_t(j)].b);
+  }
+  // Walls that don't close it off are not the right ones.
+  if (in < 20 || in > size_t(g_->tris) * 8 / 10) return false;
+  w_.off = std::move(off), limits_ = shut;
+  return true;
+}
+
+bool NavMap::playable(float x, float y, float z) const {
+  if (!g_ || int(w_.off.size()) != g_->tris) return true;
+  int t = locate(x, y, z, 3);
+  if (t < 0 || w_.off[size_t(t)]) return false;
+  for (auto& s : limits_) {
+    const float *a = s.wall, dx = a[2] - a[0], dy = a[3] - a[1];
+    const float f = std::max(0.0f, std::min(1.0f, ((x - a[0]) * dx + (y - a[1]) * dy) / std::max(0.01f, dx * dx + dy * dy)));
+    if (std::hypot(a[0] + dx * f - x, a[1] + dy * f - y) < 2) return false;
+  }
+  return true;
+}
+
+size_t NavMap::in_play() const {
+  if (!g_) return 0;
+  return int(w_.off.size()) == g_->tris ? size_t(std::count(w_.off.begin(), w_.off.end(), 0)) : size_t(g_->tris);
+}
+
 void NavMap::limit(const PlayArea& area) {
-  w_.off.clear();
+  w_.off.clear(), limits_.clear();
   if (!g_ || !area.known()) return;
   w_.off.resize(g_->tris);
   for (int t = 0; t < g_->tris; t++) w_.off[t] = !area.has(g_->c[t * 3], g_->c[t * 3 + 1]);

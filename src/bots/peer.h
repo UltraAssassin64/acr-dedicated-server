@@ -66,6 +66,8 @@ struct Team {
   std::vector<uint32_t> players;  // player handles
 };
 bool read_teams(const std::vector<uint8_t>& blob, std::vector<Team>& out);
+// The game mode's id in the host's object about the match (class 32, ds2); 0 = this update doesn't say.
+uint32_t read_match_mode(const std::vector<uint8_t>& ds2);
 // The side a score message (RMC 87) is about: {u8 length, u8 0, u8 side, 3 x 0, u8 count, players, ..}. In Corruption
 // side 0 = the corrupted.
 bool read_side(const std::vector<uint8_t>& args, Team* out);
@@ -124,6 +126,7 @@ struct PeerConfig {
   // (a body inside yours), 2 stand at the trail point farthest from the host, 3 old idle frame (no position)
   int pose = 0;
   std::function<uint32_t()> mode;  // the match's game mode (idGameMode), 0 = not known
+  std::function<bool()> mode_forced;  // `bot mode`: no matter what the host says
   bool give_back_npcs = true;  // migrate objects the host hands us straight back
   uint32_t delay_ms = 0;
   // This bot's own difficulty and `bot attack`; unset = what holds for all bots.
@@ -309,12 +312,16 @@ class Peer {
   uint32_t stalked_ = 0;            // taken for a player, not locked yet
   void lock_tick(uint64_t now);
   Sighting sight(uint32_t player, const float* at) const;
+  uint32_t match_mode_ = 0;         // as the host's messages tell
+  uint32_t mode() const;
+  void read_mode(const std::vector<uint8_t>& ds2);
   // Deathmatch: no compass tells where the target is, it has to be seen
   bool no_compass_ = false;
   uint32_t sought_ = 0;             // whom last_seen_ is about
   uint64_t last_seen_at_ = 0;       // 0 = not seen yet, or it is no longer there
   float last_seen_[3] = {0, 0, 0};
   bool looks_for(uint32_t prey, float* q, uint64_t now);
+  static bool limited_;             // the navmesh is limited to it
   static PlayArea area_;            // learned from where real players are; unknown in the other modes
   void learn_area();
   // Corruption: the corrupted hunt the clean and wear the Count; who is caught joins them till the round ends
@@ -322,6 +329,7 @@ class Peer {
   uint8_t worn_ = 0;                // the character our body was last built with
   uint64_t clean_points_at_ = 0;    // the next points for being clean
   void wear(std::vector<std::vector<uint8_t>>& out);
+  void corrupt(bool on, std::vector<std::vector<uint8_t>>& out);
   // Escort: the VIPs are civilians of the host, two at a time; who hunts them tells whose they are
   bool escort_ = false;
   std::map<uint32_t, bool> vips_;   // true = our team guards it

@@ -64,7 +64,7 @@ enum : uint8_t {
   kRmcResponse = 11, kFetch = 13, kBundle = 15, kMigration = 17, kCreateDuplica = 18, kCreatePromote = 19,
   kGetParticipants = 20, kParticipants = 21, kEos = 0xff,
 };
-enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28, kClsNpc = 24,
+enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28, kClsNpc = 24, kClsMatch = 32,
                   kClsCloud = 29, kClsAbilities = 30,
                   kClsChatter = 35 };
 static constexpr uint8_t kVport = 0x11;      // DO stream, port 1
@@ -993,6 +993,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
     }
     case kCreateDuplica: {
       uint32_t obj = rd32(m, 1), cls = obj >> 22;
+      if (cls == kClsMatch && m.size() > 13) read_mode({m.begin() + 13, m.end()});
       if (cls == kClsNpc) {
         if (m.size() > 16 && m[10] == 1) crowd_.on_place(obj, &m[11], m.size() - 11, now_, true);
       } else if (cls == kClsIdGen) {
@@ -1067,18 +1068,14 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       if (method == kOnTrigger && target >> 22 == kClsBreaker) on_trigger(target, rd32(m, 7), args);
       if ((method == 87 || method == 88) && target >> 22 == kClsGameInfo) {
         // Only sent in modes with sides. Those of Corruption change all the time and nobody picks one.
-        if (cfg_.mode && cfg_.mode() == kModeCorruption) corruption_ = true;
+        if (mode() == kModeCorruption) corruption_ = true;
         else team_mode_ = true;
         Team side;
-        if (corruption_ && method == 87 && player_ && read_side(args, &side)) {
+        // Between rounds the list of the corrupted is the next round's; in one it may be older than our own fall. Before
+        // the first round it can hold everybody.
+        if (corruption_ && method == 87 && player_ && spawned_ && read_side(args, &side) && side.id == 0 && !side.players.empty()) {
           bool ours = std::find(side.players.begin(), side.players.end(), player_) != side.players.end();
-          // Between rounds the list of the corrupted is the next round's; in one it may be older than our own fall.
-          bool now_corrupted = ours ? side.id == 0 : corrupted_ && !(side.id == 0 && !side.players.empty() && break_);
-          if (corrupted_ != now_corrupted) {
-            corrupted_ = now_corrupted;
-            LOGI("[bot %s] %s", cfg_.name.c_str(), corrupted_ ? "is corrupted" : "is clean");
-            if (!dead_) wear(out);
-          }
+          if (ours || break_) corrupt(ours, out);
         }
       }
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
@@ -1186,10 +1183,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         out.push_back(rmc_call(0x587, host_player_, 18, state));
         if (!spawned_) {
           LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
-          const uint32_t mode = cfg_.mode ? cfg_.mode() : 0;
-          assassinate_ = mode == kModeAssassinate, escort_ = mode == kModeEscort;
-          no_compass_ = mode == kModeDeathmatch || mode == kModeEasyDeathmatch;
-          if (!no_compass_ && area_.known()) area_.clear(), nav_map().limit(area_);
+          const uint32_t m = mode();
+          assassinate_ = m == kModeAssassinate, escort_ = m == kModeEscort;
+          no_compass_ = m == kModeDeathmatch || m == kModeEasyDeathmatch;
+          if (no_compass_) learn_area();
+          else if (limited_) limited_ = false, area_.clear(), nav_map().limit(area_);
           if (assassinate_) LOGI("[bot %s] Assassinate: has to find its targets itself", cfg_.name.c_str());
           spawned_at_ = now_;
         }
@@ -1254,6 +1252,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         }
       }
       if (rd32(m, 1) >> 22 == kClsAbilities && m.size() > 6 && m[5] == 2) on_active_abilities({m.begin() + 6, m.end()});
+      if (rd32(m, 1) >> 22 == kClsMatch && m.size() > 6 && m[5] == 2) read_mode({m.begin() + 6, m.end()});
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
         if (read_skins_used({m.begin() + 6, m.end()}, skins_used_)) on_skins_used(out);
@@ -1266,6 +1265,12 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (cs.ok) {
           contracts_ok_ = true;
           contracts_ = cs.list;
+          // While a round runs only the corrupted hunt, and only the clean are hunted.
+          if (corruption_ && !break_ && spawned_ && !dead_) {
+            bool hunts = false, hunted = false;
+            for (auto& c : contracts_) hunts |= c.first == player_, hunted |= c.second == player_;
+            if (hunts != hunted) corrupt(hunts, out);
+          }
           if (escort_)
             for (auto& v : cs.vips) {
               bool ours = v.first != player_ && !same_team(v.first, player_);
@@ -1564,7 +1569,7 @@ void Peer::forget_match() {
   game_info_ = spawn_mgr_ = host_player_ = 0;
   game_phase_ = 0, game_phase_at_ = 0;
   team_mode_ = false, teams_.clear(), team_at_ = team_in_ = 0;
-  corruption_ = corrupted_ = false, worn_ = 0, clean_points_at_ = 0;
+  corruption_ = corrupted_ = false, worn_ = 0, clean_points_at_ = 0, match_mode_ = 0;
   ready1_sent_ = ready4_sent_ = host_spawned_ = break_ = false;
   round_at_ = 0, round_step_ = 0;
   skin_sent_ = card_sent_ = false, skins_used_.clear();
@@ -2156,6 +2161,13 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
 
+void Peer::corrupt(bool on, std::vector<std::vector<uint8_t>>& out) {
+  if (corrupted_ == on) return;
+  corrupted_ = on;
+  LOGI("[bot %s] is %s", cfg_.name.c_str(), on ? "corrupted" : "clean");
+  if (!dead_ && spawned_) wear(out);
+}
+
 void Peer::wear(std::vector<std::vector<uint8_t>>& out) {
   uint8_t skin = corrupted_ || !cfg_.skin ? kCount : cfg_.skin;
   if (skin == worn_) return;
@@ -2453,6 +2465,7 @@ void Peer::timers(uint64_t now) {
       std::vector<uint8_t> locked;
       for (auto& u : skins_used_)
         if (!u.left) locked.push_back(u.skin);
+      if (mode() == kModeCorruption) locked.push_back(kCount);  // only the corrupted wear it
       if (!team_mode_ && cfg_.other_skin && std::find(locked.begin(), locked.end(), cfg_.skin) != locked.end()) {
         uint8_t other = cfg_.other_skin(locked);
         LOGI("[bot %s] character %02x %s is taken by another player, picking %02x %s", cfg_.name.c_str(), cfg_.skin,
@@ -2523,6 +2536,26 @@ void Peer::leave() {
 
 // NetGameInfo m_Contracts update (ds2, member 0 first): bits {1, skip 0 = 1}, u16 length, then
 // that many bytes: {u16 1, u16 count, count x {u8 2, u32 hunter, u32 target}}.
+uint32_t read_match_mode(const std::vector<uint8_t>& d) {
+  if (d.size() < 8 || (d[0] & 0xc0) != 0xc0) return 0;
+  // Bits: 1, 1, u32 map, u8 playlist, u8 mode.
+  const uint8_t playlist = uint8_t(d[4] << 2 | d[5] >> 6), mode = uint8_t(d[5] << 2 | d[6] >> 6);
+  return playlist && mode <= 20 ? mode : 0;
+}
+
+// The mode of the match, in which the host's word counts most: the session keeps the mode of its first match.
+uint32_t Peer::mode() const {
+  uint32_t told = cfg_.mode ? cfg_.mode() : 0;
+  return cfg_.mode_forced && cfg_.mode_forced() ? told : match_mode_ ? match_mode_ : told;
+}
+
+void Peer::read_mode(const std::vector<uint8_t>& ds2) {
+  uint32_t m = read_match_mode(ds2);
+  if (!m || m == match_mode_) return;
+  match_mode_ = m;
+  LOGI("[bot %s] game mode %u, the host says", cfg_.name.c_str(), m);
+}
+
 bool read_side(const std::vector<uint8_t>& a, Team* out) {
   if (a.size() < 7 || a[2] > 1 || a.size() < 7 + size_t(a[6]) * 4) return false;
   *out = {a[2], {}};
@@ -2733,7 +2766,7 @@ std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim) {
 bool Peer::place_body(uint64_t now) {
   if (on_nav_ && cfg_.pose == 0) {
     // Deathmatch before the area is known: not far from the host's player, who is surely in it.
-    if (no_compass_ && !area_.known()) return nav_place(now, 10, 20);
+    if (no_compass_ && !area_.known() && nav_map().limits().empty()) return nav_place(now, 10, 20);
     return nav_place(now, 20, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
   }
   if (!host_pos_.has_pos || !trail_.size()) return false;
@@ -2865,13 +2898,24 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
 
 float Peer::near_ = 0;
 PlayArea Peer::area_;
+bool Peer::limited_ = false;
 
-// Deathmatch is played on a part of the map that no message or named object tells. Real players can't leave it, so every
-// place they are at is in it.
+// Deathmatch is played on a part of the map, behind invisible walls that the map file has. Without them: real players can't
+// leave that part, so every place they are at is in it.
 void Peer::learn_area() {
   static uint32_t map = 0;
+  static int triangles = 0;
+  static bool told = false;
   bool grew = false;
-  if (map != nav_changes()) map = nav_changes(), area_.clear(), grew = true;
+  const NavGraph* g = nav_map().graph();
+  if (!g) return;
+  if (map != nav_changes() || triangles != g->tris || !limited_) {
+    map = nav_changes(), triangles = g->tris, limited_ = grew = true, area_.clear();
+    told = nav_map().limit_deathmatch();
+    if (told) LOGI("[bot] Deathmatch on %zu of %d triangles of this map, as its file tells", nav_map().in_play(), g->tris);
+    else LOGI("[bot] this map's file doesn't tell where Deathmatch is played: learning it from where players are");
+  }
+  if (told) return;
   if (host_pos_.has_pos && now_ - host_pos_at_ < 1000) grew |= area_.add(host_pos_.x, host_pos_.y);
   for (auto& [player, o] : others_)
     if (o.pos.has_pos && now_ - o.at < 1000 && real_player(player)) grew |= area_.add(o.pos.x, o.pos.y);
@@ -3867,7 +3911,7 @@ bool Peer::go_climb(uint64_t now, const float* away_from, const float* toward) {
   for (auto& c : learned_climbs(climb_dir_)) {
     if (auto t = taken.find(c.get()); t != taken.end() && now - t->second < 120000) continue;
     float d = std::hypot(c->from[0] - body_.x, c->from[1] - body_.y);
-    if (d > near_by || (no_compass_ && !(area_.has(c->from[0], c->from[1]) && area_.has(c->to[0], c->to[1])))) continue;
+    if (d > near_by || (no_compass_ && !(nav_map().playable(c->from[0], c->from[1], c->from[2]) && nav_map().playable(c->to[0], c->to[1], c->to[2])))) continue;
     if (toward) {
       float s = (d + std::hypot(c->to[0] - toward[0], c->to[1] - toward[1])) * 1.2f / kWalkPace + float(c->ms()) / 1000;
       if (s < best_s) best_s = s, best = c;
@@ -4740,7 +4784,7 @@ void Peer::pass_breakers(uint64_t now, bool run) {
 }
 
 std::vector<NavShut> Peer::shut_places() const {
-  std::vector<NavShut> shut;
+  std::vector<NavShut> shut = nav_map().limits();
   for (auto& e : breakers_) {
     const Breaker* b = find_breaker(e.second);
     if (b && b->closed_at && now_ - b->closed_at <= kShutMs && (b->h > 0 || e.first != passing_)) shut.push_back(shut_place(*b));
@@ -4772,7 +4816,7 @@ bool Peer::nav_breaker(const float* from) {
     if (!b || !b->world || (b->closed_at && now_ - b->closed_at < 2 * kShutMs)) continue;
     float d = std::hypot(b->x - me[0], b->y - me[1]);
     // Only one we reach well before whoever is after us.
-    if (no_compass_ && !area_.has(b->x, b->y, -2)) continue;  // those at the edge lead out of the area
+    if (no_compass_ && !nav_map().playable(b->x, b->y, b->z)) continue;  // those at the edge lead out of the area
     if (d < 3 || d > top || d + 3 > std::hypot(b->x - from[0], b->y - from[1])) continue;
     top = d, best = b;
   }
