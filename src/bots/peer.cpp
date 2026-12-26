@@ -880,10 +880,11 @@ static const uint64_t kEscapeMs = 8000;
 
 // Game messages the host sent to the Deck (capture 2) that need nothing from a bot: other players'
 // and NPCs' own state, scores, anti-cheat data.
+// 109 and 110: the host marks a civilian a player locked by mistake in Assassinate (UnsetVIP, RequestVIP).
 static bool expected_call(uint16_t method) {
   static const std::set<uint16_t> ok = {2,  4,  14, 15, 17, 18, 21, 22, 24, 25, 26, 27, 28,  30,  31,  33,  34,  35,
                                         36, 37, 38, 39, 128, 129, 40,  41,  42, 52, 53, 55, 58,
-                                        59, 60, 61, 71, 73, 84, 90, 91, 96, 97, 100, 119, 124, 142, 143, 144, 146, 148};
+                                        59, 60, 61, 71, 73, 84, 90, 91, 96, 97, 100, 109, 110, 119, 124, 142, 143, 144, 146, 148};
   return ok.count(method) != 0;
 }
 
@@ -2119,13 +2120,13 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
       bool ok = true;
       for (size_t k = 0; k < np; k++) {
         h.push_back(rd32(in, tab + 1 + 4 * k));
-        ok &= is_player(h.back());
+        ok &= is_player(h.back()) || h.back() >> 22 == 0x18;  // 0x18: a civilian (Assassinate, locked by mistake)
       }
       for (size_t k = 0; ok && k < n; k++) {
         uint8_t a = in[entries[k]], b = in[entries[k] + 1];
-        if (a >= np || b >= np) ok = false;
-        else r.list.push_back({h[a], h[b]});
-        if (ok && in[entries[k] + 2] & 0x80) {
+        if (a >= np || b >= np || !is_player(h[a])) ok = false;
+        else if (is_player(h[b])) r.list.push_back({h[a], h[b]});
+        if (ok && is_player(h[b]) && in[entries[k] + 2] & 0x80) {
           uint32_t v = rd32(in, entries[k] + 3);
           float seconds;
           std::memcpy(&seconds, &v, 4);

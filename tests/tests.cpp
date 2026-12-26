@@ -392,6 +392,9 @@ static void test_bot_move() {
     cl = read_contracts(acr::bots::unhex("c5000080004000804000c0403001404070014040f00140"));
     CHECK(cl.ok && !cl.guessed && cl.list.size() == 2 && cl.list[1].first == 0x05c00301 &&
           cl.list[1].second == 0x05c00101);
+    // Assassinate: a player locked a civilian. The list is good, with no player hunted (live run 2026-12-26).
+    cl = read_contracts(acr::bots::unhex("c3400040005200804030014e01000180"));
+    CHECK(cl.ok && !cl.guessed && cl.list.empty());
     // Characters in use: made-up lists in the recorded layout, byte aligned (update) and 3 bits off (create).
     {
       std::vector<uint8_t> list{0x89, 0x00, 2};
