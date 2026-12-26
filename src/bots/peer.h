@@ -87,6 +87,7 @@ ContractList read_contracts(const std::vector<uint8_t>& ds2);
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
 std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, uint8_t state, float now_s, uint8_t chasers);
 std::vector<uint8_t> bit_field_update(uint8_t v);
+int update_field(const std::vector<uint8_t>& ds2);  // which field of an object an update begins with
 const char* game_message_name(uint16_t id);
 bool is_stun(const std::vector<uint8_t>& wants_kill_args);
 bool hit_counts(const std::vector<uint8_t>& verdict_args);

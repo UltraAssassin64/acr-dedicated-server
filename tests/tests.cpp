@@ -435,6 +435,12 @@ static void test_bot_move() {
       v.carrying = true;
       CHECK(artifact_job(v) == ArtifactJob::Bring);
     }
+    // The gamer card, the ready state and the target in sight are three fields, all beginning with 84.
+    {
+      auto field = [](const char* h) { return acr::bots::update_field(acr::bots::unhex(h)); };
+      CHECK(field("840f83c0") != field("847fc080") && field("847fc080") == field("847fc000") && field("84c00000") != field("840f83c0"));
+      CHECK(field("9406") == field("9412") && field("9406") != field("b000") && field("88000000") != field("89ff02"));
+    }
     // Steal the Artifact (recorded 2026-12-26): changed hands by a kill, dropped by a shot; what a carrier sends.
     {
       using namespace acr::bots;

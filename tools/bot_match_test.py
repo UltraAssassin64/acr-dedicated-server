@@ -710,7 +710,7 @@ def main():
             if "SECOND" in env:
                 with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
                     told = f.read()
-                for sign in ("SECOND PLAYER linked", "sees a hit on 0x5c00201", "create 05c00101", "create 04c00101", "create 07000101",
+                for sign in ("SECOND PLAYER linked", "sees a hit on 0x5c00201", "create 05c00101", "card 05c00101", "create 04c00101", "create 07000101",
                              "create 08c00101", "call 25 05c00101", "delete 05c00101", "SECOND PLAYER told goodbye"):
                     if sign not in told:
                         problems["the other player's game never got: " + sign] = 1

@@ -561,6 +561,17 @@ void Peer::send_msgs(const std::vector<std::vector<uint8_t>>& msgs, bool reliabl
 // ---- the other players' games ----
 
 // What a game that connects later has to be told: our objects and the last value of each of their fields.
+// A bit-packed update starts with a 1 and the number of its first field: some zeros, a 1 and as many bits as zeros. That
+// can reach into the second byte: 840f.. (the gamer card with the character) isn't the field of 847fc080 (ready).
+int update_field(const std::vector<uint8_t>& ds2) {
+  auto bit = [&](size_t i) { return i / 8 < ds2.size() ? ds2[i / 8] >> (7 - i % 8) & 1 : 0; };
+  int zeros = 0;
+  while (zeros < 6 && !bit(size_t(1 + zeros))) zeros++;
+  int number = 0;
+  for (int i = 0; i <= zeros; i++) number = number << 1 | bit(size_t(1 + zeros + i));
+  return zeros << 8 | number;
+}
+
 void Peer::remember(const std::vector<uint8_t>& m) {
   uint32_t obj = rd32(m, 1);
   if (m[0] == kDelete) {
@@ -570,13 +581,7 @@ void Peer::remember(const std::vector<uint8_t>& m) {
     return;
   }
   if (m[0] == kRmcCall || (m[0] == kUpdate && (m.size() < 7 || (obj == player_ && m[5] == 1)))) return;  // movement
-  // A bit-packed update starts with the number of its first field: up to 3 more bits after 1 0.. 1.
-  auto field = [](const std::vector<uint8_t>& u) {
-    int b = u[6] & 0x7f, zeros = 0;
-    while (zeros < 6 && !(b & (0x40 >> zeros))) zeros++;
-    int bits = 7 - 2 * zeros - 1;  // what is left in this byte after the code
-    return zeros << 8 | (bits > 0 ? b >> bits : b);
-  };
+  auto field = [](const std::vector<uint8_t>& u) { return update_field({u.begin() + 6, u.end()}); };
   for (auto& o : announced_) {
     if (o[0] != m[0] || rd32(o, 1) != obj) continue;
     if (m[0] == kUpdate && (o[5] != m[5] || (m[5] == 2 && field(o) != field(m)))) continue;

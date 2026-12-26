@@ -336,6 +336,7 @@ class Second:
         if m[0]==10: kind="call %d"%struct.unpack_from("<H",m,15)[0]
         what="%s %08x"%(kind,u32(m,11) if m[0]==10 else u32(m,1))
         self.seen[what]=self.seen.get(what,0)+1
+        if m[0]==2 and m[5]==2 and m[6]==0x84 and m[7]<0x40: print("SECOND PLAYER card %08x"%u32(m,1))
         if m[0]==10 and struct.unpack_from("<H",m,15)[0]==40: print("SECOND PLAYER sees a hit on", hex(u32(m,17)))
     def tick(self,el):
         t=time.time()
