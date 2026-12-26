@@ -77,6 +77,9 @@ RUNS = {
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "finds a target by itself in Assassinate": ({"FIGHT": "kill", "RUNNER": "1", "ASSASSIN": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "wears the Count once corrupted, and its own character in the next round": ({"CORRUPT": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
+    "kills both VIPs": ({"TEAM": "1", "ESCORT": "kill", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "walks with a VIP of its team": ({"TEAM": "1", "ESCORT": "guard", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "opens one chest after the other": ({"TEAM": "1", "CHESTS": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes the artifact that all are after and holds it": ({"PRIZE": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends its dropped artifact home, then steals the enemy's": ({"TEAM": "1", "ARTIFACT": "dropped", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -333,7 +336,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else "bot mode 7" if "ESCORT" in env else "bot mode 16" if "CORRUPT" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -682,6 +685,8 @@ def main():
                 if fell and stab and not 3200 < stab[0] - fell[0] < 5000:  # players wait until the body lies still
                     problems["finished the body %d ms after the verdict" % (stab[0] - fell[0])] = 1
                 hits = [h for h in hits if h[1] != 0x05c00301] or [(False, 0x05c00001, 0)]  # its own target may be out of reach
+            if "ESCORT" in env:
+                hits = [h for h in hits if h[1] >> 22 != 24]  # VIPs, counted below
             wanted_stun = {"kill": False, "stun": True}.get(env.get("FIGHT"), True if "FOCUS" in env else None)
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
@@ -751,7 +756,7 @@ def main():
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))
                          for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (103, 122)]
                 mate = env["TEAM"] == "mate"
-                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * (2 if "ARTIFACT" in env or "CHESTS" in env else 3):
+                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * (2 if "ARTIFACT" in env or "CHESTS" in env or "ESCORT" in env else 3):
                     problems["should have picked team %d and spawned three times: %s" % (1 if mate else 2, asked)] = 1
                 # One character for the whole team, picked after the real players.
                 host_at = [ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x06400001 and m[6] == 0x88]
@@ -790,6 +795,23 @@ def main():
                 said = [m[6:].hex() for _, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] in (0x8d, 0x8e)]
                 if said[:3] != ["8d000000000100c00500", "8d0100c0050000000000", "8e0100c00500"]:
                     problems["should have locked the runner: %s" % said] = 1
+            if "CORRUPT" in env:
+                worn = [(ms, m[7]) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] == 0x89]
+                points = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 75 and m[23] == 0x2a]
+                asked = [struct.unpack_from("<6I", m, 17)[2:4] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 122]
+                own = worn[0][1] if worn else 0x3f
+                if [w[1] for w in worn] != [own, 0x3f, own] or own == 0x3f:
+                    problems["should have worn its own character, the Count, its own again: %s" % worn] = 1
+                elif not points or any(worn[1][0] < ms < worn[2][0] + 4900 for ms in points):
+                    problems["points for being clean at %s, worn %s" % (points, worn)] = 1
+                if asked[1:] != [(0, 7), (2, 16)]:
+                    problems["asked for its spawn points with %s" % asked] = 1
+            if "ESCORT" in env:
+                with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
+                    told = f.read()
+                far = re.search(r"VIP FAR ([0-9.]+)", told)
+                if told.count("VIP KILLED") != 2 if env["ESCORT"] == "kill" else not far or float(far.group(1)) > 8:
+                    problems["should have %s" % ("killed both VIPs" if env["ESCORT"] == "kill" else "stayed by a VIP: %s" % (far and far.group(0)))] = 1
             if "CHESTS" in env:
                 with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
                     told = f.read()

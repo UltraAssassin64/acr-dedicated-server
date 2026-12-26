@@ -25,16 +25,28 @@ void Crowd::on_place(uint32_t npc, const uint8_t* d, size_t n, uint64_t now, boo
   o.x = x, o.y = y, o.speed = speed, o.at = now;
 }
 
-std::vector<Passer> Crowd::near_to(float x, float y, float r, uint64_t now) const {
+Passer Crowd::guess(const One& o, uint64_t now) {
   constexpr float kAhead = 1.5f, kKnown = 2.5f;  // s after its last place it is taken to have stopped
+  Passer p{o.x, o.y, 0, 0};
+  if (o.speed > 0.2f && (o.dx != 0 || o.dy != 0)) {
+    float t = float(now - o.at) / 1000, s = o.speed * std::min(t, kKnown) - kAhead;
+    p.x += o.dx * s, p.y += o.dy * s;
+    if (t < kKnown) p.vx = o.dx * o.speed, p.vy = o.dy * o.speed;
+  }
+  return p;
+}
+
+bool Crowd::find(uint32_t npc, uint64_t now, Passer* out) const {
+  auto it = all_.find(npc);
+  if (it == all_.end()) return false;
+  *out = guess(it->second, now);
+  return true;
+}
+
+std::vector<Passer> Crowd::near_to(float x, float y, float r, uint64_t now) const {
   std::vector<Passer> out;
   for (auto& [id, o] : all_) {
-    Passer p{o.x, o.y, 0, 0};
-    if (o.speed > 0.2f && (o.dx != 0 || o.dy != 0)) {
-      float t = float(now - o.at) / 1000, s = o.speed * std::min(t, kKnown) - kAhead;
-      p.x += o.dx * s, p.y += o.dy * s;
-      if (t < kKnown) p.vx = o.dx * o.speed, p.vy = o.dy * o.speed;
-    }
+    Passer p = guess(o, now);
     if (std::hypot(p.x - x, p.y - y) <= r) out.push_back(p);
   }
   return out;

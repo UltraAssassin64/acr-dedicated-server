@@ -472,9 +472,14 @@ void App::Impl::give_back_skin(uint8_t skin) {
 // The next character in skin_order that no bot has and that isn't in `locked`; 0 = none left. The
 // place in the order is kept across bot leave/join and server restarts (to see every character).
 uint8_t App::Impl::take_skin(const std::vector<uint8_t>& locked) {
+  net::Endpoint host;
+  uint32_t pid = 0;
+  GameSession* s = nullptr;
+  const uint32_t mode = bot_mode ? bot_mode : find_match_host(host, pid, &s) && s ? s->attr(117, 0) : 0;
   for (size_t k = 0; k < skin_order.size(); k++) {
     uint8_t c = skin_order[(next_skin + k) % skin_order.size()];
     bool used = std::find(locked.begin(), locked.end(), c) != locked.end();
+    used |= mode == bots::kModeCorruption && c == 0x3f;  // the Count: only the corrupted wear it
     for (auto& p : peers) used |= p->config().skin == c;
     for (auto& r : retries) used |= r.cfg.skin == c;
     if (used) continue;

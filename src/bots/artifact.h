@@ -55,6 +55,7 @@ bool read_prize(const std::vector<uint8_t>& ds2, Prize* out);
 constexpr float kPrizeReach = 2;           // taken from 1 to 2.5 m
 constexpr uint64_t kPrizeEveryMs = 5030;   // points for holding it
 std::vector<uint8_t> prize_take_args(uint32_t id, uint32_t player, const float* at);        // RMC 72, to the host
+std::vector<uint8_t> survivor_args(uint32_t player, float now_s);  // Corruption: 5 s more without being corrupted
 std::vector<uint8_t> prize_taken_args(uint32_t player, float now_s);                        // RMC 75, to all
 std::vector<uint8_t> prize_held_args(uint32_t player, float now_s, float held_s, int n);    // RMC 76, to all; n from 0
 

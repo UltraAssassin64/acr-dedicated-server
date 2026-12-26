@@ -25,6 +25,7 @@ std::vector<uint8_t> hit_args(uint32_t victim, float now_s, const Spot& attacker
   uint32_t flags = stun ? 0x98100008u : behind ? 0x90140105u : 0x90140507u;
   if (in_spot) flags = 0x90140401u;  // the victim sits in a hiding spot, the attacker stands beside it
   if (poison_s > 0) flags = 0x90109000u;
+  if (victim >> 22 == 24) flags = behind ? 0xe0100010u : 0xe0100000u;  // a VIP of Escort
   std::vector<uint8_t> a;
   put(a, victim, 4);
   put(a, 43, 2);

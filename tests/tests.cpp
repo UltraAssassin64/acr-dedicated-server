@@ -397,6 +397,15 @@ static void test_bot_move() {
     // Assassinate: a player locked a civilian. The list is good, with no player hunted (live run 2026-12-26).
     cl = read_contracts(acr::bots::unhex("c3400040005200804030014e01000180"));
     CHECK(cl.ok && !cl.guessed && cl.list.empty());
+    // Escort, 2026-12-26: the Deck hunts two VIPs, civilians of the host, and the host's player hunts the Deck.
+    cl = read_contracts(acr::bots::unhex("c6c000c000400040800040c0010040300140407001570000019740000180"));
+    CHECK(cl.ok && !cl.guessed && cl.list.size() == 1 && cl.vips.size() == 2 && cl.vips[0].first == 0x05c00101 &&
+          cl.vips[0].second == 0x0600005c && cl.vips[1].second == 0x0600005d);
+    // Corruption: the host's player is the corrupted one.
+    acr::bots::Team side;
+    CHECK(acr::bots::read_side(acr::bots::unhex("120000000000010100c005000000010000000000"), &side) && side.id == 0 &&
+          side.players == std::vector<uint32_t>{0x05c00001});
+    CHECK(acr::bots::read_side(acr::bots::unhex("120001000000010101c00500000001b603000000"), &side) && side.id == 1);
     // Steal the Artifact, 2026-12-26: the artifact lies on the ground, then three hunt who has it.
     for (const char* raw : {"c5000080004100804100c040700169564243c040300140", "c6c000c0004100804100802207a16fd000c040700169564243c040300140"}) {
       cl = read_contracts(acr::bots::unhex(raw));

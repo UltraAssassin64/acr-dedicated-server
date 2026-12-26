@@ -29,7 +29,7 @@
  "30 R2M_SendApplyThrowingKnifeEffects > other": {"flags": ["807"]},
  "31 M2All_ApplyThrowingKnifeEffects > own": {"flags": ["207"]},
  "34 M2R_ResilienceActivation > own": {"flags": ["207"]},
- "40 M2All_WantsKill > own": {"flags": ["207"], "victim": ["other"]},
+ "40 M2All_WantsKill > own": {"flags": ["207"], "victim": ["npc", "other"]},
  "41 M2All_WantsNotifyGameplayInfo > own 00": {"flags": ["3007"], "info": ["00"]},
  "41 M2All_WantsNotifyGameplayInfo > own 01": {"flags": ["3007"], "info": ["01"]},
  "41 M2All_WantsNotifyGameplayInfo > own 80": {"flags": ["3007"], "info": ["80"]},
@@ -83,7 +83,7 @@
  "own state b8..": {},
  "own state card": {},
  "own state qualities": {},
- "own target": {"target": ["none", "other"]},
+ "own target": {"target": ["none", "npc", "other"]},
  "station update set 1": {},
  "station update set 4": {},
  "update of another player's object": {}

@@ -112,6 +112,8 @@ static std::vector<uint8_t> feat(uint8_t kind, uint32_t player, float now_s) {
   return v;
 }
 
+std::vector<uint8_t> survivor_args(uint32_t player, float now_s) { return feat(0x2a, player, now_s); }
+
 std::vector<uint8_t> prize_taken_args(uint32_t player, float now_s) { return feat(0x1b, player, now_s); }
 
 std::vector<uint8_t> prize_held_args(uint32_t player, float now_s, float held_s, int n) {

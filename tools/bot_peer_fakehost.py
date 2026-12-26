@@ -154,7 +154,7 @@ def team_tick(el):
     if step==5 and now-at>1.5: gi("b01b00d4a50140000000002c04"); gi("9014"); to(6)
     # The host changes the match length in the middle of a round: no new round.
     if step==6 and el>22 and team_step[2]!="longer": team_step[2]="longer"; gi("9eb520400000000002c080")
-    if step==6 and el>28 and not ARTIFACT and not CHESTS: gi("9c0000000000000002c0b800000000"); to(7)
+    if step==6 and el>28 and not ARTIFACT and not CHESTS and not ESCORT: gi("9c0000000000000002c0b800000000"); to(7)
     if step==7 and el>31: gi("9db520400000000002c080"); to(8)
 # ARTIFACT=1 (with TEAM=1): Artifact Assault. The bot's artifact lies where it begins, the host's 16 m away with the host behind it.
 # The host hunts the bot on its side, says who holds an artifact, and takes it home.
@@ -218,6 +218,42 @@ def chest_tick(el):
         if chest_seen[0]>3: chest[near[0]][3]=0; chest_seen[0]=0; chest_says(near[0],"c00000"); chest_says(near[0],"b0100000"); print("CHEST EMPTIED", near[0])
     elif chest_seen[0]: print("CHEST LEFT after", round(chest_seen[0],1)); chest_seen[0]=0
     chest_seen[1]=el
+# ESCORT=kill or guard (with TEAM=1): two civilians of ours walk up and down as the VIPs of our team or the bot's.
+ESCORT=os.environ.get("ESCORT"); vips=[]; vip_at=[0.0]; vip_far=[]; vip_gone={}
+VIPS=(0x06000201,0x06000202)
+def vip_place(i,el):  # 24 m up and down at 1.4 m/s
+    x,y=vips[i]; s=(1.4*el)%48; return x+(s if s<24 else 48-s)*(-1 if x>0 else 1),y
+def vip_tick(el):
+    if not bot_pos or team_step[0]<6 or el<14: return
+    if not vips:
+        x,y=bot_pos[-1][:2]; near=4 if ESCORT=="kill" else 12; vips.extend([(x,y+near*(-1 if y>0 else 1)),(x,y+(near+4)*(-1 if y>0 else 1))])
+        for i,v in enumerate(VIPS): rsend(b"\x12"+struct.pack("<II",v,HOST)+b"\x02\x01"+npc_place(*vip_place(i,el),1.4)+b"\0"*24)
+        rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1),(1,2),(1,3)] if ESCORT=="kill" else [(1,0),(0,2),(0,3)],[0x05c00001,0x05c00101,*VIPS]))
+        print("VIPS", vips)
+    for i,v in enumerate(VIPS):
+        if vip_gone.get(v)==0: continue
+        if v in vip_gone:
+            if el>vip_gone[v]:
+                vip_gone[v]=0; rsend(b"\x0a"+struct.pack("<HIIIH",0x7a,0x3007,HOST,0x06400001,109)+struct.pack("<I",v)); rsend(delete(v))
+        elif el-vip_at[0]>2.2: rsend(b"\x02"+struct.pack("<I",v)+b"\x01"+npc_place(*vip_place(i,el+1),1.4))
+    if el-vip_at[0]>2.2: vip_at[0]=el
+    if ESCORT=="guard" and el>vip_at[0]: vip_far.append(min(math.dist(bot_pos[-1][:2],vip_place(i,el)) for i in (0,1)))
+def vip_hit(a,el):
+    v=u32(a,0)
+    if v in VIPS and v not in vip_gone:
+        vip_gone[v]=el+10; print("VIP KILLED", round(math.dist(bot_pos[-1][:2],vip_place(VIPS.index(v),el)),1), a.hex())
+        rsend(b"\x0a"+struct.pack("<HIIIH",0x77,0x3007,HOST,0x06400001,90)+struct.pack("<I",0x05c00101)+a[:4]+struct.pack("<f",100+el)+a[4:]+b"\x01")
+        left=[w for w in VIPS if w not in vip_gone]
+        rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1)]+[(1,2+i) for i in range(len(left))],[0x05c00001,0x05c00101,*left]))
+# CORRUPT=1: Corruption. The bot is clean, gets killed (at 9 s, as always) and comes back corrupted; then the round is over
+# and in the next one the host is the corrupted one.
+CORRUPT=os.environ.get("CORRUPT"); corrupt_step=[0]
+def side0(player): return b"\x0a"+struct.pack("<HIIIH",0x7b,0x3007,HOST,0x06400001,87)+bytes.fromhex("12000000000001")+struct.pack("<I",player)+bytes.fromhex("000000010000000000")
+CORRUPT_STEPS=[(1.0,lambda:[side0(0x05c00001)]),(4.5,lambda:[upd(0x06400001,"b01b00fabc4100000000002c04"),upd(0x06400001,"9014")]),(24.0,lambda:[upd(0x06400001,"9c0000000000000002c0b38080")]),
+    (28.0,lambda:[side0(0x05c00001),upd(0x06400001,"9da05c180000000002c080")])]
+def corrupt_tick(el):
+    while corrupt_step[0]<len(CORRUPT_STEPS) and CORRUPT_STEPS[corrupt_step[0]][0]<=el:
+        print("CORRUPT step", corrupt_step[0]); rsend(bundle(CORRUPT_STEPS[corrupt_step[0]][1]())); corrupt_step[0]+=1
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]
 BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
 ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
@@ -293,6 +329,7 @@ def handle(m):
             a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
             print("BOT HITS", "stun" if a[23]&8 else "kill", hex(u32(a,0)), "at", [v/100 for v in at], "host", fight_pos)
             verdicts.append((time.time(),a))
+            if ESCORT: vip_hit(a,time.time()-t_join)
             if os.environ.get("CONTEST") and not contested[0]:  # the host's player stuns the bot in the same moment
                 contested[0]=time.time(); print("CONTEST that kill")
         elif meth==122:
@@ -417,6 +454,7 @@ def climb_tick(el):
 while time.time()<t_end:
     if second and t_join and time.time()-t_join>12: second.tick(time.time()-t_join)
     if REMATCH and t_join and jsig is not None: rematch_tick(time.time()-t_join)
+    if CORRUPT and t_join and jsig is not None: corrupt_tick(time.time()-t_join)
     if TEAM and t_join and time.time()-t_join>1 and jsig is not None: team_tick(time.time()-t_join)
     if t_join and time.time()-t_join>3 and time.time()-last_host[0]>0.1 and jsig is not None and not 5<=re_step[0]<9:
         last_host[0]=time.time(); host_walk[0]+=0.2
@@ -425,6 +463,7 @@ while time.time()<t_end:
         if HIDE: hide_tick()
         if PRIZE: prize_tick(el)
         if CHESTS: chest_tick(el)
+        if ESCORT: vip_tick(el)
         if ARTIFACT:
             artifact_tick(el)
             if art_home: pos=(art_home[0][0]+(9 if art_home[0][0]>art_home[1][0] else -9),art_home[0][1],0.0)
@@ -560,6 +599,7 @@ if stunned[0]:
 if second: second.report()
 types={}
 for m in got: types[m[0]]=types.get(m[0],0)+1
+if vip_far: print("VIP FAR", round(max(vip_far[80:] or [99]),1), "m at most,", round(sum(vip_far[80:])/max(1,len(vip_far[80:])),1), "on average")
 if bot_pos: print("BOT BODY first", bot_pos[0], "last", bot_pos[-1], "frames", len(bot_pos))
 big=[(a,b) for a,b in zip(bot_pos,bot_pos[1:]) if ((a[0]-b[0])**2+(a[1]-b[1])**2)**.5>6.5*max(b[2]-a[2],0.05)+0.1]
 print("JUMPS", len(big), big[:4], "clock steps back", sum(b[2]<=a[2] for a,b in zip(bot_pos,bot_pos[1:])))

@@ -21,6 +21,8 @@ class Crowd {
   void on_gone(uint32_t npc) { all_.erase(npc); }
   void clear() { all_.clear(); }
   size_t size() const { return all_.size(); }
+  // Where one of them is. False = never told.
+  bool find(uint32_t npc, uint64_t now, Passer* out) const;
   // Those within r metres of (x, y).
   std::vector<Passer> near_to(float x, float y, float r, uint64_t now) const;
 
@@ -29,6 +31,7 @@ class Crowd {
     float x = 0, y = 0, speed = 0, dx = 0, dy = 0;
     uint64_t at = 0;
   };
+  static Passer guess(const One& o, uint64_t now);
   std::map<uint32_t, One> all_;
 };
 

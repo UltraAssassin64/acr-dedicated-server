@@ -114,6 +114,7 @@ class TargetLock {
   int step_ = 0;  // 1 looks, 2 seen, 3 locked, 4 letting go
   uint64_t at_ = 0, seen_at_ = 0, next_ = 0;
 };
+constexpr uint32_t kModeEscort = 7, kModeCorruption = 16;
 constexpr uint32_t kModeAssassinate = 6;   // idGameMode
 constexpr float kLockMax = 15;             // recorded locks were from up to 15 m
 constexpr uint64_t kLockLostMs = 5060;     // out of sight for so long: the lock is gone

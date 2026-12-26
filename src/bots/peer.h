@@ -65,6 +65,9 @@ struct Team {
   std::vector<uint32_t> players;  // player handles
 };
 bool read_teams(const std::vector<uint8_t>& blob, std::vector<Team>& out);
+// The side a score message (RMC 87) is about: {u8 length, u8 0, u8 side, 3 x 0, u8 count, players, ..}. In Corruption
+// side 0 = the corrupted.
+bool read_side(const std::vector<uint8_t>& args, Team* out);
 // Which one to pick: the smaller, and against the host's when both have as many.
 uint8_t smaller_team(const std::vector<Team>& teams, uint32_t host_player);
 // What the lobby or match is doing: 2 and 3 team select, 4 character select, 5 the match. 0 = this update of
@@ -82,6 +85,7 @@ struct ContractList {
   };
   std::vector<Limited> limited;
   bool guessed = false;  // not the known layout; contracts picked out by pattern
+  std::vector<std::pair<uint32_t, uint32_t>> vips;  // hunter -> civilian: a VIP in Escort, a mistake in Assassinate
   uint32_t prize = 0;    // the artifact everybody is after (Steal the Artifact)
 };
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
@@ -304,6 +308,18 @@ class Peer {
   uint32_t stalked_ = 0;            // taken for a player, not locked yet
   void lock_tick(uint64_t now);
   Sighting sight(uint32_t player, const float* at) const;
+  // Corruption: the corrupted hunt the clean and wear the Count; who is caught joins them till the round ends
+  bool corruption_ = false, corrupted_ = false;
+  uint8_t worn_ = 0;                // the character our body was last built with
+  uint64_t clean_points_at_ = 0;    // the next points for being clean
+  void wear(std::vector<std::vector<uint8_t>>& out);
+  // Escort: the VIPs are civilians of the host, two at a time; who hunts them tells whose they are
+  bool escort_ = false;
+  std::map<uint32_t, bool> vips_;   // true = our team guards it
+  uint32_t vip_ = 0;                // the one we walk with
+  uint64_t vip_seen_ = 0;           // when we last saw our prey while guarding
+  bool escort_step(uint64_t now, bool* run, bool* still);
+  bool guards(const float* prey, uint64_t now);  // leaves its VIP for this one
   bool stealing() const;            // our team is the hunted one this round
   bool chest_step(uint64_t now, bool* run, bool* still);
   // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.

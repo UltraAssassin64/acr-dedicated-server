@@ -324,6 +324,7 @@ uint32_t character_weapon(uint8_t skin) {
 
 // The gamer card part of a NetPlayer's ds2: the character shown (bits 10..17) and its weapon id. The
 // game sends one for each character looked at in the picker and one after the pick.
+constexpr uint8_t kCount = 0x3f;  // the character all corrupted wear
 std::vector<uint8_t> gamer_card(uint8_t skin) {
   auto d = unhex(kPlayerDs2Fourth);
   set_bits(d, 10, 8, skin);
@@ -1064,7 +1065,22 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         on_knives(rd32(args, 12), seconds);
       }
       if (method == kOnTrigger && target >> 22 == kClsBreaker) on_trigger(target, rd32(m, 7), args);
-      if ((method == 87 || method == 88) && target >> 22 == kClsGameInfo) team_mode_ = true;  // only sent in team modes
+      if ((method == 87 || method == 88) && target >> 22 == kClsGameInfo) {
+        // Only sent in modes with sides. Those of Corruption change all the time and nobody picks one.
+        if (cfg_.mode && cfg_.mode() == kModeCorruption) corruption_ = true;
+        else team_mode_ = true;
+        Team side;
+        if (corruption_ && method == 87 && player_ && read_side(args, &side)) {
+          bool ours = std::find(side.players.begin(), side.players.end(), player_) != side.players.end();
+          // Between rounds the list of the corrupted is the next round's; in one it may be older than our own fall.
+          bool now_corrupted = ours ? side.id == 0 : corrupted_ && !(side.id == 0 && !side.players.empty() && break_);
+          if (corrupted_ != now_corrupted) {
+            corrupted_ = now_corrupted;
+            LOGI("[bot %s] %s", cfg_.name.c_str(), corrupted_ ? "is corrupted" : "is clean");
+            if (!dead_) wear(out);
+          }
+        }
+      }
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
         tell_respawned(args);
       } else if (method == 124 && target == spawn_mgr_ && spawn_asked_ && !spawn_told_) {
@@ -1102,7 +1118,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (counts && !is_stun(hit)) fallen_[victim] = {body_after(hit), attacker, now_, 0, false};
         if (counts && is_stun(hit)) stunned_[victim] = {now_, false};
         else if (counts) stunned_.erase(victim);
-        if (counts) hidden_.erase(victim);
+        if (counts) hidden_.erase(victim), vips_.erase(victim);
         if (counts) down_until_[victim] = now_ + (is_stun(hit) ? 9000 : 15000);
         if (attacker == player_ && victim == hit_victim_) {
           hit_open_ = false;
@@ -1130,6 +1146,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           if (!up_at_) LOGI("[bot %s] %08x helps us up", cfg_.name.c_str(), helper);
           up_at_ = args[11] == 3 ? now_ : now_ + kReviveMs + 200;
         }
+      } else if (method == 109 && escort_ && args.size() >= 4) {
+        vips_.erase(rd32(args, 0));  // UnsetVIP: dead, or the round is over
       } else if (method == 73 && args.size() >= 8 && player_ && rd32(args, 4) == player_) {
         // U2A_NotifyChase {u32 chaser, u32 prey}. The prey decides when a chase is over: until it says
         // so (U2A_NotifyEscape) the chaser's game stays in the chase.
@@ -1168,7 +1186,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         out.push_back(rmc_call(0x587, host_player_, 18, state));
         if (!spawned_) {
           LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
-          assassinate_ = cfg_.mode && cfg_.mode() == kModeAssassinate;
+          const uint32_t mode = cfg_.mode ? cfg_.mode() : 0;
+          assassinate_ = mode == kModeAssassinate, escort_ = mode == kModeEscort;
           if (assassinate_) LOGI("[bot %s] Assassinate: has to find its targets itself", cfg_.name.c_str());
           spawned_at_ = now_;
         }
@@ -1225,9 +1244,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (read_prize(d, &prize)) on_prize(prize);
         // Teams swap sides after a round. b0 1b starts the first one.
         // The host also changes the time a round ends while it runs (sudden death, new rules): nothing starts then.
-        if (int64_t start = read_round_start(d); team_mode_ && ((start >= 0 && (start == 0 || break_)) || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
+        if (int64_t start = read_round_start(d); (team_mode_ || corruption_) && ((start >= 0 && (start == 0 || break_)) || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
           break_ = start == 0;
-          round_at_ = break_ ? 0 : now_ + 90;
+          clean_points_at_ = break_ ? 0 : now_ + (start < 0 ? 8300 : 5000);
+          round_at_ = break_ || (corruption_ && start < 0) ? 0 : now_ + 90;  // Corruption's first round has no second spawn
           LOGI("[bot %s] %s", cfg_.name.c_str(), break_ ? "the round is over" : "a round starts");
         }
       }
@@ -1244,6 +1264,13 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (cs.ok) {
           contracts_ok_ = true;
           contracts_ = cs.list;
+          if (escort_)
+            for (auto& v : cs.vips) {
+              bool ours = v.first != player_ && !same_team(v.first, player_);
+              if (!vips_.count(v.second))
+                LOGI("[bot %s] VIP %08x is %s", cfg_.name.c_str(), v.second, ours ? "ours to guard" : "theirs");
+              contracts_.push_back(v), vips_[v.second] = ours;
+            }
           if (cs.prize && cs.prize != prize_.id) {
             prize_ = {}, prize_.id = cs.prize, prize_placed_ = false;
             for (auto& p : nav_map().marks("steal"))
@@ -1299,7 +1326,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       }
       break;
     case kDelete: {
-      if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1)), crowd_.on_gone(rd32(m, 1));
+      if (m.size() >= 5) handed_.erase(rd32(m, 1)), breakers_.erase(rd32(m, 1)), crowd_.on_gone(rd32(m, 1)), vips_.erase(rd32(m, 1));
       if (m.size() >= 5)
         if (auto c = clouds_.find(rd32(m, 1)); c != clouds_.end() && c->second.cloud.kind == kTripwireCloud) clouds_.erase(c);
       uint32_t obj = rd32(m, 1);
@@ -1535,6 +1562,7 @@ void Peer::forget_match() {
   game_info_ = spawn_mgr_ = host_player_ = 0;
   game_phase_ = 0, game_phase_at_ = 0;
   team_mode_ = false, teams_.clear(), team_at_ = team_in_ = 0;
+  corruption_ = corrupted_ = false, worn_ = 0, clean_points_at_ = 0;
   ready1_sent_ = ready4_sent_ = host_spawned_ = break_ = false;
   round_at_ = 0, round_step_ = 0;
   skin_sent_ = card_sent_ = false, skins_used_.clear();
@@ -1564,7 +1592,7 @@ void Peer::forget_match() {
   hit_open_ = false;
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
-  hunches_.clear(), lock_.reset(), assassinate_ = false, stalked_ = 0;
+  hunches_.clear(), lock_.reset(), assassinate_ = escort_ = false, stalked_ = 0, vips_.clear(), vip_ = 0, vip_seen_ = 0;
   chests_.clear(), chest_ = 0, chest_idle_ = chest_told_ = 0;
   prize_ = {}, prize_placed_ = false, prize_asked_ = prize_points_at_ = 0;
   artifacts_.clear(), own_artifact_ = 0, own_sure_ = false, artifact_asked_ = artifact_idle_ = artifact_near_ = prey_seen_ = 0;
@@ -1724,6 +1752,68 @@ bool Peer::prize_step(uint64_t now, bool* run) {
     if (std::fabs(at[2] - body_.z) > 3 && route_jump_.empty()) go_climb(now, nullptr, at);
   }
   return true;
+}
+
+// Nobody to hunt or to run from: with one of our VIPs, two or three metres off and at its pace. False = none to guard.
+bool Peer::escort_step(uint64_t now, bool* run, bool* still) {
+  if (!escort_ || break_) return false;
+  std::vector<uint32_t> ids;
+  std::vector<float> metres;
+  std::vector<int> mates;
+  int mine = -1;
+  float p[3];
+  for (auto& [id, ours] : vips_) {
+    if (!ours || !player_pos(id, p)) continue;
+    if (id == vip_) mine = int(ids.size());
+    ids.push_back(id);
+    metres.push_back(std::hypot(p[0] - body_.x, p[1] - body_.y));
+    int n = 0;
+    for (const Peer* o : all_peers()) n += o != this && o->spawned_ && !o->dead_ && o->vip_ == id && same_team(o->player_, player_);
+    mates.push_back(n);
+  }
+  if (ids.empty()) {
+    vip_ = 0;
+    return false;
+  }
+  uint32_t to = ids[size_t(choose_chest(metres, mates, mine))];
+  if (to != vip_) {
+    vip_ = to;
+    goal_at_ = 0, route_.clear(), route_i_ = 0;
+    LOGI("[bot %s] walks with VIP %08x", cfg_.name.c_str(), vip_);
+  }
+  player_pos(vip_, p);
+  Passer w;
+  crowd_.find(vip_, now, &w);
+  float d = std::hypot(p[0] - body_.x, p[1] - body_.y), pace = std::hypot(w.vx, w.vy);
+  *run = d > 12;
+  bool done = route_i_ * 3 >= route_.size();
+  if (done && d < 3.5f) {
+    *still = true;
+    return true;
+  }
+  // Behind it, a little to one side, so that nobody bumps into anybody.
+  if (pace > 0.1f) {
+    const float side = cfg_.slot % 2 ? 1.0f : -1.0f, dx = w.vx / pace, dy = w.vy / pace;
+    p[0] += -1.8f * dx - side * dy, p[1] += -1.8f * dy + side * dx;
+  }
+  if (now - goal_at_ >= 1000 && (done || std::hypot(p[0] - goal_[0], p[1] - goal_[1]) > 2)) {
+    goal_at_ = now;
+    if (nav_go(p)) std::copy(p, p + 3, goal_);
+  }
+  return true;
+}
+
+// Beside a VIP the compass is no help: only who we see, or just saw, and who comes near it.
+bool Peer::guards(const float* prey, uint64_t now) {
+  bool any = false;
+  for (auto& [id, ours] : vips_) {
+    float p[3];
+    if (!ours || !player_pos(id, p)) continue;
+    any = true;
+    if (std::hypot(prey[0] - p[0], prey[1] - p[1]) < 15 && in_view(prey)) vip_seen_ = now;
+  }
+  if (std::hypot(prey[0] - body_.x, prey[1] - body_.y) < 12 && in_view(prey)) vip_seen_ = now;
+  return !any || (vip_seen_ && now - vip_seen_ < 5000);
 }
 
 // The host never tells a side in words we read; its contract list does: only the thieves are hunted.
@@ -1982,8 +2072,8 @@ void Peer::ask_spawn(uint32_t reason) {
   std::vector<uint8_t> a;
   put32(a, my_station_ & 0x3fffff);
   put32(a, 0);
-  put32(a, team_mode_ && reason != 5 ? 2 : 0);
-  put32(a, team_mode_ ? 7 : reason);
+  put32(a, (team_mode_ && reason != 5) || (corruption_ && reason == 2) ? 2 : 0);
+  put32(a, corruption_ && reason == 2 ? 16 : team_mode_ || corruption_ ? 7 : reason);
   put32(a, player_);
   put32(a, ++spawn_requests_);
   send_msgs({rmc_call(0x587, spawn_mgr_, 122, a)});
@@ -2012,6 +2102,12 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   placed_ = false;  // a new spot on the trail, announced again
   place_body(now_);
   uint32_t ms = uint32_t(session_time(now_) * 1000.0f);
+  if (corruption_) {
+    if (round_step_ != 1) corrupted_ = true;  // caught
+    std::vector<std::vector<uint8_t>> out;
+    wear(out);
+    if (!out.empty()) send_msgs(out);
+  }
   if (round_step_ == 1) {
     round_step_ = 2;
     post_respawn_step_ = 0;
@@ -2035,6 +2131,13 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   LOGI("[bot %s] respawned (%d)", cfg_.name.c_str(), respawns_);
 }
 
+void Peer::wear(std::vector<std::vector<uint8_t>>& out) {
+  uint8_t skin = corrupted_ || !cfg_.skin ? kCount : cfg_.skin;
+  if (skin == worn_) return;
+  worn_ = skin;
+  out.push_back(update(player_, 2, {0x89, skin, 0xff, 0, 0, 0}));
+}
+
 void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   if (answer.size() < 5) return;
   spawn_told_ = true;
@@ -2044,11 +2147,8 @@ void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   out.push_back(rmc_call(0x587, spawn_mgr_, 123, t));  // TellServerSpawnIsDone
   // m_SkinData (ds2 member 8): the character the body is built with; the Deck sent its own
   // character here (3f Count / 42 Renegade), so a fixed copy gave every bot the Count's body.
-  {
-    auto sd = unhex("893fff000000");
-    sd[1] = cfg_.skin ? cfg_.skin : 0x3f;
-    out.push_back(update(player_, 2, sd));
-  }
+  worn_ = 0;
+  wear(out);
   send_msgs(out);
   // The Deck's args exactly (the u16 method id comes before them): WantsNotifyGameplayInfo (41),
   // PerformBehindLook (58), SetMoveReplicationMode (17).
@@ -2241,13 +2341,13 @@ void Peer::timers(uint64_t now) {
         body_left_at_ = now;
         send_msgs({rmc_call(0x3007, player_, 41, unhex("010001"))});
       }
-      if (death_step_ == kBodyLeft && a >= 9100 && spawn_mgr_ && !break_) {
+      if (death_step_ == kBodyLeft && a >= 9100 && spawn_mgr_ && (!break_ || corruption_)) {
         death_step_ = 5;
         respawn_asked_ = true;
         respawn_at_ = now;
         ask_spawn(5);
       }
-      if (death_step_ == 5 && now - respawn_at_ >= 5000 && !break_ && !round_step_) {  // no answer: ask again
+      if (death_step_ == 5 && now - respawn_at_ >= 5000 && (!break_ || corruption_) && !round_step_) {  // no answer: ask again
         respawn_at_ = now;
         ask_spawn(5);
       }
@@ -2348,6 +2448,7 @@ void Peer::timers(uint64_t now) {
 void Peer::on_skins_used(std::vector<std::vector<uint8_t>>& out) {
   if (!skin_sent_) return;
   for (auto& u : skins_used_) {
+    if (corruption_ && u.skin == kCount) continue;  // lent to the corrupted
     if (std::find(u.players.begin(), u.players.end(), player_) == u.players.end() || u.skin == cfg_.skin) continue;
     LOGW("[bot %s] the host gave us character %02x %s instead of %02x %s", cfg_.name.c_str(), u.skin,
          character_name(u.skin), cfg_.skin, character_name(cfg_.skin));
@@ -2394,6 +2495,13 @@ void Peer::leave() {
 
 // NetGameInfo m_Contracts update (ds2, member 0 first): bits {1, skip 0 = 1}, u16 length, then
 // that many bytes: {u16 1, u16 count, count x {u8 2, u32 hunter, u32 target}}.
+bool read_side(const std::vector<uint8_t>& a, Team* out) {
+  if (a.size() < 7 || a[2] > 1 || a.size() < 7 + size_t(a[6]) * 4) return false;
+  *out = {a[2], {}};
+  for (size_t i = 0; i < a[6]; i++) out->players.push_back(rd32(a, 7 + i * 4));
+  return true;
+}
+
 ContractList read_contracts(const std::vector<uint8_t>& d) {
   ContractList r;
   auto bit = [&](size_t n) { return (d[n >> 3] >> (7 - (n & 7))) & 1; };
@@ -2434,7 +2542,8 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
         uint8_t a = in[entries[k]], b = in[entries[k] + 1];
         if (a >= np || b >= np || !is_player(h[a])) ok = false;
         else if (is_player(h[b])) r.list.push_back({h[a], h[b]});
-        else if (h[b] >> 22 != kClsNpc) r.prize = h[b];
+        else if (h[b] >> 22 == kClsNpc) r.vips.push_back({h[a], h[b]});
+        else r.prize = h[b];
         if (ok && is_player(h[b]) && in[entries[k] + 2] & 0x80) {
           uint32_t v = rd32(in, entries[k] + 3);
           float seconds;
@@ -2446,7 +2555,7 @@ ContractList read_contracts(const std::vector<uint8_t>& d) {
         r.ok = true;
         return r;
       }
-      r.list.clear(), r.limited.clear(), r.prize = 0;
+      r.list.clear(), r.limited.clear(), r.vips.clear(), r.prize = 0;
     }
   }
   // Not that layout: pick out {02, player, player} triples wherever they are (old guess).
@@ -2764,6 +2873,14 @@ bool Peer::player_pos(uint32_t player, float* p) const {
   for (const Peer* o : all_peers()) {
     if (o == this || o->player_ != player || !o->placed_ || o->dead_) continue;
     p[0] = o->body_.x, p[1] = o->body_.y, p[2] = o->body_.z;
+    return true;
+  }
+  if (player >> 22 == kClsNpc) {  // a VIP: the host tells no height, they walk on the ground
+    Passer w;
+    float g[3];
+    if (!crowd_.find(player, now_, &w)) return false;
+    p[0] = w.x, p[1] = w.y;
+    p[2] = nav_map().nearest_main(w.x, w.y, body_.z, g) ? g[2] : body_.z;
     return true;
   }
   auto it = others_.find(player);
@@ -3295,6 +3412,7 @@ void Peer::nav_step(uint64_t now, float dt) {
   float work[3];
   ArtifactJob job = come ? ArtifactJob::None : artifact_work(now, work);
   if (job == ArtifactJob::Bring) flee = hunt = false;
+  if (escort_ && hunt && !direct && !guards(q, now)) hunt = false;
   if (job != ArtifactJob::None && hunt && !direct) {
     // Beside our own artifact the compass is no help: only a target we can see, or just saw.
     const float* home = artifact(true)->home;
@@ -3449,7 +3567,7 @@ void Peer::nav_step(uint64_t now, float dt) {
     chasing_ = false;
     bool done = route_i_ * 3 >= route_.size();
     bool still = false;
-    if (prize_step(now, &run) || chest_step(now, &run, &still)) {
+    if (prize_step(now, &run) || chest_step(now, &run, &still) || escort_step(now, &run, &still)) {
       if (still) {
         running_ = false;
         stand();
@@ -4862,6 +4980,7 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
   for (const Peer* o : all_peers())
     if (o->player_ == victim) fx = o->body_.fx, fy = o->body_.fy;
   if (others_.count(victim)) fx = others_[victim].fx, fy = others_[victim].fy;
+  if (Passer w; crowd_.find(victim, now, &w) && (w.vx != 0 || w.vy != 0)) fx = w.vx, fy = w.vy;
   float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
   if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
   hit_at_ = now;
@@ -4886,7 +5005,7 @@ void Peer::hit(uint64_t now, uint32_t victim, const float* at, bool stun, float 
 bool Peer::real_player(uint32_t player) {
   for (const Peer* o : all_peers())
     if (o->player_ == player) return false;
-  return player != 0;
+  return player != 0 && player >> 22 != kClsNpc;
 }
 
 bool Peer::in_our_smoke(uint32_t player) const {
@@ -5815,6 +5934,11 @@ void Peer::ability_timers(uint64_t now) {
       knifed_step_ = 0;
       out.push_back(rmc_call(0x207, player_, 31, knife_slow_args(0)));
     }
+  }
+  if (corruption_ && clean_points_at_ && now >= clean_points_at_) {
+    if (!corrupted_ && !dead_ && !break_ && spawned_)
+      send_msgs({rmc_call(0x3007, game_info_, 75, survivor_args(player_, session_time(now)))});
+    clean_points_at_ += 5000;
   }
   // The carrier's own game counts the time it holds the artifact.
   if (prize_points_at_ && now >= prize_points_at_) {
