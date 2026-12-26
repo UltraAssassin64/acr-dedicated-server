@@ -884,7 +884,9 @@ static const uint64_t kEscapeMs = 8000;
 static bool expected_call(uint16_t method) {
   static const std::set<uint16_t> ok = {2,  4,  14, 15, 17, 18, 21, 22, 24, 25, 26, 27, 28,  30,  31,  33,  34,  35,
                                         36, 37, 38, 39, 128, 129, 40,  41,  42, 52, 53, 55, 58,
-                                        59, 60, 61, 71, 73, 84, 90, 91, 96, 97, 100, 109, 110, 119, 124, 142, 143, 144, 146, 148};
+                                        59, 60, 61, 71, 73, 84, 90, 91, 96, 97, 100, 109, 110, 119, 124, 142, 143, 144, 146, 148,
+                                        // Artifact Assault: scores, taken, dropped, brought home; the end's scoreboard
+                                        75, 81, 87, 156, 158, 159, 162, 163};
   return ok.count(method) != 0;
 }
 
@@ -1002,6 +1004,9 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       } else if (cls == kClsCloud) {
         Cloud c;
         if (m.size() > 10 && read_cloud({m.begin() + 10, m.end()}, &c)) on_cloud(obj, c);
+      } else if (cls == kClsArtifact) {
+        Artifact a;
+        if (m.size() > 13 && read_artifact_create({m.begin() + 13, m.end()}, &a)) on_artifact(obj, a);
       } else if (cls == kClsBreaker) {
         if (uint32_t id = created_breaker(m)) breakers_[obj] = id;
       } else if (cls == kClsSpawn) {
@@ -1169,6 +1174,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (m.size() > 11 && m[5] == 1) crowd_.on_place(rd32(m, 1), &m[6], m.size() - 6, now_, false);
         break;
       }
+      if (rd32(m, 1) >> 22 == kClsArtifact) {
+        Artifact a;
+        if (m.size() > 6 && m[5] == 2 && read_artifact({m.begin() + 6, m.end()}, &a)) on_artifact(rd32(m, 1), a);
+        break;
+      }
       // The host player's m_MainTargetData (ds2 member 13, alone in the update: 8e + u32 + 00).
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() >= 11 && m[5] == 2 && m[6] == 0x8e) {
         host_target_ = rd32(m, 7);
@@ -1216,6 +1226,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (cs.ok) {
           contracts_ok_ = true;
           contracts_ = cs.list;
+          learn_sides();
           for (auto& l : cs.limited) {
             auto f = fallen_.find(l.target);
             if (l.hunter == player_ && f != fallen_.end() && now_ - f->second.at < 7000)
@@ -1269,6 +1280,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (auto c = clouds_.find(rd32(m, 1)); c != clouds_.end() && c->second.cloud.kind == kTripwireCloud) clouds_.erase(c);
       uint32_t obj = rd32(m, 1);
       others_.erase(obj);
+      artifacts_.erase(obj);
       if (obj && obj == my_station_) {
         LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
         state_ = State::Gone;
@@ -1320,6 +1332,8 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
     LOGI("[bot %s] stunned (by %08x)", cfg_.name.c_str(), attacker);
   } else {
     dead_ = true;
+    uint32_t theirs = 0;
+    if (carrying() && artifact(false, &theirs)) send_msgs({rmc_call(0x587, theirs, 158, {})});  // drops it
     stun_step_ = 0;
     post_respawn_step_ = 0;
     transitions_ = 0;
@@ -1520,6 +1534,7 @@ void Peer::forget_match() {
   hit_open_ = false;
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
+  artifacts_.clear(), own_artifact_ = 0, own_sure_ = false, artifact_asked_ = artifact_idle_ = artifact_near_ = prey_seen_ = 0;
   route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = nav_checked_at_ = 0, on_nav_ = false;
 }
 
@@ -1584,6 +1599,139 @@ bool Peer::same_team(uint32_t a, uint32_t b) const {
   for (auto& t : teams_) {
     auto has = [&](uint32_t p) { return std::find(t.players.begin(), t.players.end(), p) != t.players.end(); };
     if (has(a)) return has(b);
+  }
+  return false;
+}
+
+const Peer::ArtifactSeen* Peer::artifact(bool own, uint32_t* obj) const {
+  if (!own_artifact_ || artifacts_.size() != 2) return nullptr;
+  for (auto& [id, a] : artifacts_)
+    if ((id == own_artifact_) == own) {
+      if (obj) *obj = id;
+      return &a;
+    }
+  return nullptr;
+}
+
+bool Peer::carrying() const {
+  auto* theirs = artifact(false);
+  return theirs && player_ && theirs->state.holder == player_;
+}
+
+void Peer::on_artifact(uint32_t obj, const Artifact& a) {
+  auto [it, fresh] = artifacts_.try_emplace(obj);
+  Artifact old = it->second.state;
+  it->second.state = a;
+  if (!fresh && !a.holder && (old.holder || a.scored)) it->second.back_at = now_ + (a.scored ? kArtifactScoredMs : kArtifactBackMs);
+  if (a.holder && a.holder != old.holder) LOGI("[bot %s] %08x has artifact %08x", cfg_.name.c_str(), a.holder, obj);
+  learn_sides();
+}
+
+// The host never says whose artifact is whose. Nobody can take their own; and who hunts somebody without an artifact
+// is on its own side of the map.
+void Peer::learn_sides() {
+  if (artifacts_.size() != 2 || own_sure_ || teams_.size() < 2) return;
+  uint32_t one = artifacts_.begin()->first, two = artifacts_.rbegin()->first;
+  auto set = [&](uint32_t own) {
+    own_artifact_ = own, own_sure_ = true;
+    LOGI("[bot %s] our artifact is %08x", cfg_.name.c_str(), own);
+  };
+  for (auto& [id, a] : artifacts_)
+    if (uint32_t h = a.state.holder) return set((h == player_ || same_team(h, player_)) == (id == one) ? two : one);
+  for (auto& c : contracts_) {
+    float p[3] = {body_.x, body_.y, body_.z};
+    if (c.first != player_ && !player_pos(c.first, p)) continue;
+    auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].state.home[0] - p[0], artifacts_[id].state.home[1] - p[1]); };
+    float a = far(one), b = far(two);
+    if (std::max(a, b) < 1.5f * std::min(a, b)) continue;  // too near the middle to tell
+    return set((c.first == player_ || same_team(c.first, player_)) == (a < b) ? one : two);
+  }
+}
+
+ArtifactJob Peer::artifact_work(uint64_t now, float* at) {
+  if (artifacts_.size() != 2 || !team_mode_ || break_) return ArtifactJob::None;
+  if (!own_artifact_) {  // a guess, until the hunt tells
+    auto far = [&](uint32_t id) { return std::hypot(artifacts_[id].state.home[0] - body_.x, artifacts_[id].state.home[1] - body_.y); };
+    uint32_t one = artifacts_.begin()->first, two = artifacts_.rbegin()->first;
+    own_artifact_ = far(one) < far(two) ? one : two;
+  }
+  auto *own = artifact(true), *theirs = artifact(false);
+  if (!own || !theirs) return ArtifactJob::None;
+  ArtifactView v;
+  uint32_t holder = theirs->state.holder;
+  v.carrying = holder == player_;
+  if (holder && same_team(holder, player_)) v.friend_carrying = holder;
+  v.free = !holder && now >= theirs->back_at;
+  for (auto& t : teams_) {
+    auto me = std::find(t.players.begin(), t.players.end(), player_);
+    if (me != t.players.end()) v.place = int(me - t.players.begin()), v.mates = int(t.players.size());
+  }
+  ArtifactJob job = artifact_job(v);
+  const float* to = job == ArtifactJob::Steal ? theirs->state.home : own->state.home;
+  std::copy(to, to + 3, at);
+  if (job == ArtifactJob::Escort && !player_pos(v.friend_carrying, at)) job = ArtifactJob::Guard;
+  return job;
+}
+
+// On the way for the artifact, with nobody to hunt or to run from.
+bool Peer::artifact_step(uint64_t now, ArtifactJob job, const float* at, float dt, bool* run) {
+  float d = std::hypot(at[0] - body_.x, at[1] - body_.y), flat = std::fabs(at[2] - body_.z);
+  bool done = route_i_ * 3 >= route_.size();
+  if (job == ArtifactJob::Guard) {
+    // Strolls about near it, and stands for a while where it gets to.
+    if (!done) {
+      artifact_idle_ = now + 2000 + (seed_ >> 16) % 5000;
+      return false;
+    }
+    if (now < artifact_idle_ || now - goal_at_ < 1500) return true;
+    goal_at_ = now;
+    roll(1);
+    float p[3];
+    for (int i = 0; i < 400 && nav_map().random_point(seed_, p); i++) {
+      float r = std::hypot(p[0] - at[0], p[1] - at[1]);
+      if (r > 20 || r < 4 || std::fabs(p[2] - at[2]) > 4 || std::hypot(p[0] - body_.x, p[1] - body_.y) < 4) continue;
+      return !nav_go(p);
+    }
+    nav_go(at);
+    return false;
+  }
+  if (job == ArtifactJob::Escort) {
+    *run = d > 8;
+    if (d < 4) {
+      route_.clear(), route_i_ = 0;
+      face(at[0] - body_.x, at[1] - body_.y, dt);
+      return true;
+    }
+  } else {
+    bool bring = job == ArtifactJob::Bring;
+    const float* home = artifact(true)->state.home;
+    // Loud on its own side, calm where it is hunted, and quick for the last few steps.
+    *run = bring || d < 12 || std::hypot(home[0] - body_.x, home[1] - body_.y) < d;
+    uint32_t theirs = 0;
+    artifact(false, &theirs);
+    if (d < kArtifactReach && flat < 3) {
+      if (!artifact_near_) artifact_near_ = now;
+      if (!bring && !own_sure_) {
+        // Nobody came for us here: perhaps it is our own.
+        if (now - artifact_near_ > 3000) own_artifact_ = theirs, artifact_near_ = 0;
+        return true;
+      }
+      if (now - artifact_asked_ >= 2000) {
+        artifact_asked_ = now;
+        float me[3] = {body_.x, body_.y, body_.z}, t = session_time(now);
+        send_msgs({bring ? rmc_call(0x587, theirs, 159, artifact_score_args(player_, t))
+                         : rmc_call(0x3007, theirs, 156, artifact_take_args(player_, me, t))});
+        LOGI("[bot %s] %s", cfg_.name.c_str(), bring ? "brings the artifact home" : "takes the enemy's artifact");
+      }
+      if (d < 1.5f) return true;
+    } else {
+      artifact_near_ = 0;
+    }
+  }
+  float moved = std::hypot(at[0] - goal_[0], at[1] - goal_[1]);
+  if (now - goal_at_ >= 1500 && (done || moved > std::max(2.0f, d * 0.15f))) {
+    goal_at_ = now;
+    if (nav_go(at)) goal_[0] = at[0], goal_[1] = at[1], goal_[2] = at[2];
   }
   return false;
 }
@@ -2983,7 +3131,19 @@ void Peer::nav_step(uint64_t now, float dt) {
     q[0] = b.x, q[1] = b.y, q[2] = b.z;
   }
   bool run = false;
-  if (flee || come || direct) checking_ = false;
+  float work[3];
+  ArtifactJob job = come ? ArtifactJob::None : artifact_work(now, work);
+  if (job == ArtifactJob::Bring) flee = hunt = false;
+  if (job != ArtifactJob::None && hunt && !direct) {
+    // Beside our own artifact the compass is no help: only a target we can see, or just saw.
+    const float* home = artifact(true)->state.home;
+    float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
+    if (in_view(q)) prey_seen_ = now;
+    if (std::hypot(home[0] - body_.x, home[1] - body_.y) < kArtifactJam && now - prey_seen_ > 5000) hunt = false;
+    // A thief only turns aside for somebody close by, or for who has our artifact.
+    if (job == ArtifactJob::Steal && d > 15 && artifact(true)->state.holder != prey) hunt = false;
+  }
+  if (flee || come || direct || job == ArtifactJob::Bring) checking_ = false;
   else consider_spots(now);
   auto lost = hidden_.find(prey);
   bool searching = hunt && !checking_ && lost != hidden_.end() && !lost->second.saw &&
@@ -3116,6 +3276,13 @@ void Peer::nav_step(uint64_t now, float dt) {
       if (!come && !direct && !focus_ && d > 15 && route_jump_.empty() && std::fabs(q[2] - body_.z) < 3) go_climb(now, nullptr, q);
     }
     chasing_ = true;
+  } else if (job != ArtifactJob::None) {
+    if (chasing_) route_.clear(), route_i_ = 0, goal_at_ = 0;
+    chasing_ = false;
+    if (artifact_step(now, job, work, dt, &run)) {
+      stand();
+      return;
+    }
   } else {
     if (chasing_) route_.clear(), route_i_ = 0, goal_at_ = 0;
     chasing_ = false;

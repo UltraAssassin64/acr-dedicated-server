@@ -114,6 +114,9 @@ help                every command
 Bots can join from the lobby on. In team modes they pick the team with fewer players, against the host when both are
 equal, then a character, and spawn when the host does.
 
+In Artifact Assault half of a team goes for the enemy's artifact and brings it home, the other half stays by its own.
+Within 25 m of their own artifact bots only go for enemies they can see, because a player's compass is jammed there.
+
 Each bot writes its traffic to `bot-<name>.peerlog.txt`, readable with `tools/peerlog_decode.py --do`
 (`bot log off` turns that off). After spawning, a bot walks back and forth along the path your own player walked, keeping 20 m or more away (`bot pose walk`, the default; `bot pose stand` stands at the farthest spot instead). Without a map it only goes where you have been.
 

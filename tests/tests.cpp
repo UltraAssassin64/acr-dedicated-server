@@ -14,6 +14,7 @@
 #include "core/lzo.h"
 #include "bots/navgraph.h"
 #include "bots/abilities.h"
+#include "bots/artifact.h"
 #include "bots/climbs.h"
 #include "bots/crowd.h"
 #include "bots/forge.h"
@@ -395,6 +396,27 @@ static void test_bot_move() {
     // Assassinate: a player locked a civilian. The list is good, with no player hunted (live run 2026-12-26).
     cl = read_contracts(acr::bots::unhex("c3400040005200804030014e01000180"));
     CHECK(cl.ok && !cl.guessed && cl.list.empty());
+    // Artifacts of Artifact Assault (recorded 2026-12-26): created, taken, dropped, brought home.
+    {
+      using namespace acr::bots;
+      Artifact a;
+      CHECK(read_artifact_create(acr::bots::unhex("f63fbff15800000000000405fb2a39e615dcf1921ba3e81208"), &a) && !a.holder && a.taken_at == -1 &&
+            std::fabs(a.home[0] + 47.07f) < 0.01f && std::fabs(a.home[1] - 178.62f) < 0.01f && !a.scored);
+      CHECK(read_artifact(acr::bots::unhex("a0101c0052526344365473cc2bb9e3243747d02410"), &a) && a.holder == 0x05c00101 && !a.scored);
+      CHECK(std::fabs(a.home[2] - 8.16f) < 0.01f && a.taken_at > 180 && a.taken_at < 181);
+      CHECK(read_artifact(acr::bots::unhex("a000000002b27984365473cc2bb9e3243747d02418"), &a) && !a.holder && a.scored);
+      CHECK(!read_artifact(acr::bots::unhex("c08000002c18"), &a));
+      float at[3] = {f(0xc23f7c48u), f(0x432db67du), f(0x41066679u)};
+      CHECK(artifact_take_args(0x05c00101, at, f(0x42e96e98u)) == acr::bots::unhex("0101c005487c3fc27db62d4379660641986ee942"));
+      CHECK(artifact_score_args(0x05c00101, f(0x4396a72bu)) == acr::bots::unhex("0101c0052ba79643"));
+      ArtifactView v;
+      v.mates = 4, v.free = true;
+      CHECK(artifact_job(v) == ArtifactJob::Steal);
+      v.place = 2;
+      CHECK(artifact_job(v) == ArtifactJob::Guard);
+      v.carrying = true;
+      CHECK(artifact_job(v) == ArtifactJob::Bring);
+    }
     // Characters in use: made-up lists in the recorded layout, byte aligned (update) and 3 bits off (create).
     {
       std::vector<uint8_t> list{0x89, 0x00, 2};

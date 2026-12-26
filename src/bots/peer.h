@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "bots/abilities.h"
+#include "bots/artifact.h"
 #include "bots/breakers.h"
 #include "bots/climbs.h"
 #include "bots/crowd.h"
@@ -264,6 +265,21 @@ class Peer {
   void on_teams();
   void lobby_step(uint64_t now);
   bool same_team(uint32_t a, uint32_t b) const;
+  // Artifact Assault
+  struct ArtifactSeen {
+    Artifact state;
+    uint64_t back_at = 0;  // when it can be taken again
+  };
+  std::map<uint32_t, ArtifactSeen> artifacts_;
+  uint32_t own_artifact_ = 0;       // our team's
+  bool own_sure_ = false;           // seen by who hunts whom, not only guessed from where we spawned
+  uint64_t artifact_asked_ = 0, artifact_idle_ = 0, artifact_near_ = 0, prey_seen_ = 0;
+  void on_artifact(uint32_t obj, const Artifact& a);
+  void learn_sides();
+  const ArtifactSeen* artifact(bool own, uint32_t* obj = nullptr) const;
+  bool carrying() const;            // the enemy's artifact
+  ArtifactJob artifact_work(uint64_t now, float* at);
+  bool artifact_step(uint64_t now, ArtifactJob job, const float* at, float dt, bool* run);  // true: stands there for now
   // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.
   bool team_skin();
   float top_pace(uint64_t now) const;  // m/s at most: knives slow us down

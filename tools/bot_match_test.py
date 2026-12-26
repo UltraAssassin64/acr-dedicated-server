@@ -70,12 +70,13 @@ RUNS = {
     "shoots its target with the hidden gun": ({"FIGHT": "kill", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "mutes its pursuer": ({"FIGHT": "stun", "SET": "silencer", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted, can't kill until it is over": ({"FIGHT": "kill", "MUTED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
-    "muted for less long with the Resilience perk": ({"FIGHT": "kill", "MUTED": "1", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "muted for less long with the Resilience perk": ({"FIGHT": "kill", "MUTED": "1", "SET": "runner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "poisoned, dies later": ({"POISON": "1", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
-    "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
+    "steals the enemy's artifact and takes it home": ({"TEAM": "1", "ARTIFACT": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "focus: at once after the real player among several": ({"FIGHT": "kill", "MANY": "1", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "focus: stuns even a well hidden pursuer": ({"FIGHT": "calm", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -475,7 +476,7 @@ def check_abilities(log, env):
             hits = [a for _, a in calls(129) if a[14:18] == b"\x9a\x99\x59\x3f"]
             if not hits or any(a[18] != 1 or mm.u32(a, 19) != 0x05c00001 for a in hits):
                 out["should have muted its pursuer: %s" % uses] = 1
-        elif "MUTED" not in env and env["SET"] != "ghost" and not clouds[18]:
+        elif "MUTED" not in env and "USED" not in env and env["SET"] != "ghost" and not clouds[18]:
             out["threw nothing"] = 1
         if env["SET"] == "trapper":
             faces = [m[7] for _, who, m in log if who == "R" and m[0] == 2 and m[5:7] == b"\x02\x89"]
@@ -484,7 +485,7 @@ def check_abilities(log, env):
     if "MUTED" in env:
         said = next((ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x07800001), None)
         tries = [ms for ms, _ in calls(40)]
-        perk = env["SET"] == "marksman"
+        perk = env["SET"] == "runner"
         over = 3340 if perk else 4000
         if said is None or any(said + 150 < ms < said + over - 100 for ms in tries) or not any(ms >= said + over - 100 for ms in tries):
             out["should have attacked only once the mute was over: %s, %s" % (said, tries)] = 1
@@ -743,7 +744,7 @@ def main():
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))
                          for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (103, 122)]
                 mate = env["TEAM"] == "mate"
-                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * 3:
+                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * (2 if "ARTIFACT" in env else 3):
                     problems["should have picked team %d and spawned three times: %s" % (1 if mate else 2, asked)] = 1
                 # One character for the whole team, picked after the real players.
                 host_at = [ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x06400001 and m[6] == 0x88]
@@ -778,6 +779,10 @@ def main():
                     first = next((m for _, who, m in log[i:] if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21), None)
                     if first is None or first[17 + 7] != 0 or first[29:33].hex() != "060a0e08":
                         problems["a spawn without its first move"] = 1
+            if "ARTIFACT" in env:
+                acts = [mm.u16(m, 15) for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (156, 158, 159)]
+                if acts[:2] != [156, 159]:
+                    problems["should have taken the enemy's artifact home: %s" % acts] = 1
             if "TAKEN" in env:
                 # The host's player has the bot's first choice, and the host swaps the second: the bot
                 # has to pick another one, then show the one it was given.

@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), FINISHED=1 (the dead bot's body is finished by the host), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), FINISHED=1 (the dead bot's body is finished by the host), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), ARTIFACT=1 (with TEAM=1, see below), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -154,8 +154,34 @@ def team_tick(el):
     if step==5 and now-at>1.5: gi("b01b00d4a50140000000002c04"); gi("9014"); to(6)
     # The host changes the match length in the middle of a round: no new round.
     if step==6 and el>22 and team_step[2]!="longer": team_step[2]="longer"; gi("9eb520400000000002c080")
-    if step==6 and el>28: gi("9c0000000000000002c0b800000000"); to(7)
+    if step==6 and el>28 and not ARTIFACT: gi("9c0000000000000002c0b800000000"); to(7)
     if step==7 and el>31: gi("9db520400000000002c080"); to(8)
+# ARTIFACT=1 (with TEAM=1): Artifact Assault. The bot's artifact lies where it begins, the host's 16 m away with the host behind it.
+# The host hunts the bot on its side, says who holds an artifact, and takes it home.
+ARTIFACT=os.environ.get("ARTIFACT"); art_home=[]; art_said=[False,0.0]
+def art_bits(holder,t,home,scored=0):
+    return "".join(f"{b:08b}" for b in struct.pack("<I4f",holder,t,*home))+str(scored)
+def art_state(i,holder,t,scored=0):
+    rsend(b"\x02"+struct.pack("<I",0x0b400001+i)+b"\x02"+int("1010"+art_bits(holder,t,art_home[i],scored)+"000",2).to_bytes(21,"big"))
+def artifact_tick(el):
+    if not art_home and bot_pos and team_step[0]>=6:
+        x,y=bot_pos[-1][:2]; way=-1 if x>0 else 1
+        art_home.extend([(x+16*way,y,0.0),(x,y,0.0)])
+        for i,head in enumerate(("f8ffbff15","f63fbff15")):
+            bits=f"{int(head,16):036b}"+"1"+art_bits(0,-1.0,art_home[i])+"00"
+            rsend(b"\x12"+struct.pack("<II",0x0b400001+i,HOST)+bytes.fromhex("02010001")+int(bits,2).to_bytes(25,"big"))
+        print("ARTIFACTS", art_home)
+    if art_home and bot_pos and not art_said[0] and math.dist(bot_pos[-1][:2],art_home[0][:2])<7:
+        art_said[0]=True; print("CONTRACT host -> bot")
+        rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1)],[0x05c00001,0x05c00101]))
+    if art_said[1] and el>art_said[1]: art_said[1]=0.0; art_state(0,0,-1.0)
+def artifact_call(meth,m,el):
+    at=bot_pos[-1][:2]
+    if meth==156:
+        print("ARTIFACT TAKEN", round(math.dist(at,art_home[0][:2]),1)); art_state(0,0x05c00101,struct.unpack("<f",m[33:37])[0])
+    elif meth==159:
+        print("ARTIFACT HOME", round(math.dist(at,art_home[1][:2]),1)); art_state(0,0,struct.unpack("<f",m[21:25])[0],1); art_said[1]=el+3
+        rsend(b"\x0a"+struct.pack("<HIIIH",0x7a,0x3007,HOST,0x0b400001,162)+m[17:25])
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]
 BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
 ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
@@ -220,6 +246,7 @@ def handle(m):
             if TEAM and not team_step[2]: print("TOO EARLY")
             if team_step[0]==3: team_step[0]=4; team_step[1]=time.time()
             if TAKEN: rsend(skins_used((TAKEN,0x05c00001),(SWAP or m[21],0x05c00101)))
+        elif ARTIFACT and meth in (156,159): artifact_call(meth,m,time.time()-t_join)
         elif meth==40:
             a=m[17:]; at=struct.unpack("<6h",a[28:40]) if len(a)==49 else ()
             print("BOT HITS", "stun" if a[23]&8 else "kill", hex(u32(a,0)), "at", [v/100 for v in at], "host", fight_pos)
@@ -353,6 +380,9 @@ while time.time()<t_end:
         el=time.time()-t_join; pos=(-10+host_walk[0],40.0,0.0)
         if FIGHT: pos=fight_step(0.1)
         if HIDE: hide_tick()
+        if ARTIFACT:
+            artifact_tick(el)
+            if art_home: pos=(art_home[0][0]+(9 if art_home[0][0]>art_home[1][0] else -9),art_home[0][1],0.0)
         if os.environ.get("MUTED"): mute_tick(el)
         if CLIMBER: pos=climb_tick(el)
         if BREAKERS: breaker_tick(el)
