@@ -216,7 +216,7 @@ def chest_tick(el):
     if near:
         chest_seen[0]+=el-chest_seen[1]
         if chest_seen[0]>3: chest[near[0]][3]=0; chest_seen[0]=0; chest_says(near[0],"c00000"); chest_says(near[0],"b0100000"); print("CHEST EMPTIED", near[0])
-    elif chest_seen[0]: print("CHEST LEFT after", round(chest_seen[0],1)); chest_seen[0]=0
+    elif chest_seen[0]: print("CHEST LEFT after", round(chest_seen[0],1), "chests", chest, "the bot's way", bot_pos[-40::4]); chest_seen[0]=0
     chest_seen[1]=el
 # ESCORT=kill or guard (with TEAM=1): two civilians of ours walk up and down as the VIPs of our team or the bot's.
 ESCORT=os.environ.get("ESCORT"); vips=[]; vip_at=[0.0]; vip_far=[]; vip_gone={}
