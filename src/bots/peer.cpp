@@ -1014,6 +1014,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (m.size() > 13 && read_artifact_create({m.begin() + 13, m.end()}, &a)) on_artifact(obj, a);
       } else if (cls == kClsBreaker) {
         if (uint32_t id = created_breaker(m)) breakers_[obj] = id;
+      } else if (cls == kClsChest) {
+        Chest c;
+        if (m.size() > 13 && read_chest_create({m.begin() + 13, m.end()}, &c)) chests_[obj] = c;
+        else LOGW("[bot %s] can't read a chest: %s", cfg_.name.c_str(), hex(m).c_str());
       } else if (cls == kClsSpawn) {
         spawn_mgr_ = obj;
       } else if (cls == kClsNsm && rd32(m, 5) == host_station_) {
@@ -1184,6 +1188,11 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (m.size() > 6 && m[5] == 2 && read_artifact({m.begin() + 6, m.end()}, &a)) on_artifact(rd32(m, 1), a);
         break;
       }
+      if (auto c = chests_.find(rd32(m, 1)); c != chests_.end()) {
+        if (m.size() > 6 && m[5] == 2 && !read_chest({m.begin() + 6, m.end()}, &c->second))
+          LOGW("[bot %s] can't read a chest's news: %s", cfg_.name.c_str(), hex(m).c_str());
+        break;
+      }
       // The host player's m_MainTargetData (ds2 member 13, alone in the update: 8e + u32 + 00).
       if (rd32(m, 1) == host_player_ && host_player_ && m.size() >= 11 && m[5] == 2 && m[6] == 0x8e) {
         host_target_ = rd32(m, 7);
@@ -1294,6 +1303,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       uint32_t obj = rd32(m, 1);
       others_.erase(obj);
       artifacts_.erase(obj);
+      chests_.erase(obj);
       if (obj && obj == my_station_) {
         LOGW("[bot %s] the host removed our station (kicked?)", cfg_.name.c_str());
         state_ = State::Gone;
@@ -1552,6 +1562,7 @@ void Peer::forget_match() {
   hit_open_ = false;
   hit_at_ = strike_at_ = poison_until_ = 0, stun_told_ = true, down_until_.clear(), fallen_.clear(), finish_ = 0, suspects_.clear(), noticed_.clear();
   host_blended_ = false, host_bits_ = 0;
+  chests_.clear(), chest_ = 0, chest_idle_ = chest_told_ = 0;
   prize_ = {}, prize_placed_ = false, prize_asked_ = prize_points_at_ = 0;
   artifacts_.clear(), own_artifact_ = 0, own_sure_ = false, artifact_asked_ = artifact_idle_ = artifact_near_ = prey_seen_ = 0;
   route_.clear(), route_jump_.clear(), route_i_ = 0, goal_at_ = nav_checked_at_ = 0, on_nav_ = false;
@@ -1708,6 +1719,81 @@ bool Peer::prize_step(uint64_t now, bool* run) {
     if (nav_go(at)) std::copy(at, at + 3, goal_);
     // Dropped up on a roof, or the like.
     if (std::fabs(at[2] - body_.z) > 3 && route_jump_.empty()) go_climb(now, nullptr, at);
+  }
+  return true;
+}
+
+// The host never tells a side in words we read; its contract list does: only the thieves are hunted.
+bool Peer::stealing() const {
+  for (auto& c : contracts_) {
+    if (c.second == player_ || same_team(c.second, player_)) return true;
+    if (c.first == player_ || same_team(c.first, player_)) return false;
+  }
+  return false;
+}
+
+// Nobody to hunt or to run from while chests stand about: a thief goes to one and stays by it till it is empty, somebody
+// of the other team walks from chest to chest, first to where a thief is. False = no chests. still: stand for now.
+bool Peer::chest_step(uint64_t now, bool* run, bool* still) {
+  std::vector<uint32_t> ids;
+  std::vector<float> metres;
+  std::vector<int> mates;
+  bool thief = stealing();
+  int mine = -1;
+  if (break_) return false;
+  for (auto& [id, c] : chests_) {
+    if (!c.open) continue;
+    if (id == chest_) mine = int(ids.size());
+    ids.push_back(id);
+    metres.push_back(std::hypot(c.at[0] - body_.x, c.at[1] - body_.y) - (thief || c.thieves.empty() ? 0.0f : 40.0f));
+    int n = 0;
+    for (const Peer* o : all_peers()) n += o != this && o->spawned_ && !o->dead_ && o->chest_ == id && same_team(o->player_, player_);
+    // A real player's plans we only see when it stands there.
+    for (uint32_t t : c.thieves) n += thief && t != player_ && real_player(t);
+    mates.push_back(n);
+  }
+  if (ids.empty()) {
+    chest_ = 0;
+    return false;
+  }
+  uint32_t to = ids[size_t(choose_chest(metres, mates, mine))];
+  if (to != chest_) {
+    chest_ = to;
+    chest_idle_ = 0;
+    goal_at_ = 0, route_.clear(), route_i_ = 0;
+  }
+  const Chest& c = chests_[to];
+  float d = std::hypot(c.at[0] - body_.x, c.at[1] - body_.y);
+  bool done = route_i_ * 3 >= route_.size();
+  *run = d > (thief ? 25 : 35);  // calm for the last part, like anybody in the crowd
+  if (d < kChestReach - 1 && std::fabs(c.at[2] - body_.z) < 3) {
+    if (thief && chest_told_ != to) LOGI("[bot %s] stays by a chest at %.1f, %.1f", cfg_.name.c_str(), c.at[0], c.at[1]);
+    chest_told_ = to;
+    if (!done) {
+      chest_idle_ = 0;
+      return true;
+    }
+    if (!chest_idle_) chest_idle_ = now + 3000 + (seed_ >> 16) % 5000;
+    if (now < chest_idle_) {
+      *still = true;
+      return true;
+    }
+    // A few steps now and then, a thief never out of reach; the other side has a look round further off.
+    chest_idle_ = 0;
+    const float least = thief ? 1.0f : 10.0f, most = thief ? kChestReach - 2 : 25.0f;
+    for (int i = 0; i < 20; i++) {
+      roll(1);
+      const float turn = float(seed_ >> 8 & 0xfff) / 652.0f, off = least + (most - least) * float(seed_ >> 20 & 0xff) / 255.0f;
+      const float p[3] = {c.at[0] + off * std::cos(turn), c.at[1] + off * std::sin(turn), c.at[2]};
+      float h;
+      if (nav_map().height(p[0], p[1], p[2], thief ? 0.8f : 3, &h) && nav_go(p)) break;
+    }
+    goal_at_ = now;
+    return true;
+  }
+  if (now - goal_at_ >= 1500 && (done || std::hypot(c.at[0] - goal_[0], c.at[1] - goal_[1]) > 2)) {
+    goal_at_ = now;
+    if (nav_go(c.at)) std::copy(c.at, c.at + 3, goal_);
   }
   return true;
 }
@@ -3358,7 +3444,13 @@ void Peer::nav_step(uint64_t now, float dt) {
     if (chasing_) route_.clear(), route_i_ = 0, goal_at_ = 0;
     chasing_ = false;
     bool done = route_i_ * 3 >= route_.size();
-    if (prize_step(now, &run)) {
+    bool still = false;
+    if (prize_step(now, &run) || chest_step(now, &run, &still)) {
+      if (still) {
+        running_ = false;
+        stand();
+        return;
+      }
     } else if ((done && now - goal_at_ > 1500) || now - goal_at_ > 60000) nav_new_goal(now);
   }
   running_ = run;

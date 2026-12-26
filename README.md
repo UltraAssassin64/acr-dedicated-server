@@ -116,6 +116,9 @@ equal, then a character, and spawn when the host does.
 
 In Artifact Assault half of a team goes for the enemy's artifact and brings it home, the other half stays by its own.
 Within 25 m of their own artifact bots only go for enemies they can see, because a player's compass is jammed there.
+In Steal the Artifact they run for it while it lies on the ground and hunt whoever carries it. In Chest Capture the hunted
+team's bots each go to a chest of their own and stay by it until it is open; the other team's hunt them there. These modes
+need the maps imported, which `bot nav import` does (the server does it by itself when it knows the game's folder).
 
 Each bot writes its traffic to `bot-<name>.peerlog.txt`, readable with `tools/peerlog_decode.py --do`
 (`bot log off` turns that off). After spawning, a bot walks back and forth along the path your own player walked, keeping 20 m or more away (`bot pose walk`, the default; `bot pose stand` stands at the farthest spot instead). Without a map it only goes where you have been.

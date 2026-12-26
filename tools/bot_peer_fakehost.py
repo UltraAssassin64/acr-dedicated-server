@@ -154,7 +154,7 @@ def team_tick(el):
     if step==5 and now-at>1.5: gi("b01b00d4a50140000000002c04"); gi("9014"); to(6)
     # The host changes the match length in the middle of a round: no new round.
     if step==6 and el>22 and team_step[2]!="longer": team_step[2]="longer"; gi("9eb520400000000002c080")
-    if step==6 and el>28 and not ARTIFACT: gi("9c0000000000000002c0b800000000"); to(7)
+    if step==6 and el>28 and not ARTIFACT and not CHESTS: gi("9c0000000000000002c0b800000000"); to(7)
     if step==7 and el>31: gi("9db520400000000002c080"); to(8)
 # ARTIFACT=1 (with TEAM=1): Artifact Assault. The bot's artifact lies where it begins, the host's 16 m away with the host behind it.
 # The host hunts the bot on its side, says who holds an artifact, and takes it home.
@@ -197,6 +197,27 @@ def prize_tick(el):
 def prize_call(m,el):
     print("PRIZE TAKEN", round(math.dist(bot_pos[-1][:2],PRIZE_AT[:2]),1)); prize_state(0x05c00101,el)
     rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1)],[0x05c00001,0x05c00101]))
+# CHESTS=1 (with TEAM=1): Chest Capture, the bot is the thief. The host empties a chest once somebody was within 6 m for 3 s.
+CHESTS=os.environ.get("CHESTS"); chest=[]; chest_seen=[0.0,0.0]
+def nibbles(h): return bytes.fromhex(h+"0"*(len(h)%2))
+def place(x,y,z): return struct.pack("<3h",*(round(v*100) for v in (x,y,z))).hex()
+def chest_says(i,h): rsend(b"\x02"+struct.pack("<I",0x06c00001+i)+b"\x02"+nibbles(h))
+def chest_tick(el):
+    if not bot_pos or team_step[0]<6 or el<14: return
+    if not chest:
+        x,y=bot_pos[-1][:2]; way=-1 if x>0 else 1
+        chest.extend([[x+14*way,y,0.0,1],[x+14*way,y+13*(-1 if y>0 else 1),0.0,1]])
+        for i,c in enumerate(chest):
+            rsend(b"\x12"+struct.pack("<II",0x06c00001+i,HOST)+bytes.fromhex("02010001")+nibbles("c0003"+place(*c[:3])+"bf7000000"))
+        rsend(b"\x02"+struct.pack("<I",0x06400001)+b"\x02"+contracts([(0,1)],[0x05c00001,0x05c00101])); chest_seen[1]=el
+        print("CHESTS", chest); return
+    near=[i for i,c in enumerate(chest) if c[3] and math.dist(bot_pos[-1][:2],c[:2])<6]
+    if near and not chest_seen[0]: chest_says(near[0],"b050001"+"0101c005"+"0")
+    if near:
+        chest_seen[0]+=el-chest_seen[1]
+        if chest_seen[0]>3: chest[near[0]][3]=0; chest_seen[0]=0; chest_says(near[0],"c00000"); chest_says(near[0],"b0100000"); print("CHEST EMPTIED", near[0])
+    elif chest_seen[0]: print("CHEST LEFT after", round(chest_seen[0],1)); chest_seen[0]=0
+    chest_seen[1]=el
 TUCK=os.environ.get("TUCK"); tucked=[]  # the hay the bot hides in: [when, its message, where]
 BREAKERS=os.environ.get("BREAKERS"); shut_at=[0.0]
 ring=[(r*math.cos(6.2832*i/n),r*math.sin(6.2832*i/n)) for r,n in (((24,12),(40,16)) if BREAKERS=="run" else ((6,18),)) for i in range(n)]
@@ -398,6 +419,7 @@ while time.time()<t_end:
         if FIGHT: pos=fight_step(0.1)
         if HIDE: hide_tick()
         if PRIZE: prize_tick(el)
+        if CHESTS: chest_tick(el)
         if ARTIFACT:
             artifact_tick(el)
             if art_home: pos=(art_home[0][0]+(9 if art_home[0][0]>art_home[1][0] else -9),art_home[0][1],0.0)

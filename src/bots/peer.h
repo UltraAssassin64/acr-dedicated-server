@@ -10,6 +10,7 @@
 #include <vector>
 #include "bots/abilities.h"
 #include "bots/artifact.h"
+#include "bots/chest.h"
 #include "bots/breakers.h"
 #include "bots/climbs.h"
 #include "bots/crowd.h"
@@ -290,6 +291,12 @@ class Peer {
   int prize_points_ = 0;
   void on_prize(const Prize& p);
   bool prize_step(uint64_t now, bool* run);
+  // Chest Capture
+  std::map<uint32_t, Chest> chests_;
+  uint32_t chest_ = 0;              // the one we are after
+  uint64_t chest_idle_ = 0, chest_told_ = 0;
+  bool stealing() const;            // our team is the hunted one this round
+  bool chest_step(uint64_t now, bool* run, bool* still);
   // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.
   bool team_skin();
   float top_pace(uint64_t now) const;  // m/s at most: knives slow us down

@@ -15,6 +15,7 @@
 #include "bots/navgraph.h"
 #include "bots/abilities.h"
 #include "bots/artifact.h"
+#include "bots/chest.h"
 #include "bots/climbs.h"
 #include "bots/crowd.h"
 #include "bots/forge.h"
@@ -440,6 +441,21 @@ static void test_bot_move() {
       auto field = [](const char* h) { return acr::bots::update_field(acr::bots::unhex(h)); };
       CHECK(field("840f83c0") != field("847fc080") && field("847fc080") == field("847fc000") && field("84c00000") != field("840f83c0"));
       CHECK(field("9406") == field("9412") && field("9406") != field("b000") && field("88000000") != field("89ff02"));
+    }
+    // Chest Capture (recorded 2026-12-26): a chest is made, put up elsewhere, somebody is at it, it is emptied.
+    {
+      using namespace acr::bots;
+      Chest c;
+      auto at = [&](float x, float y, float z) { return std::fabs(c.at[0] - x) < 0.02f && std::fabs(c.at[1] - y) < 0.02f && std::fabs(c.at[2] - z) < 0.02f; };
+      CHECK(read_chest_create(acr::bots::unhex("c00034aea7a2b4803bf7000000"), &c) && c.open && at(-55.58f, 111.30f, 8.40f));
+      CHECK(read_chest(acr::bots::unhex("aad161740b500bf4"), &c));
+      CHECK(read_chest(acr::bots::unhex("c0403d0f8ec20a401bf4"), &c) && c.open && at(-18.40f, 84.28f, 4.2f));
+      CHECK(read_chest(acr::bots::unhex("b0500010103c0050"), &c) && c.thieves == std::vector<uint32_t>{0x05c00301});
+      CHECK(read_chest(acr::bots::unhex("b0100000"), &c) && c.thieves.empty() && c.open);
+      CHECK(read_chest(acr::bots::unhex("c00000"), &c) && !c.open && at(-18.40f, 84.28f, 4.2f));
+      CHECK(!read_chest(acr::bots::unhex("b0ff00ff"), &c) && !read_chest(acr::bots::unhex("90"), &c));
+      CHECK(choose_chest({10, 20, 60}, {0, 0, 0}, -1) == 0 && choose_chest({10, 20, 60}, {1, 0, 0}, -1) == 1 && choose_chest({20, 10, 60}, {0, 0, 0}, 0) == 0);
+      CHECK(choose_chest({}, {}, -1) == -1);
     }
     // Steal the Artifact (recorded 2026-12-26): changed hands by a kill, dropped by a shot; what a carrier sends.
     {

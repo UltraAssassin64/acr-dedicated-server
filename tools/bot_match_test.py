@@ -76,6 +76,7 @@ RUNS = {
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
+    "opens one chest after the other": ({"TEAM": "1", "CHESTS": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes the artifact that all are after and holds it": ({"PRIZE": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends its dropped artifact home, then steals the enemy's": ({"TEAM": "1", "ARTIFACT": "dropped", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "steals the enemy's artifact and takes it home": ({"TEAM": "1", "ARTIFACT": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -749,7 +750,7 @@ def main():
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))
                          for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (103, 122)]
                 mate = env["TEAM"] == "mate"
-                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * (2 if "ARTIFACT" in env else 3):
+                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * (2 if "ARTIFACT" in env or "CHESTS" in env else 3):
                     problems["should have picked team %d and spawned three times: %s" % (1 if mate else 2, asked)] = 1
                 # One character for the whole team, picked after the real players.
                 host_at = [ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x06400001 and m[6] == 0x88]
@@ -784,6 +785,11 @@ def main():
                     first = next((m for _, who, m in log[i:] if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21), None)
                     if first is None or first[17 + 7] != 0 or first[29:33].hex() != "060a0e08":
                         problems["a spawn without its first move"] = 1
+            if "CHESTS" in env:
+                with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
+                    told = f.read()
+                if told.count("CHEST EMPTIED") != 2 or "CHEST LEFT" in told:
+                    problems["should have stayed by one chest and then the other"] = 1
             if "PRIZE" in env:
                 acts = [(ms, mm.u16(m, 15), m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (72, 75, 76)]
                 held = [ms for ms, meth, _ in acts if meth == 76]
