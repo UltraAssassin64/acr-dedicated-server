@@ -255,6 +255,7 @@ class Peer {
   std::map<uint32_t, Handover> handed_;                     // objects the host gave us
   std::map<uint32_t, uint64_t> others_moves_;               // object -> last handover between others (from, call)
   uint32_t nsm_ = 0, chatter_ = 0, player_ = 0, sound_ = 0;
+  uint32_t ability_mgr_ = 30u << 22 | 1;  // the host's, who is told of every ability; a new one each match
   int phase_ = 0;              // object creation steps done
   uint64_t phase_at_ = 0;
   int clock_sent_ = 0;

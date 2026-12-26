@@ -273,13 +273,15 @@ def breaker_tick(el):
         shut_at[0]=time.time(); print("SHUT")
         if os.environ.get("CLOSURE"): pass_breakers((0,2),el); active_closure(el)
         else: pass_breakers((0,2,3),el)
+# MGR=<handle>: the ability manager is this object, not the first match's.
+ABILITY_MGR=int(os.environ.get("MGR","0x07800001"),0); mgr_told=[False]
 muted=[0.0]
 def mute_tick(el):  # MUTED=1: a mute of 4 s hits the bot when it gets near its target
     if muted[0] or not bot_pos or not hunted[0] or ((bot_pos[-1][0]-fight_pos[0])**2+(bot_pos[-1][1]-fight_pos[1])**2)**.5>4: return
     muted[0]=time.time(); print("MUTE the bot")
     data=struct.pack("<IIffffBI",2364408423,0x05c00001,4.0,6.0,100+el,0.85,1,0x05c00101)
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
-    rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
+    rsend(b"\x02"+struct.pack("<I",ABILITY_MGR)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
 decoy_at=[0.0]; DECOY_NPC=0x060001f0
 def decoy_tick(el):  # DECOYED=1: the host, the bot's target, has a decoy for 6 s, off the bot's way
     if not hunted[0] or not bot_pos: return
@@ -291,14 +293,14 @@ def decoy_tick(el):  # DECOYED=1: the host, the bot's target, has a decoy for 6 
         decoy_at[0]=1.0; print("DECOY over"); data=b""
     else: return
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1 if data else 0)+data)+"000000"
-    rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
+    rsend(b"\x02"+struct.pack("<I",ABILITY_MGR)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
 def decoy_place():  # as far away as 25 m to the side of the line from the bot to the host
     dx,dy=fight_pos[0]-bot_pos[-1][0],fight_pos[1]-bot_pos[-1][1]; d=math.hypot(dx,dy) or 1
     return bot_pos[-1][0]-dy/d*25,bot_pos[-1][1]+dx/d*25
 def active_closure(el):  # the ability manager's list with one entry
     data=struct.pack("<IIffB",2308572797,0x05c00001,5.0,100+el,len(ring))+b"".join(struct.pack("<I",breaker_id(i)) for i in range(len(ring)))
     bits="11"+"".join(f"{b:08b}" for b in struct.pack("<HB",1+len(data),1)+data)+"000000"
-    rsend(b"\x02"+struct.pack("<I",0x07800001)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
+    rsend(b"\x02"+struct.pack("<I",ABILITY_MGR)+b"\x02"+int(bits,2).to_bytes(len(bits)//8,"big"))
 stunned=[0.0]; resynced=[False]; chased=[0.0]; host_walk=[0.0]; last_host=[0.0]; bot_pos=[]; killed=[False]; refused=[False]
 # ASSASSIN=1 (with FIGHT=kill, RUNNER=1): Assassinate. The bot gets its contract only once it has locked the runner.
 ASSASSIN=os.environ.get("ASSASSIN")
@@ -504,6 +506,8 @@ while time.time()<t_end:
                       +struct.pack("<6h",int(hosts_help[1][0]*100),int(hosts_help[1][1]*100)+150,0,int(hosts_help[1][0]*100),int(hosts_help[1][1]*100),0)+bytes.fromhex("ff8100000000000100")+b"\x01")
             pos=(*hosts_help[1],0.0)
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
+        if ABILITY_MGR!=0x07800001 and not mgr_told[0]:  # its empty list, as after a next match
+            mgr_told[0]=True; rsend(b"\x02"+struct.pack("<I",ABILITY_MGR)+b"\x02"+bytes.fromhex("c0400000"))
         if CIVILIANS and not civil[0]:
             civil[0]=True
             for i,(x,y) in enumerate(CIVILIANS): rsend(b"\x12"+struct.pack("<II",0x06000100+i,HOST)+b"\x02\x01"+npc_place(x,y)+b"\0"*24)

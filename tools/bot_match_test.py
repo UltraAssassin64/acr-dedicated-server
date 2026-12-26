@@ -69,7 +69,7 @@ RUNS = {
     "teleports away from its pursuer": ({"FIGHT": "stun", "SET": "ghost", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "disguises itself and leaves a tripwire bomb": ({"FIGHT": "stun", "SET": "trapper", "KEEP": "9", "TAKEN": "42", "SWAP": "48", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "throws knives at a target that runs": ({"FIGHT": "kill", "RUNNER": "1", "SET": "escape", "NOKILL": "1"}, {"join", "spawn", "leave"}),
-    "poisons its target": ({"FIGHT": "kill", "SET": "poisoner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "poisons its target": ({"FIGHT": "kill", "SET": "poisoner", "MGR": "0x07800002", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "shoots its target with the hidden gun": ({"FIGHT": "kill", "SET": "marksman", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "mutes its pursuer": ({"FIGHT": "stun", "SET": "silencer", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends a decoy to its pursuer": ({"FIGHT": "stun", "SET": "illusionist", "CIVILIANS": "grid", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -486,6 +486,9 @@ def check_abilities(log, env):
             f = {name: v for name, _, v in mm.parse_args(129, a)}
             uses.append((ms, f["on"], f["ability"]))
         ons = [(ms, ability) for ms, on, ability in uses if on]
+        told = {mm.u32(m, 11) for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 129}
+        if told - {int(env.get("MGR", "0x07800001"), 0)}:
+            out["told the wrong object about its abilities: %s" % sorted(hex(h) for h in told)] = 1
         knives = [ms for ms, ability in ons if ability == 2364408432]
         # A disguise lasts 15 s, Teleport is on for 21.6 s and poison 6.5 s: one used late is still on when the scene ends.
         done = [a for ms, a in ons if ms < log[-1][0] - ({2364408405: 22000, 2308572798: 28000}.get(a, 8000))]

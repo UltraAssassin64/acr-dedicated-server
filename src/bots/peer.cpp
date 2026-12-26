@@ -1022,6 +1022,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         else LOGW("[bot %s] can't read a chest: %s", cfg_.name.c_str(), hex(m).c_str());
       } else if (cls == kClsSpawn) {
         spawn_mgr_ = obj;
+      } else if (cls == kClsAbilities) {
+        ability_mgr_ = obj;
       } else if (cls == kClsNsm && rd32(m, 5) == host_station_) {
         host_nsm_ = obj;
       } else if (cls == kClsPlayer && rd32(m, 5) == host_station_ && !host_player_) {
@@ -1257,7 +1259,10 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           LOGI("[bot %s] %s", cfg_.name.c_str(), break_ ? "the round is over" : "a round starts");
         }
       }
-      if (rd32(m, 1) >> 22 == kClsAbilities && m.size() > 6 && m[5] == 2) on_active_abilities({m.begin() + 6, m.end()});
+      if (rd32(m, 1) >> 22 == kClsAbilities && m.size() > 6 && m[5] == 2) {
+        ability_mgr_ = rd32(m, 1);
+        on_active_abilities({m.begin() + 6, m.end()});
+      }
       if (rd32(m, 1) >> 22 == kClsMatch && m.size() > 6 && m[5] == 2) read_mode({m.begin() + 6, m.end()});
       // m_SkinUsed (ds2 member 2, alone in the update): sent after every pick and when a player leaves.
       if (rd32(m, 1) == game_info_ && game_info_ && m.size() > 6 && m[5] == 2 && m[6] == 0x88) {
@@ -1571,6 +1576,7 @@ void Peer::forget_match() {
   // Object ids aren't used twice: real games went from ..01 to ..0a, then ..0b.
   auto next = [](uint32_t obj) { return obj + ((obj & 0xff) == 1 ? 9 : 1); };
   player_ = next(player_), sound_ = next(sound_);
+  ability_mgr_++;  // recorded: 07800001, then 07800002; the host's own messages correct it
   phase_ = 0;
   game_info_ = spawn_mgr_ = host_player_ = 0;
   game_phase_ = 0, game_phase_at_ = 0;
@@ -5697,7 +5703,7 @@ bool Peer::poison(uint64_t now, uint32_t victim, const float* at) {
     a.off_at = now + a.info->on_ms;
     poison_until_ = now + uint64_t(a.info->seconds * 1000) + 1000;  // the host's answer takes a moment
     hit(now, victim, at, false, a.info->seconds);
-    send_msgs({rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(kAbilityPoison, true, player_, {}, cfg_.craft))});
+    send_msgs({rmc_call(0x587, ability_mgr_, 129, ability_args(kAbilityPoison, true, player_, {}, cfg_.craft))});
     return true;
   }
   return false;
@@ -5839,7 +5845,7 @@ void Peer::charge(uint64_t now, Ability& a, uint32_t target, const float* at) {
   a.off_at = now + a.info->on_ms;
   route_.clear(), route_i_ = 0, goal_at_ = 0;
   send_msgs({transition(1, session_time(now), charge_state(body_.fx, body_.fy)),
-             rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(kAbilityCharge, true, player_)),
+             rmc_call(0x587, ability_mgr_, 129, ability_args(kAbilityCharge, true, player_)),
              rmc_call(0x807, sound_, 128, ability_sound_args(kChargeSound, player_))});
   LOGI("[bot %s] charges at %08x, %.1f m away", cfg_.name.c_str(), target, double(d));
 }
@@ -5927,7 +5933,7 @@ void Peer::gun_timer(uint64_t now) {
     gun_step_ = 3;
     send_msgs({transition(3, session_time(gun_at_), gun_shot_state(gun_victim_, {hit_to_[0], hit_to_[1], hit_to_[2] + 1.53f})),
                rmc_call(0x807, sound_, 128, ability_sound_args(kGunSound, player_)),
-               rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(kAbilityGun, true, player_, {}, cfg_.craft))});
+               rmc_call(0x587, ability_mgr_, 129, ability_args(kAbilityGun, true, player_, {}, cfg_.craft))});
   } else if (gun_step_ == 3 && now - gun_at_ >= 2066) {
     gun_step_ = 0;
     send_msgs({transition(5, session_time(now), gun_away_state())});
@@ -6101,7 +6107,7 @@ void Peer::quiet_ability(uint64_t now, Ability& a) {
     out.push_back(rmc_call(0x587, use.npc, 63, civilian_args(id)));
     out.push_back(rmc_call(0x587, use.npc, 20, decoy_args(id, player_, from)));
   }
-  out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft)));
+  out.push_back(rmc_call(0x587, ability_mgr_, 129, ability_args(id, true, player_, use, cfg_.craft)));
   if (id == kAbilityClosure) out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kClosureSound, player_)));
   if (id == kAbilityTeleport) {
     teleport_step_ = 1, teleport_at_ = now + uint64_t(a.info->seconds * 1000);
@@ -6189,7 +6195,7 @@ void Peer::throw_ability(uint64_t now, Ability& a, uint32_t target, const float*
   AbilityUse use;
   use.target = target;
   // Class 30's first object: the host's ability manager.
-  out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(id, true, player_, use, cfg_.craft)));
+  out.push_back(rmc_call(0x587, ability_mgr_, 129, ability_args(id, true, player_, use, cfg_.craft)));
   out.push_back(transition(1, session_time(now), throw_state(id, target, body_.fx, body_.fy, d > 0.1f ? (at[2] - body_.z) / d : 0)));
   send_msgs(out);
   LOGI("[bot %s] uses %s on %08x, %.1f m away", cfg_.name.c_str(), a.info->name, target, double(d));
@@ -6216,7 +6222,7 @@ void Peer::ability_timers(uint64_t now) {
         out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kChargeOverSound, player_)));
       }
       if (disguise) costume_ = cfg_.skin, costume_on_ = false, costume_at_ = now + 340;
-      out.push_back(rmc_call(0x587, kClsAbilities << 22 | 1, 129, ability_args(a.info->id, false, player_)));
+      out.push_back(rmc_call(0x587, ability_mgr_, 129, ability_args(a.info->id, false, player_)));
     }
     if (auto c = clouds_.find(a.cloud); a.cloud && c != clouds_.end() && c->second.off)
       a.gone_at = std::min(a.gone_at, c->second.until - uint64_t(c->second.cloud.seconds * 1000) + a.info->cloud_ms);
