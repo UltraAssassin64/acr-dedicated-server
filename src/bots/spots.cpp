@@ -36,7 +36,6 @@ std::vector<TestSpot> test_spots(NavMap& map) {
       {"leap", "leap of faith", 2, true, {"run along the beam and jump into the hay below"}},
       {"rope", "rope", 2, true, {"walk over the rope to the other side, then run back over it"}},
       {"pole", "swing pole", 2, true, {"jump to the pole, swing and let go forwards"}},
-      {"ladder", "ladder", 1, false, {"climb up the ladder, then down again"}},
       {"highlift", "high lift", 1, false, {"ride the lift up"}},
   };
   std::vector<TestSpot> out;

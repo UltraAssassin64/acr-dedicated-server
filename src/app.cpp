@@ -960,7 +960,7 @@ std::string App::Impl::teleport_text(const std::string& query, uint32_t ip) {
 
 // tp <player|me> <x> <y> [z] | <lantern|leap|lift|...> <n> [roof] | <bot or host>, or tp spots [kind].
 void App::Impl::teleport(const std::vector<std::string>& args) {
-  static const char* usage = "tp <player|me> <x> <y> [height], tp <player|me> <lantern|leap|rope|pole|ladder|lift> <number> [roof], tp spots [kind], "
+  static const char* usage = "tp <player|me> <x> <y> [height], tp <player|me> <lantern|leap|rope|pole|lift> <number> [roof], tp spots [kind], "
                              "tp tests, tp <player|me> next|again|test <number> [ground]";
   if (peers.empty()) bots::nav_select_named();  // bots see for themselves which map it is
   bots::NavMap& map = bots::nav_map();

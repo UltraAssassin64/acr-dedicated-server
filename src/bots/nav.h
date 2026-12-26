@@ -39,7 +39,7 @@ class NavMap {
     float x, y, z;
   };
   const std::vector<Hay>& hay() const { return hay_; }
-  // Places for a player to try a move at, by kind (lantern, leap, rope, pole, ladder, lift, and highlift for more than 12 m), each kind sorted by x, then y.
+  // Places for a player to try a move at, by kind (lantern, leap, rope, pole, lift, and highlift for more than 12 m), each kind sorted by x, then y.
   struct Spot {
     float x, y, z;
   };

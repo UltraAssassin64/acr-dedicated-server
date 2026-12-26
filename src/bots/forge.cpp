@@ -225,7 +225,7 @@ const char* parkour_kind(const std::string& name) {
     if (n.find(no) != std::string::npos) return nullptr;
   static const char* const kinds[][2] = {{"cornerspinbeam", "lantern"}, {"beam_lof", "leap"}, {"pole_beam", "pole"},
                                          {"pole_2m", "pole"}, {"pole_6m", "pole"}, {"rope_9m", "rope"},
-                                         {"rope_12m", "rope"}, {"rope_15m", "rope"}, {"oldladder", "ladder"}};
+                                         {"rope_12m", "rope"}, {"rope_15m", "rope"}};
   for (auto& k : kinds)
     if (n.find(k[0]) != std::string::npos) return k[1];
   return nullptr;
