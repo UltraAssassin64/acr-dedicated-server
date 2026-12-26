@@ -11,6 +11,7 @@
 #include <map>
 #include <new>
 #include <set>
+#include <sstream>
 #include <vector>
 
 #include "bots/nav.h"
