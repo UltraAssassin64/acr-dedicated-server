@@ -781,8 +781,8 @@ def main():
                     h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > (4.6 if "DROP" in env else 15 if env.get("SET") == "marksman" else 2.4) for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
-            if others != 1:
-                problems["said %d times that it heard of a handover between two others, should be once" % others] = 1
+            if others != 2:
+                problems["said %d times that it heard of two handovers between two others, should be once for each" % others] = 1
             if "SAVED" in env and not any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 22 for _, who, m in log):
                 problems["never used the saved climb"] = 1
             if "CLIMBER" in env and not os.path.exists(os.path.join(tmp, str(n), "data", "climbs", "flat.txt")):

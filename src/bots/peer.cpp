@@ -974,20 +974,22 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
       migrations_in_++;
       outcome_ok(out, call);
       if (to != my_station_) {
-        // Between two others. The host answers every echo with another one, so say it once: a match with the
-        // Deck went round 687,000 times in 8 minutes.
+        // Between two others. The host answers every echo with another one, so say each one once: a match with the
+        // Deck went round 687,000 times in 8 minutes. Two of one object can be under way at the same time, and
+        // answering those in turn without end froze the host's game.
         uint64_t key = uint64_t(from) << 32 | call;
-        auto seen = others_moves_.find(obj);
-        if (seen != others_moves_.end() && seen->second == key) break;
-        others_moves_[obj] = key;
+        auto& seen = others_moves_[obj];
+        if (std::find(seen.begin(), seen.end(), key) != seen.end()) break;
+        seen.push_back(key);
+        if (seen.size() > 16) seen.pop_front();
       }
       out.push_back(m);
       bool ours = obj == my_station_ || obj == nsm_ || obj == chatter_ || obj == player_ || obj == sound_;
       // Civilians we don't move ourselves: back to the host, once this handover is complete.
       if (to == my_station_ && !ours && cfg_.give_back_npcs && host_station_ && m.size() > 15) {
         Handover& h = handed_[obj];
-        bool again = h.due && h.call == call;
-        h = {call, m[15], now_ + (again ? 50 : 1000)};
+        if (h.call != call || h.count != m[15]) h = {call, m[15], now_ + 1000};
+        else if (h.due) h.due = now_ + 50;  // complete; if it isn't due any more this is only the host's late echo
       }
       break;
     }
