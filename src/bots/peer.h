@@ -22,6 +22,7 @@
 #include "bots/move.h"
 #include "bots/nav.h"
 #include "bots/navgraph.h"
+#include "core/writer.h"
 #include "net/socket.h"
 #include "prudp/packet.h"
 
@@ -223,7 +224,7 @@ class Peer {
 
   PeerConfig cfg_;
   net::UdpSocket sock_;
-  FILE* log_ = nullptr;
+  std::unique_ptr<Writer> log_;
   uint64_t now_ = 0, t0_ = 0, state_at_ = 0;
   State state_ = State::Probe;
 

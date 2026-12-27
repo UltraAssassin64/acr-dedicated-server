@@ -254,7 +254,7 @@ def check_building(log, env):
         steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
         cut = next((i for i, (_, a) in enumerate(steps) if a[12:18].hex() == "0a0307070001"), 0)
         got = [(a[4:7].hex(), a[12:14].hex(), round((ms - steps[cut][0]) / 100)) for ms, a in steps[max(0, cut - 2):cut + 5]]
-        want = [("6c0001", "0447", -3), ("500001", "0609", 0), ("120001", "0a03", 0), ("080000", "1c01", 6), ("080000", "1c02", 12 if env["BUILDING"] == "tall" else 11), ("080000", "1c03", 21), ("130001", "060a", 21)]
+        want = [("6c0001", "0447", -3), ("500001", "0609", 0), ("120001", "0a03", 0), ("080000", "1c01", 6), ("080000", "1c02", 12 if env["BUILDING"] == "tall" else 11), ("080000", "1c03", 21 + (env["BUILDING"] == "tall")), ("130001", "060a", 21 + (env["BUILDING"] == "tall"))]
         loose, top = steps[cut + 2][0] if len(got) == 7 else 0, 11 if env["BUILDING"] == "tall" else 8
         body = [(ms, ((int.from_bytes(m[6:13], "big") >> 6 & 0xFF) << 8 | int.from_bytes(m[6:13], "big") >> 14 & 0xFF) & 0x7FFF) for ms, who, m in log
                 if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1 and m[6] >> 6 == 3]

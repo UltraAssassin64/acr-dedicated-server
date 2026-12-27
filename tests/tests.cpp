@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "core/writer.h"
 #include "services/profile.h"
 #include "services/rewards.h"
 #include "services/rules.h"
@@ -1632,7 +1633,29 @@ static void test_gate_between() {
   CHECK(!nav_shut(&rail, roof, prey));
 }
 
+static void test_writer() {
+  FILE* f = std::tmpfile();
+  std::string all;
+  {
+    acr::Writer w(f, false);
+    for (int i = 0; i < 5000; i++) {
+      std::string line = std::to_string(i) + " packet\n";
+      w.write(line), all += line;
+      if (i == 2500) {
+        w.flush();
+        CHECK(size_t(std::ftell(f)) == all.size());
+      }
+    }
+  }
+  CHECK(size_t(std::ftell(f)) == all.size());
+  std::string got(all.size(), 0);
+  std::rewind(f);
+  CHECK(std::fread(got.data(), 1, got.size(), f) == all.size() && got == all);
+  std::fclose(f);
+}
+
 int main() {
+  test_writer();
   test_gate_between();
   test_ground_finish();
   test_abilities();

@@ -12,7 +12,7 @@ struct Dial {
 static const Dial kDials[] = {
     {"breakers", &Skill::breakers, 15, 50, 90}, {"climbs", &Skill::climbs, 15, 50, 90},
     {"hide", &Skill::hide, 5, 30, 60},          {"check", &Skill::check, 15, 50, 85},
-    {"notice", &Skill::notice, 25, 50, 80},     {"abilities", &Skill::abilities, 20, 50, 90},
+    {"notice", &Skill::notice, 25, 50, 80},     {"abilities", &Skill::abilities, 30, 75, 95},
     {"stealth", &Skill::stealth, 15, 50, 80},   {"reaction", &Skill::reaction, 20, 50, 85},
 };
 

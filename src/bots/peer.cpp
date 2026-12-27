@@ -440,7 +440,6 @@ Peer::Peer(PeerConfig c) : cfg_(std::move(c)) {
 Peer::~Peer() {
   auto& v = all_peers();
   v.erase(std::remove(v.begin(), v.end(), this), v.end());
-  if (log_) std::fclose(log_);
 }
 
 std::string Peer::url1() const {
@@ -455,8 +454,8 @@ std::string Peer::url2() const {
 bool Peer::start() {
   if (!sock_.bind("0.0.0.0", 0)) return false;
   if (!cfg_.log_path.empty()) {
-    log_ = std::fopen(cfg_.log_path.c_str(), "w");
-    if (log_) std::fprintf(log_, "# bot %s pid %u peer log (tools/peerlog_decode.py)\n", cfg_.name.c_str(), cfg_.pid);
+    if (FILE* f = std::fopen(cfg_.log_path.c_str(), "w")) log_ = std::make_unique<Writer>(f);
+    if (log_) log_->write("# bot " + cfg_.name + " pid " + std::to_string(cfg_.pid) + " peer log (tools/peerlog_decode.py)\n");
   }
   t0_ = 0;
   LOGI("[bot %s] joining the match hosted at %s from %s:%u", cfg_.name.c_str(), cfg_.host.str().c_str(),
@@ -466,16 +465,13 @@ bool Peer::start() {
 
 void Peer::log_line(char dir, const uint8_t* d, size_t n, const net::Endpoint* who) {
   if (!log_) return;
-  std::fprintf(log_, "%llu 0 %c %s len %lu %s\n", (unsigned long long)now_, dir, (who ? *who : cfg_.host).str().c_str(), (unsigned long)n,
-               hex(d, n).c_str());
-  std::fflush(log_);
+  log_->write(std::to_string(now_) + " 0 " + dir + " " + (who ? *who : cfg_.host).str() + " len " + std::to_string(n) + " " + hex(d, n) + "\n");
 }
 
 // The next join overwrites the peer log, so a failed session's log gets a name of its own.
 void Peer::keep_log() {
   if (!log_) return;
-  std::fclose(log_);
-  log_ = nullptr;
+  log_.reset();
   std::string kept = cfg_.log_path;
   size_t dot = kept.find(".peerlog.txt");
   if (dot != std::string::npos) kept.erase(dot);
@@ -4723,7 +4719,8 @@ void Peer::hop_step(float dt) {
   } else if (p.kind == NavHop::Lift) {
     // As in ten recorded rides: a jump at the foot of the lift, a cut, and up on the rope. The higher the roof, the later
     // one lets go of the rope: 1.06 s after the cut with a roof 7.4 m up, 1.22 s with one 10.9 m up. The body is 1.5 m
-    // below the roof then, and the other games play the vault from there. Higher roofs go by the same line (not recorded).
+    // below the roof then, and the other games play the vault from there: 1.3 to 1.8 m over the edge 0.6 s later, down 0.3 s
+    // after that. Higher roofs go by the same lines (not recorded).
     auto lift_msg = [&](uint8_t type, const char* tail) { send_msgs({transition(type, session_time(now_), unhex(tail))}); };
     auto putf = [](std::vector<uint8_t>& a, float v) {
       uint32_t u;
@@ -4760,7 +4757,7 @@ void Peer::hop_step(float dt) {
       send_msgs({transition(1, session_time(now_), a)});
     });
     const float cut = 0.35f, rise = std::max(7.0f, p.to[2] - p.lift_at[2]);
-    const float loose = cut + 1.06f + 0.046f * (rise - 7.4f), land = std::max(cut + 2.07f, loose + 0.85f);
+    const float loose = cut + 1.06f + 0.046f * (rise - 7.4f), land = std::max(cut + 2.07f, loose + 0.84f + 0.045f * (rise - 7.4f));
     say(3, cut, [&] {
       auto a = unhex("0a03070700011800");
       put32(a, p.lift);
@@ -4780,14 +4777,14 @@ void Peer::hop_step(float dt) {
       float f = std::max(0.0f, std::min(1.0f, (t - start) / (stop - start)));
       pos[0] += (x - pos[0]) * f, pos[1] += (y - pos[1]) * f, pos[2] += (z - pos[2]) * f;
     };
-    const float rope[2] = {p.lift_at[0] - p.lift_x[1] * 1.35f, p.lift_at[1] + p.lift_x[0] * 1.35f}, foot = p.lift_at[2], peak = p.to[2] + 1.6f;
+    const float rope[2] = {p.lift_at[0] - p.lift_x[1] * 1.35f, p.lift_at[1] + p.lift_x[0] * 1.35f}, foot = p.lift_at[2], peak = p.to[2] + std::min(2.2f, 1.26f + 0.137f * (rise - 7.4f));
     go(on[0], on[1], on[2], 0.03f, 0.3f);
     go(rope[0], rope[1], foot + 1.1f, cut, cut + 0.3f);
     go(rope[0], rope[1], foot + 2.1f, cut + 0.3f, cut + 0.58f);
     go(rope[0], rope[1], p.to[2] - 1.5f, cut + 0.58f, loose);
-    go(rope[0], rope[1], peak, loose, loose + 0.45f);
-    go(p.to[0], p.to[1], pos[2], loose + 0.3f, land - 0.1f);
-    go(p.to[0], p.to[1], p.to[2], loose + 0.5f, land);
+    go(rope[0], rope[1], peak, loose, loose + 0.6f);
+    go(p.to[0], p.to[1], pos[2], loose + 0.4f, land - 0.1f);
+    go(p.to[0], p.to[1], p.to[2], loose + 0.62f, land);
     std::copy(pos, pos + 3, &body_.x);
     body_.fx = p.wall[0], body_.fy = p.wall[1];
     hop_air_ = t < land;
@@ -5787,7 +5784,7 @@ void Peer::use_abilities(uint64_t now) {
       else if (chaser_ && hunter == chaser_ && hd > kKnifeMin && hd < 8) at = hunter, where = h;
     } else if (a.info->id == kAbilitySmoke) {
       // Stops a pursuer that is nearly there, or a target about to be killed that could still stun us.
-      if (hunter && hd < 4) at = hunter, where = h;
+      if (hunter && hd < (hunter == chaser_ ? 5 : 4)) at = hunter, where = h;
       else if (hunting && td < 4) at = contract_target_, where = t;
     } else if (a.info->id == kAbilityDisguise) {
       // Before anybody chases us: a pursuer looks for somebody else, a target sees nobody it knows.
@@ -5815,7 +5812,7 @@ void Peer::use_abilities(uint64_t now) {
       // away or stun it. Now and then for a target, that can't stun us then.
       if (hunter && hd < std::min(hunter == chaser_ ? 5.0f : 4.5f, a.info->strength)) at = hunter, where = h;
       else if (hunting && td < std::min(3.5f, a.info->strength)) {
-        if (roll(30)) at = contract_target_, where = t;
+        if (roll(60)) at = contract_target_, where = t;
         else declined_[a.info->id] = now + 5000;
       }
     } else if (a.info->id == kAbilityGun) {
@@ -5844,7 +5841,7 @@ void Peer::use_abilities(uint64_t now) {
                  (a.info->id == kAbilitySmoke && std::hypot(dx - body_.fx * kThrowMetres, dy - body_.fy * kThrowMetres) < 2.2f);
     bool aiming = now < aim_until_ && aim_for_ == a.info->id;
     if (!aiming && !roll(my_skill().abilities)) {  // not this time: think again in a while
-      declined_[a.info->id] = now + 5000;
+      declined_[a.info->id] = now + 3000;  // most chances are gone in a few seconds
       continue;
     }
     if (!ready) {

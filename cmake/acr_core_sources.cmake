@@ -1,6 +1,7 @@
 # Server core sources, shared by the server build and the PC injector's offline mode.
 set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/core/log.cpp
+  ${ACR_ROOT}/src/core/writer.cpp
   ${ACR_ROOT}/src/core/config.cpp
   ${ACR_ROOT}/src/core/lzo.cpp
   ${ACR_ROOT}/src/crypto/md5.cpp

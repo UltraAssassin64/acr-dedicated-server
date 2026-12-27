@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
   if (!public_ip.empty()) cfg.public_ip = public_ip;
   if (verbose) cfg.verbose = true;
   if (!cfg.log_file.empty()) acr::set_log_file(cfg.log_file);
+  acr::log_in_background(true);
   acr::set_log_level(cfg.verbose ? acr::LogLevel::Debug : acr::LogLevel::Info);
 
   if (upnp_clear) {
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
   g_done = true;
   // Not a plain return: the command thread may still wait for a line, holding stdin's lock, and a
   // normal exit would wait for that lock.
+  acr::log_in_background(false);
   std::fflush(stdout);
   std::fflush(stderr);
   std::_Exit(0);
