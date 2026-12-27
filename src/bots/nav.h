@@ -100,7 +100,8 @@ class NavMap {
   // Only this part is in play from now on: random points and routes stay in it. An area not known = the whole map.
   void limit(const PlayArea& area);
   // The part Deathmatch is played on, when the map file tells: from its spawn points up to its invisible walls.
-  bool limit_deathmatch();
+  // A map can hold the walls of several such parts; without spawn points it is the one around `seen`, where a player stands.
+  bool limit_deathmatch(const float* seen = nullptr);
   const std::vector<NavShut>& limits() const { return limits_; }  // those walls; none unless limited to them
   // Whether this place is in the part in play, and not right at its edge.
   bool playable(float x, float y, float z) const;

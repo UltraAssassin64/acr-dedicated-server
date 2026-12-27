@@ -535,18 +535,28 @@ bool NavMap::on_main(float x, float y, float z) const {
   return t >= 0 && wcomp_[t] == main_walk_;
 }
 
-bool NavMap::limit_deathmatch() {
+bool NavMap::limit_deathmatch(const float* seen) {
   w_.off.clear(), limits_.clear();
-  if (!g_ || marks("dmspawn").empty()) return false;
+  if (!g_ || (marks("dmspawn").empty() && !seen)) return false;
   auto walls = walls_.find("dm");
-  if (walls == walls_.end()) walls = walls_.find("mode");
+  if (walls == walls_.end() && !marks("dmspawn").empty()) walls = walls_.find("mode");
   if (walls == walls_.end()) return false;
-  const std::vector<NavShut>& shut = walls->second;
+  // They stand on the streets, but nobody gets by below (over a canal, say) or above them either.
+  std::vector<NavShut> shut = walls->second;
+  for (auto& s : shut) s.z -= 20, s.h += 40;
   std::vector<uint8_t> off(size_t(g_->tris), 1);
   std::vector<int> next;
   for (auto& p : marks("dmspawn")) {
     int t = locate(p.x, p.y, p.z, 2);
+    // Close to a wall, the middle of its triangle can lie beyond it: from there it would be all of the map but this part.
+    const float at[3] = {p.x, p.y, p.z};
+    if (t >= 0 && nav_shut(&shut, at, &g_->c[size_t(t) * 3])) continue;
     if (t >= 0 && off[size_t(t)]) off[size_t(t)] = 0, next.push_back(t);
+  }
+  if (marks("dmspawn").empty()) {
+    int t = nav_locate(g_.get(), seen[0], seen[1], seen[2], 1.5f, false);
+    if (t < 0 || nav_shut(&shut, seen, &g_->c[size_t(t) * 3])) return false;
+    off[size_t(t)] = 0, next.push_back(t);
   }
   size_t in = next.size();
   while (!next.empty()) {
@@ -562,8 +572,11 @@ bool NavMap::limit_deathmatch() {
       for (int j = g_->hofs[size_t(u)]; j < g_->hofs[size_t(u) + 1]; j++) go(g_->hops[size_t(j)].b);
   }
   // Walls that don't close it off are not the right ones.
-  if (in < 20 || in > size_t(g_->tris) * 8 / 10) return false;
-  w_.off = std::move(off), limits_ = shut;
+  if (in < 20 || in > size_t(g_->tris) * 8 / 10) {
+    LOGW("[nav] %s: %zu walls and %zu spawn points of Deathmatch, but %zu of %d triangles in play", path_.c_str(), shut.size(), marks("dmspawn").size(), in, g_->tris);
+    return false;
+  }
+  w_.off = std::move(off), limits_ = std::move(shut);
   return true;
 }
 

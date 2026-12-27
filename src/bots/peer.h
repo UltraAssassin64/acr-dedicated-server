@@ -332,6 +332,7 @@ class Peer {
   bool looks_for(uint32_t prey, float* q, uint64_t now);
   static bool limited_;             // the navmesh is limited to it
   static PlayArea area_;            // learned from where real players are; unknown in the other modes
+  void check_area();
   void learn_area();
   // Corruption: the corrupted hunt the clean and wear the Count; who is caught joins them till the round ends
   bool corruption_ = false, corrupted_ = false;
@@ -508,6 +509,8 @@ class Peer {
   std::vector<Snag> snags_;
   float moved_[3] = {0, 0, 0};  // where it was when it last got on
   uint64_t moved_at_ = 0, going_at_ = 0;
+  float stuck_[3] = {0, 0, 0};     // where it keeps getting nowhere
+  uint64_t stuck_since_ = 0, stuck_told_ = 0;
   bool no_headway(uint64_t now);
   void find_other_way(uint64_t now, const char* why);
   void plan_again();  // to where the route ends now

@@ -950,6 +950,31 @@ static void test_levels() {
     m.limit(PlayArea());
     CHECK(!m.outside(there));
   }
+  // Its walls in the map's file hold where the ground lies lower than their foot, and with no spawn point the
+  // part a player stands in counts.
+  {
+    std::string flat = "# navmesh dump\nmgr 0 id 1\nmesh 0\n", tri, i = "i";
+    for (int y = 0; y <= 10; y++)
+      for (int x = 0; x <= 10; x++) flat += "v " + std::to_string(x * 4) + " " + std::to_string(y * 4) + " 6\n";
+    for (int y = 0; y < 10; y++)
+      for (int x = 0; x < 10; x++) {
+        const int k = y * 11 + x;
+        tri += "t\nt\n";
+        for (int c : {k, k + 1, k + 12, k, k + 12, k + 11}) i += " " + std::to_string(c);
+      }
+    flat += tri + i + "\nwall dm -1 20 41 20 8.00 25.70\n";
+    const float here[3] = {10, 10, 6}, there[3] = {10, 30, 6};
+    NavMap venice;
+    CHECK(venice.parse(flat + "mark dmspawn 1 10 10 6\n") && venice.limit_deathmatch() && !venice.outside(here) && venice.outside(there));
+    CHECK(venice.in_play() == 100 && venice.leaves(here, there));
+    // One of them 0.2 m from a wall that cuts its triangle, whose middle lies beyond.
+    std::string cut = flat;
+    cut.replace(cut.find("-1 20 41 20"), 11, "-1 21 41 21");
+    NavMap edge;
+    CHECK(edge.parse(cut + "mark dmspawn 1 10 10 6\nmark dmspawn 2 9 20.8 6\n") && edge.limit_deathmatch() && !edge.outside(here) && edge.outside(there));
+    NavMap bare;
+    CHECK(bare.parse(flat) && !bare.limit_deathmatch() && bare.limit_deathmatch(there) && bare.outside(here) && !bare.outside(there));
+  }
   // As the import does it.
   std::vector<NavPlace> places(1);
   places[0].id = 0xa63f9092, places[0].m[0] = places[0].m[4] = places[0].m[8] = 1;

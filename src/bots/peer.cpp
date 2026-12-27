@@ -1205,9 +1205,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           LOGI("[bot %s] SPAWNED (spawn state set)", cfg_.name.c_str());
           const uint32_t m = mode();
           assassinate_ = m == kModeAssassinate, escort_ = m == kModeEscort;
-          no_compass_ = m == kModeDeathmatch || m == kModeEasyDeathmatch;
-          if (no_compass_) learn_area();
-          else if (limited_) limited_ = false, area_.clear(), nav_map().limit(area_);
+          check_area();
           if (assassinate_) LOGI("[bot %s] Assassinate: has to find its targets itself", cfg_.name.c_str());
           spawned_at_ = now_;
         }
@@ -2573,8 +2571,8 @@ void Peer::timers(uint64_t now) {
     note_stall(now);
     if (now - target_picked_at_ >= 1000) {
       pick_target(now);
+      check_area();  // the host may name the mode after our spawn
       if (no_compass_) {
-        learn_area();
         const float me[3] = {body_.x, body_.y, body_.z};
         const bool out = placed_ && !dead_ && nav_map().outside(me);
         if (out && !strayed_)
@@ -2935,6 +2933,7 @@ std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim) {
 // Puts the body on the trail spot farthest from the host and announces it (GettingRelevant).
 bool Peer::place_body(uint64_t now) {
   if (on_nav_ && cfg_.pose == 0) {
+    check_area();  // this may be the first anybody asks for it on this map
     // Deathmatch before the area is known: not far from the host's player, who is surely in it.
     if (no_compass_ && !area_.known() && nav_map().limits().empty()) return nav_place(now, 10, 20);
     return nav_place(now, 20, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
@@ -3073,6 +3072,14 @@ bool Peer::limited_ = false;
 
 // Deathmatch is played on a part of the map, behind invisible walls that the map file has. Without them: real players can't
 // leave that part, so every place they are at is in it.
+void Peer::check_area() {
+  const uint32_t m = mode();
+  if (!m) return;
+  no_compass_ = m == kModeDeathmatch || m == kModeEasyDeathmatch;
+  if (no_compass_) learn_area();
+  else if (limited_) limited_ = false, area_.clear(), nav_map().limit(area_);
+}
+
 void Peer::learn_area() {
   static uint32_t map = 0;
   static int triangles = 0;
@@ -3083,10 +3090,23 @@ void Peer::learn_area() {
   if (map != nav_changes() || triangles != g->tris || !limited_) {
     map = nav_changes(), triangles = g->tris, limited_ = grew = true, area_.clear();
     told = nav_map().limit_deathmatch();
+    if (!told)
+      for (auto& p : nav_map().marks("dmspawn")) area_.add(p.x, p.y);
     if (told) LOGI("[bot] Deathmatch on %zu of %d triangles of this map, as its file tells", nav_map().in_play(), g->tris);
     else LOGI("[bot] this map's file doesn't tell where Deathmatch is played: learning it from where players are");
   }
   if (told) return;
+  static uint64_t tried = 0;
+  if (nav_map().marks("dmspawn").empty() && host_pos_.has_pos && !dead_ && now_ - host_pos_at_ < 1000 && now_ - tried > 5000) {
+    tried = now_;
+    const float at[3] = {host_pos_.x, host_pos_.y, host_pos_.z};
+    if (nav_map().limit_deathmatch(at)) {
+      told = true;
+      LOGI("[bot] Deathmatch on %zu of %d triangles of this map, the part the host's player is in", nav_map().in_play(), g->tris);
+      return;
+    }
+    grew = true;  // that took the limit off
+  }
   if (host_pos_.has_pos && now_ - host_pos_at_ < 1000) grew |= area_.add(host_pos_.x, host_pos_.y);
   for (auto& [player, o] : others_)
     if (o.pos.has_pos && now_ - o.at < 1000 && real_player(player)) grew |= area_.add(o.pos.x, o.pos.y);
@@ -3228,7 +3248,7 @@ bool Peer::nav_go(const float* p) {
   route_jump_.clear();
   // No way around a closed breaker: go up to it and wait.
   if (!nav_map().nearest_main(p[0], p[1], p[2], g) ||
-      (!nav_map().walk_route(me, g, r, &shut) && (shut.empty() || !nav_map().walk_route(me, g, r)))) {
+      (!nav_map().walk_route(me, g, r, &shut) && (shut.empty() || !nav_map().walk_route(me, g, r, nav_map().outside(me) ? nullptr : &nav_map().limits())))) {
     routes_failed_++;
     if (++fails_ >= 6) {  // standing where no route starts: begin again on the main part
       fails_ = 0;
@@ -3332,6 +3352,21 @@ void Peer::find_other_way(uint64_t now, const char* why) {
   LOGI("[bot %s] %s at %.1f, %.1f, %.1f (%d.): looks for another way", cfg_.name.c_str(), why, double(at.x), double(at.y), double(at.z), s->times);
   moved_at_ = now;
   plan_again();
+  // The same few metres for long: begins again elsewhere, out of sight if it can.
+  if (std::hypot(body_.x - stuck_[0], body_.y - stuck_[1]) + std::fabs(body_.z - stuck_[2]) > 4 || now - stuck_told_ > 10000)
+    stuck_since_ = now, stuck_[0] = body_.x, stuck_[1] = body_.y, stuck_[2] = body_.z;
+  stuck_told_ = now;
+  if (now - stuck_since_ < 8000) return;
+  bool seen = false;
+  float q[3];
+  if (host_player_ && player_pos(host_player_, q)) seen = in_view(q);
+  for (auto& [id, o] : others_)
+    if (real_player(id) && player_pos(id, q)) seen |= in_view(q);
+  if (seen && now - stuck_since_ < 20000) return;
+  LOGW("[bot %s] stuck around %.1f, %.1f, %.1f for %.0f s: begins again elsewhere", cfg_.name.c_str(), double(body_.x), double(body_.y), double(body_.z),
+       double(now - stuck_since_) / 1000);
+  stuck_since_ = now;
+  nav_place(now, 15, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
 }
 
 void Peer::plan_again() {
