@@ -102,6 +102,8 @@ class NavMap {
   // The part Deathmatch is played on, when the map file tells: from its spawn points up to its invisible walls.
   // A map can hold the walls of several such parts; without spawn points it is the one around `seen`, where a player stands.
   bool limit_deathmatch(const float* seen = nullptr);
+  // The part every other mode is played on: from where a player stands up to the ordinary invisible walls.
+  bool limit_ordinary(const float* seen);
   const std::vector<NavShut>& limits() const { return limits_; }  // those walls; none unless limited to them
   // Whether this place is in the part in play, and not right at its edge.
   bool playable(float x, float y, float z) const;
@@ -127,6 +129,7 @@ class NavMap {
   std::vector<Hay> hay_;
   std::map<std::string, std::vector<Hay>> marks_;
   std::map<std::string, std::vector<NavShut>> walls_;  // invisible ones of the modes that use a part of the map
+  bool fill(const std::vector<NavShut>& walls, const std::vector<Hay>& from, const float* seen, size_t most);
   std::vector<NavShut> limits_;
   std::map<std::string, std::vector<Spot>> spots_;
   std::string path_;
@@ -159,6 +162,8 @@ void nav_saw_breaker(uint32_t id);
 void nav_set_match_map(uint32_t map_id);
 // The host goes on to its next match, on a map not known yet.
 void nav_new_match();
+// Whether the game has named this match's map, or never names any (no client of ours).
+bool nav_named();
 // "name (n triangles)" per loaded map, current first.
 std::string nav_list();
 

@@ -210,6 +210,7 @@ bool nav_select(float x, float y, float z, uint64_t now) {
   return false;
 }
 
+bool nav_named() { return !g_world || g_world_new || g_seen_world; }
 void nav_new_match() { g_chosen = g_world_new = false, g_seen_world = 0, g_match_map = 0, g_fits.clear(), g_counted_at = 0; }
 
 std::string nav_list() {
@@ -537,27 +538,38 @@ bool NavMap::on_main(float x, float y, float z) const {
 
 bool NavMap::limit_deathmatch(const float* seen) {
   w_.off.clear(), limits_.clear();
-  if (!g_ || (marks("dmspawn").empty() && !seen)) return false;
+  if (!g_) return false;
+  auto& from = marks("dmspawn");
   auto walls = walls_.find("dm");
-  if (walls == walls_.end() && !marks("dmspawn").empty()) walls = walls_.find("mode");
-  if (walls == walls_.end()) return false;
+  if (walls == walls_.end() && !from.empty()) walls = walls_.find("mode");
+  // Walls that leave nearly all of it open are not the right ones.
+  return walls != walls_.end() && fill(walls->second, from, seen, size_t(g_->tris) * 8 / 10);
+}
+
+bool NavMap::limit_ordinary(const float* seen) {
+  w_.off.clear(), limits_.clear();
+  auto walls = walls_.find("mode");
+  return g_ && walls != walls_.end() && fill(walls->second, {}, seen, size_t(g_->tris) - 1);
+}
+
+// In play is what can be reached from those places, or else from `seen`, without going through the walls.
+bool NavMap::fill(const std::vector<NavShut>& walls, const std::vector<Hay>& from, const float* seen, size_t most) {
   // They stand on the streets, but nobody gets by below (over a canal, say) or above them either.
-  std::vector<NavShut> shut = walls->second;
+  std::vector<NavShut> shut = walls;
   for (auto& s : shut) s.z -= 20, s.h += 40;
   std::vector<uint8_t> off(size_t(g_->tris), 1);
   std::vector<int> next;
-  for (auto& p : marks("dmspawn")) {
-    int t = locate(p.x, p.y, p.z, 2);
-    // Close to a wall, the middle of its triangle can lie beyond it: from there it would be all of the map but this part.
-    const float at[3] = {p.x, p.y, p.z};
-    if (t >= 0 && nav_shut(&shut, at, &g_->c[size_t(t) * 3])) continue;
-    if (t >= 0 && off[size_t(t)]) off[size_t(t)] = 0, next.push_back(t);
-  }
-  if (marks("dmspawn").empty()) {
-    int t = nav_locate(g_.get(), seen[0], seen[1], seen[2], 1.5f, false);
-    if (t < 0 || nav_shut(&shut, seen, &g_->c[size_t(t) * 3])) return false;
+  // Close to a wall, the middle of a place's triangle can lie beyond it: from there it would be all of the map but this part.
+  auto begin = [&](const float* at, int t) {
+    if (t < 0 || !off[size_t(t)] || nav_shut(&shut, at, &g_->c[size_t(t) * 3])) return;
     off[size_t(t)] = 0, next.push_back(t);
+  };
+  for (auto& p : from) {
+    const float at[3] = {p.x, p.y, p.z};
+    begin(at, locate(p.x, p.y, p.z, 2));
   }
+  if (from.empty() && seen) begin(seen, nav_locate(g_.get(), seen[0], seen[1], seen[2], 1.5f, false));
+  if (next.empty()) return false;
   size_t in = next.size();
   while (!next.empty()) {
     int u = next.back();
@@ -571,9 +583,8 @@ bool NavMap::limit_deathmatch(const float* seen) {
     if (!g_->hofs.empty())
       for (int j = g_->hofs[size_t(u)]; j < g_->hofs[size_t(u) + 1]; j++) go(g_->hops[size_t(j)].b);
   }
-  // Walls that don't close it off are not the right ones.
-  if (in < 20 || in > size_t(g_->tris) * 8 / 10) {
-    LOGW("[nav] %s: %zu walls and %zu spawn points of Deathmatch, but %zu of %d triangles in play", path_.c_str(), shut.size(), marks("dmspawn").size(), in, g_->tris);
+  if (in < 20 || in > most) {
+    LOGW("[nav] %s: %zu invisible walls leave %zu of %d triangles in play, so they are left out", path_.c_str(), shut.size(), in, g_->tris);
     return false;
   }
   w_.off = std::move(off), limits_ = std::move(shut);

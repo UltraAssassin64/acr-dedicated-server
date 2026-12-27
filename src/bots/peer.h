@@ -326,6 +326,8 @@ class Peer {
   // Deathmatch: no compass tells where the target is, it has to be seen
   bool no_compass_ = false;
   bool strayed_ = false;           // outside the part of the map it is played on
+  uint64_t map_wait_ = 0;          // a next match: doesn't spawn before the game named its map, or 5 s have gone by
+  bool map_new_ = false;
   uint32_t sought_ = 0;             // whom last_seen_ is about
   uint64_t last_seen_at_ = 0;       // 0 = not seen yet, or it is no longer there
   float last_seen_[3] = {0, 0, 0};
@@ -334,6 +336,7 @@ class Peer {
   static PlayArea area_;            // learned from where real players are; unknown in the other modes
   void check_area();
   void learn_area();
+  void hold_border();
   // Corruption: the corrupted hunt the clean and wear the Count; who is caught joins them till the round ends
   bool corruption_ = false, corrupted_ = false;
   uint8_t worn_ = 0;                // the character our body was last built with

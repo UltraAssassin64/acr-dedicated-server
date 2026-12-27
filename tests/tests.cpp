@@ -972,6 +972,11 @@ static void test_levels() {
     cut.replace(cut.find("-1 20 41 20"), 11, "-1 21 41 21");
     NavMap edge;
     CHECK(edge.parse(cut + "mark dmspawn 1 10 10 6\nmark dmspawn 2 9 20.8 6\n") && edge.limit_deathmatch() && !edge.outside(here) && edge.outside(there));
+    // The other modes keep to the ordinary walls.
+    NavMap wanted;
+    CHECK(wanted.parse(flat + "wall mode 20 -1 20 41 8.00 25.70\n") && wanted.limit_ordinary(there) && wanted.in_play() == 100);
+    const float beyond[3] = {30, 30, 6};
+    CHECK(wanted.outside(beyond) && !wanted.outside(here) && !wanted.outside(there));
     NavMap bare;
     CHECK(bare.parse(flat) && !bare.limit_deathmatch() && bare.limit_deathmatch(there) && bare.outside(here) && !bare.outside(there));
   }

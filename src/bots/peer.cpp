@@ -1599,6 +1599,7 @@ void Peer::leave_map() {
 
 void Peer::forget_match() {
   nav_new_match();
+  map_new_ = true, map_wait_ = 0;
   // Object ids aren't used twice: real games went from ..01 to ..0a, then ..0b.
   auto next = [](uint32_t obj) { return obj + ((obj & 0xff) == 1 ? 9 : 1); };
   player_ = next(player_), sound_ = next(sound_);
@@ -2174,7 +2175,15 @@ void Peer::lobby_step(uint64_t now) {
     send_msgs({update(player_, 2, unhex("847fc080")), update(player_, 2, unhex("9412"))});
   }
   // In a running match right away; in the lobby when the host's own player spawns.
-  if (ready4_sent_ && !spawn_asked_ && spawn_mgr_ && (!lobby() || host_spawned_)) ask_spawn(1);
+  // Not on the map before: its streets and borders are others.
+  if (ready4_sent_ && !spawn_asked_ && spawn_mgr_ && (!lobby() || host_spawned_)) {
+    if (!map_wait_) map_wait_ = now;
+    if (!map_new_ || nav_named() || now - map_wait_ > 5000) {
+      if (map_new_ && now - map_wait_ > 100) LOGI("[bot %s] waited %.1f s for the name of the map", cfg_.name.c_str(), double(now - map_wait_) / 1000);
+      map_new_ = false, nav_checked_at_ = 0;
+      ask_spawn(1);
+    }
+  }
   // Team modes hand out new spawn points when a round starts.
   if (round_at_ && now >= round_at_ && spawned_ && spawn_mgr_ && (!respawn_asked_ || dead_)) {
     round_at_ = 0;
@@ -2572,11 +2581,11 @@ void Peer::timers(uint64_t now) {
     if (now - target_picked_at_ >= 1000) {
       pick_target(now);
       check_area();  // the host may name the mode after our spawn
-      if (no_compass_) {
+      {
         const float me[3] = {body_.x, body_.y, body_.z};
         const bool out = placed_ && !dead_ && nav_map().outside(me);
         if (out && !strayed_)
-          LOGW("[bot %s] is outside Deathmatch's part of the map at %.1f %.1f %.1f, %.0f s after it came back, target %08x", cfg_.name.c_str(),
+          LOGW("[bot %s] is outside the border at %.1f %.1f %.1f, %.0f s after it came back, target %08x", cfg_.name.c_str(),
                double(me[0]), double(me[1]), double(me[2]), double(now - std::max(respawned_at_, spawned_at_)) / 1000, contract_target_);
         strayed_ = out;
       }
@@ -3077,7 +3086,36 @@ void Peer::check_area() {
   if (!m) return;
   no_compass_ = m == kModeDeathmatch || m == kModeEasyDeathmatch;
   if (no_compass_) learn_area();
-  else if (limited_) limited_ = false, area_.clear(), nav_map().limit(area_);
+  else hold_border();
+}
+
+// Every mode but Deathmatch: the map's ordinary border, from where the host's player stands.
+void Peer::hold_border() {
+  static uint32_t map = 0;
+  static int triangles = 0, strays = 0, tries = 0;
+  static bool held = false;
+  static uint64_t looked = 0;
+  const NavGraph* g = nav_map().graph();
+  if (!g) return;
+  if (map != nav_changes() || triangles != g->tris || limited_) {
+    map = nav_changes(), triangles = g->tris, strays = tries = 0, held = limited_ = false, looked = 0;
+    area_.clear(), nav_map().limit(area_);
+  }
+  if (now_ - looked < 1000 || !host_pos_.has_pos || now_ - host_pos_at_ > 1000 || tries >= 3) return;
+  looked = now_;
+  const float at[3] = {host_pos_.x, host_pos_.y, host_pos_.z};
+  if (!held) {
+    if (!nav_map().limit_ordinary(at)) return;
+    held = true;
+    LOGI("[bot] %zu of %d triangles of this map are in play, inside its invisible walls", nav_map().in_play(), g->tris);
+    return;
+  }
+  // A player who walks about outside knows better.
+  strays = nav_map().outside(at) ? strays + 1 : 0;
+  if (strays < 5) return;
+  LOGW("[bot] the host's player is outside the border at %.1f %.1f %.1f: %s", double(at[0]), double(at[1]), double(at[2]), tries < 2 ? "looking again" : "doing without");
+  strays = 0, held = false, tries++;
+  nav_map().limit(area_);
 }
 
 void Peer::learn_area() {
