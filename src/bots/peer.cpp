@@ -3780,7 +3780,7 @@ void Peer::note_stall(uint64_t now) {
     still_[0] = body_.x, still_[1] = body_.y;
     return;
   }
-  if (gun_step_) still_since_ = now;  // aiming
+  if (gun_step_ || blended_) still_since_ = now;  // aiming, or among people who stand
   if (still_told_ || now - still_since_ < 5000) return;
   still_told_ = true;
   float q[3];
@@ -4028,17 +4028,16 @@ void Peer::nav_step(uint64_t now, float dt) {
       }
       if (d < burst_from_ && std::fabs(q[2] - body_.z) < 1.5f && in_view(q)) run = true;
     }
-    // In its view, now and then stand about like anybody else.
-    if (!come && !direct && !focus_ && seen && !run && d > 5 && d < 20 && now - idle_at_ > 6000) {
+    // Now and then a stop to look round, as players do a lot: a longer one beside others who stand there, else only for a
+    // moment, since alone in the street it soon looks stuck.
+    if (!come && !direct && !focus_ && !run && d > 5 && d < 40 && now - idle_at_ > 7000) {
       idle_at_ = now;
-      // Only beside somebody else who stands there: alone in the street it just looks stuck.
       bool company = false;
       for (auto& p : crowd_.near_to(body_.x, body_.y, 3.5f, now)) company |= p.vx == 0 && p.vy == 0;
-      if (company)
-      if (roll(35)) roll(1), idle_until_ = now + 1500 + (seed_ >> 16) % 2500;
+      if (roll(company ? 60 : 35)) roll(1), idle_until_ = now + (company ? 2000 + (seed_ >> 16) % 5000 : 700 + (seed_ >> 16) % 1300);
     }
     if (waits_) run = false;
-    if (now < idle_until_ && seen && !run) {
+    if (now < idle_until_ && !run) {
       stand();
       return;
     }
