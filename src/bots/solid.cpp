@@ -286,7 +286,7 @@ std::vector<float> find_roofs(const NavGraph& g, const Solids& s, const std::vec
   return out;
 }
 
-std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<Hold>& holds) {
+std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<Hold>& holds, float drop) {
   std::vector<NavHop> out;
   std::vector<int> ofs(1, 0), nb, walk;  // which part of the map a triangle is in, on foot
   for (int t = 0; t < g.tris; t++) {
@@ -297,7 +297,7 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
   nav_components(g.tris, ofs, nb, walk);
   constexpr float kStep = 1.3f;                   // as high as a bot gets up without its hands
   constexpr float kRunLow = 2.6f, kRunHigh = 3.4f;  // recorded runs up a wall: 3.0 to 3.3 m
-  constexpr float kDrop = 5.0f, kGap = 3.4f, kClimb = 16.0f;
+  constexpr float kGap = 3.4f, kClimb = 16.0f;
   // Room for a body all along: rays at both shoulders.
   auto open = [&](const float* a, const float* b, float up) {
     float dx = b[0] - a[0], dy = b[1] - a[1], l = std::max(0.01f, float(std::hypot(dx, dy)));
@@ -482,7 +482,7 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
             float u = ((q[1] - w[1]) * (x - w[0]) + (w[0] - q[0]) * (y - w[1])) / d, v = ((w[1] - p[1]) * (x - w[0]) + (p[0] - w[0]) * (y - w[1])) / d;
             if (u < 0 || v < 0 || u + v > 1) continue;
             float z = u * p[2] + v * q[2] + (1 - u - v) * w[2], high = top[2] - z;  // of this edge above that ground
-            if (high < -0.6f || high > (r > 1.5f ? kDrop : kClimb)) continue;  // the other way round is found from the other edge
+            if (high < -0.6f || high > (r > 1.5f ? drop : kClimb)) continue;  // the other way round is found from the other edge
             float low[3] = {x, y, z};
             // One hop per piece of edge and level.
             if (std::any_of(met.begin(), met.end(), [&](int m) { return std::fabs(nav_height_in(&g, m, x, y) - z) < 0.6f; })) continue;
@@ -503,7 +503,7 @@ std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vec
               add(NavHop::Jump, from, top, t, low), add(NavHop::Jump, t, low, from, top);
               continue;
             }
-            if (high <= kDrop) add(NavHop::Drop, from, top, t, low);
+            if (high <= drop) add(NavHop::Drop, from, top, t, low);
             else if (auto way = down(low, e, nx, ny); !way.empty() && r > 0.6f) add(NavHop::Down, from, top, t, low)->grabs = std::move(way);
             if (r > 1.5f) continue;
             if (high <= kStep) {

@@ -223,6 +223,22 @@ ESCORT=os.environ.get("ESCORT"); vips=[]; vip_at=[0.0]; vip_far=[]; vip_gone={}
 VIPS=(0x06000201,0x06000202)
 def vip_place(i,el):  # 24 m up and down at 1.4 m/s
     x,y=vips[i]; s=(1.4*el)%48; return x+(s if s<24 else 48-s)*(-1 if x>0 else 1),y
+# GROUP=1: five civilians of group 29 walk up and down together near the bot.
+GROUP=os.environ.get("GROUP"); crowd=[]; crowd_at=[0.0]
+def crowd_place(i,el):  # from beside the bot 24 m past the middle of the map, and back
+    s=(1.6*(el-crowd_at[1]))%48; s=s if s<24 else 48-s; return crowd[i][0]+s*crowd_at[2],crowd[i][1]+s*crowd_at[3]
+def crowd_tick(el):
+    if not bot_pos or el<9: return
+    new=not crowd
+    if new:
+        x,y=bot_pos[-1][:2]; l=max(1,math.hypot(x,y)); crowd_at.extend([el+0.9,-x/l,-y/l])
+        crowd.extend([(x-3*x/l+a,y-3*y/l+b) for a,b in ((0,0),(1.1,0.2),(-1.1,-0.1),(0.4,1.2),(-0.6,1.1))])
+    if new or el-crowd_at[0]>2.2:
+        crowd_at[0]=el
+        for i in range(len(crowd)):
+            place=npc_place(*crowd_place(i,el+0.9),1.6)
+            rsend((b"\x12"+struct.pack("<II",0x06000300+i,HOST)+b"\x02\x01"+place+b"\0"*24) if new else b"\x02"+struct.pack("<I",0x06000300+i)+b"\x01"+place)
+            if new: rsend(b"\x02"+struct.pack("<I",0x06000300+i)+b"\x02"+((0x26<<42|(32+i)<<36|0x1d000200<<4).to_bytes(6,"big")))
 def vip_tick(el):
     if not bot_pos or team_step[0]<6 or el<14: return
     if not vips:
@@ -372,6 +388,7 @@ def handle(m):
         if p and (p[0] or p[1] or p[3]>1): bot_pos.append(p)
     elif t==2 and u32(m,1)==0x05c00101 and m[5]==2 and len(m)==8 and m[6]&0xf0==0xb0:
         print("BIT FIELD %02x"%((m[6]&15)<<4|m[7]>>4), "%.1f s"%(time.time()-t_join), "at", bot_pos[-1:])
+    elif t==2 and u32(m,1)==0x05c00101 and m[5]==2 and m[6]>>2==0x24: print("BLEND", m[6:].hex(), "%.1f s"%(time.time()-t_join), "at", bot_pos[-1:])
     elif t==0x12: print("CREATE", hex(u32(m,1)), "master", hex(u32(m,5)), len(m))
     elif t==0x11:
         call,frm,obj=struct.unpack_from("<HII",m,1)
@@ -483,6 +500,7 @@ while time.time()<t_end:
         if HIDE: hide_tick()
         if PRIZE: prize_tick(el)
         if CHESTS: chest_tick(el)
+        if GROUP: crowd_tick(el)
         if ESCORT: vip_tick(el)
         if ESCORT=="guard" and vips: pos=(-vips[0][0],-40.0,0.0)  # far off: nobody to turn on
         if ARTIFACT:

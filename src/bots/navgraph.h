@@ -745,6 +745,12 @@ constexpr float kSideStep = 0.533f, kSideSettle = 0.42f, kSideEnd = 0.24f;
 inline int nav_side_steps(float metres) { return std::max(1, int(std::ceil(metres / 0.75f - 0.01f))); }
 inline float nav_side_time(float metres) { return kSideSettle + kSideStep * float(nav_side_steps(metres) + 1) + kSideEnd; }
 
+// A jump off an edge, as recorded: a little up, then free fall. Metres below the edge after t seconds, and the seconds
+// it takes to fall that far. Falls of up to 15.5 m hurt nobody.
+constexpr float kFallMost = 15.0f, kFallHard = 6.0f;  // after more than kFallHard one stands for a moment
+inline float nav_fallen(float t) { return t <= 0 ? 0 : 1.45f * t + 4.85f * t * t - 0.38f * std::min(1.0f, t / 0.12f); }
+inline float nav_fall_time(float h) { return h <= 0 ? 0 : (std::sqrt(1.45f * 1.45f + 4 * 4.85f * (h + 0.38f)) - 1.45f) / (2 * 4.85f); }
+
 // A hop as metres of running that take as long.
 inline float nav_hop_metres(const NavHop& p) {
   float across = std::hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]), high = std::fabs(p.to[2] - p.from[2]);
@@ -763,6 +769,7 @@ inline float nav_hop_metres(const NavHop& p) {
   if (p.kind == NavHop::Rope) return (1.0f + across / 3.9f) * 4.5f;
   if (p.kind == NavHop::Pole) return (2.1f + std::max(0.0f, high) / 8) * 4.5f;
   if (p.kind == NavHop::Leap) return (3.2f + std::sqrt(std::max(0.0f, high) / 6)) * 4.5f;  // over the beam, the fall, the hay and out of it
+  if (p.kind == NavHop::Drop && high > 1.3f) return std::max(across, (nav_fall_time(high) + (high > kFallHard ? 0.65f : 0.2f)) * 4.5f);
   return across + (p.kind == NavHop::Run || p.kind == NavHop::Climb ? 3.0f + 3 * high : p.kind == NavHop::Step ? 1.0f + high : 1.0f + high / 2);
 }
 

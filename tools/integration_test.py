@@ -246,11 +246,11 @@ def main():
         # The BOTS page: the settings come with the profile, changes go to /acr/match
         t = profile("name=Alice")[1]
         def settings(**want):
-            dials = dict(notice=50, stealth=50, reaction=50, abilities=50, breakers=50, climbs=50, hide=30, check=50)
+            dials = dict(notice=50, stealth=50, reaction=50, abilities=75, breakers=50, climbs=50, hide=30, check=50)
             v = dict(dict(bots=-1, difficulty=1, attack=1, near=0, set=0), **dials)
             v.update(want)
             return "".join("match_%s %d\n" % kv for kv in v.items())
-        hard = dict(notice=80, stealth=80, reaction=85, abilities=90, breakers=90, climbs=90, hide=60, check=85)
+        hard = dict(notice=80, stealth=80, reaction=85, abilities=95, breakers=90, climbs=90, hide=60, check=85)
         match = lambda q, **kw: profile("name=Alice&" + q, what="match", **kw)
         assert settings() in t, t
         def mark(): return "rules %s\n" % re.search(r"^rules (\w+)$", profile("name=Alice")[1], re.M).group(1)
@@ -262,7 +262,7 @@ def main():
         assert match("bot=Alice&notice=1")[0] == 400 and match("bot=Nobody&remove=1")[0] == 400
         # What bots were set to is kept, as the server window takes it
         def saved(): return open(os.path.join(work, "data", "server-settings.txt")).read()
-        assert saved() == "bot difficulty breakers=90 climbs=90 hide=60 check=85 notice=10 abilities=90 stealth=80 reaction=85\n" \
+        assert saved() == "bot difficulty breakers=90 climbs=90 hide=60 check=85 notice=10 abilities=95 stealth=80 reaction=85\n" \
                           "bot attack off\nbot near 40\nbot set Disruptor\n", saved()
         assert match("difficulty=1&attack=1&near=0&set=0") == (200, settings() + mark()) and saved() == ""
         # SERVER SETTINGS: the rules go into the game settings under a new name, and the old ones stay available to a
@@ -297,11 +297,11 @@ def main():
             assert "match_bots %d\n" % n in t and t.count("bot_options ") == n, t
         # One bot's own settings, one more bot, and one less
         bot = t.split("bot_options ")[1].split("\n")[0].split()
-        assert bot[1:4] == ["0", "1", "1"] and bot[5:] == "50 50 50 50 50 50 30 50".split(), t
+        assert bot[1:4] == ["0", "1", "1"] and bot[5:] == "50 50 50 75 50 50 30 50".split(), t
         t = match("bot=%s&stealth=5&attack=0&set=2" % bot[0])[1]
-        assert "bot_options %s 1 3 0 2 50 5 50 50 50 50 30 50\n" % bot[0] in t and settings(bots=1) in t, t
-        assert "bot_options %s 1 3 0 2 90 5 50 50 50 50 30 50\n" % bot[0] in match("bot=%s&notice=90" % bot[0])[1]
-        assert "bot_options %s 0 1 1 2 50 50 50 50 50 50 30 50\n" % bot[0] in match("bot=%s&own=0" % bot[0])[1]
+        assert "bot_options %s 1 3 0 2 50 5 50 75 50 50 30 50\n" % bot[0] in t and settings(bots=1) in t, t
+        assert "bot_options %s 1 3 0 2 90 5 50 75 50 50 30 50\n" % bot[0] in match("bot=%s&notice=90" % bot[0])[1]
+        assert "bot_options %s 0 1 1 2 50 50 50 75 50 50 30 50\n" % bot[0] in match("bot=%s&own=0" % bot[0])[1]
         t = match("add=1")[1]
         assert "match_bots 2\n" in t and t.count("bot_options ") == 2, t
         t = match("bot=%s&remove=1" % bot[0])[1]

@@ -223,6 +223,24 @@ std::vector<uint8_t> beam_off(const float* to) {
   return m.b;
 }
 
+std::vector<uint8_t> drop_off(const float* from, const float* dir, bool jump) {
+  const float over[3] = {from[0] + dir[0] * 1.08f, from[1] + dir[1] * 1.08f, from[2] - 3.16f};
+  if (!jump) return beam_off(over);
+  Bytes m;  // the edge itself, a metre below the body
+  m.raw({0x04, 0x02, 0x36, 0x2d, 0, 1}).at(from[0] + dir[0], from[1] + dir[1], from[2] - 1.03f).zeros(21).raw({1, 1, 1}).zeros(8);
+  return m.b;
+}
+
+std::vector<uint8_t> gap_jump(const float* to) {
+  Bytes m;
+  m.raw({0x04, 0x47, 0x02, 0x61, 0, 1, 0, 0, 0, 0, 0, 0, 0x80, 0}).at(to[0], to[1], to[2]).zeros(65).raw({1, 1}).zeros(9);
+  return m.b;
+}
+
+std::vector<uint8_t> drop_land(float fallen, bool roll) {
+  return {0x06, 0x0a, 0x0e, 0x08, 0, uint8_t(!roll ? 0x00 : fallen > 10 ? 0x64 : 0x31), 0, 0, 0, 0, 0, 0, 0};
+}
+
 std::vector<uint8_t> lantern_grab(const HayPlace& l, const float* from, bool on_beam) {
   float hands[3];
   lantern_hands(l, hands);

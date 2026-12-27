@@ -107,6 +107,8 @@ class NavMap {
   size_t in_play() const;  // triangles; all of them without a limit
   // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
   bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to
+  // The upper end of a way up of 2 m or more that starts within `reach` of (x, y). False if there is none.
+  bool random_roof(uint32_t& seed, float x, float y, float reach, float* out) const;
   int walk_part(int tri) const { return tri >= 0 && tri < (int)wcomp_.size() ? wcomp_[tri] : -1; }
 
  private:

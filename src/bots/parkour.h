@@ -26,6 +26,11 @@ float leap_time(float drop);  // until the landing is announced, for hay `drop` 
 // Where the body is `t` seconds after the leap from `from`; dir = the beam's axis.
 void leap_place(float t, const float* from, const float* dir, const float* hay, float* out);
 
+// Off an edge without a target, from the body's place at the edge along dir. jump: with a leap, as a runner does; else
+// just over it. Landing: roll = it goes on running, else it stands still for a moment.
+std::vector<uint8_t> drop_off(const float* from, const float* dir, bool jump);  // type 1; type 3 without the leap
+std::vector<uint8_t> gap_jump(const float* to);                                 // type 1
+std::vector<uint8_t> drop_land(float fallen, bool roll);                        // type 1
 std::vector<uint8_t> leap_step_on(const float* beam, const float* dir);     // type 1
 std::vector<uint8_t> leap_off(const HayPlace& hay, const float* from);      // type 3
 std::vector<uint8_t> leap_land(const HayPlace& hay, const float* from);     // type 1

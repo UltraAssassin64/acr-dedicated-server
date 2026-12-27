@@ -635,4 +635,16 @@ bool NavMap::random_point(uint32_t& seed, float* out, bool roofs) const {
   return false;
 }
 
+bool NavMap::random_roof(uint32_t& seed, float x, float y, float reach, float* out) const {
+  if (!levels()) return false;
+  for (int tries = 0; tries < 400; tries++) {
+    seed = seed * 1664525u + 1013904223u;
+    const NavHop& h = g_->hops[(seed >> 8) % g_->hops.size()];
+    if (h.to[2] - h.from[2] < 2 || std::hypot(h.from[0] - x, h.from[1] - y) > reach || (int(w_.off.size()) == g_->tris && w_.off[h.b])) continue;
+    std::copy(h.to, h.to + 3, out);
+    return true;
+  }
+  return false;
+}
+
 }  // namespace acr::bots

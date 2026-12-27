@@ -150,7 +150,7 @@ uint32_t choose_target(const std::vector<TargetView>& all, uint32_t old, bool ac
 bool read_blend(const std::vector<uint8_t>& d, bool* blended) {
   if (d.size() < 5 || (d[0] & 0xfc) != 0x90) return false;
   uint32_t id = uint32_t(d[0] & 3) << 30 | uint32_t(d[1]) << 22 | uint32_t(d[2]) << 14 | uint32_t(d[3]) << 6 | d[4] >> 2;
-  *blended = id != 0;
+  *blended = id != 0 || (d[4] & 2);  // a hiding spot has no group
   return true;
 }
 

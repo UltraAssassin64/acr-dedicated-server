@@ -18,6 +18,7 @@
 #include "bots/artifact.h"
 #include "bots/chest.h"
 #include "bots/climbs.h"
+#include "bots/chase.h"
 #include "bots/crowd.h"
 #include "bots/forge.h"
 #include "bots/hiding.h"
@@ -762,12 +763,54 @@ static void test_tidy_climb() {
   CHECK(wall.steps.size() == 3 && wall.ms() == 2000);
 }
 
+static void test_chase() {
+  using namespace acr::bots;
+  Drift d;
+  for (int i = 0; i <= 20; i++) {
+    float at[3] = {float(i) * 0.5f, 0, 0};
+    d.see(at, 1000 + uint64_t(i) * 100);
+  }
+  CHECK(d.known(3100) && !d.known(9000) && std::fabs(d.vx() - 5) < 0.2f && std::fabs(d.vy()) < 0.01f);
+  float far[3] = {200, 0, 0};
+  d.see(far, 3100);
+  CHECK(d.pace() == 0);  // respawned, not run
+  // Its way leads past us: met at the first place we reach in time. No use when it is faster and gone.
+  std::vector<Ahead> way = {{{3, 0, 0}, 3}, {{6, 0, 0}, 6}, {{9, 0, 0}, 9}, {{12, 0, 0}, 12}};
+  auto from = [](float x, float y) { return [x, y](const float* q) { return float(std::hypot(q[0] - x, q[1] - y)); }; };
+  CHECK(meet_at(way, 5, 5, from(12, 6)) == 2 && meet_at(way, 5, 5, from(-10, 0)) == -1 && meet_at(way, 5, 5, [](const float*) { return -1.0f; }) == -1);
+  // Falls as recorded: 15.5 m took about 1.65 s.
+  for (float h : {1.5f, 4.0f, 9.0f, 15.0f}) CHECK(std::fabs(nav_fallen(nav_fall_time(h)) - h) < 0.05f);
+  CHECK(nav_fall_time(15.5f) > 1.4f && nav_fall_time(15.5f) < 1.9f);
+}
+
 static void test_crowd() {
   using namespace acr::bots;
   auto b = [](const char* h) { return acr::bots::unhex(h); };
   float x, y, v;
   CHECK(read_npc_place(b("9d301047d8c8").data(), 6, &x, &y, &v) && std::fabs(x - 43.56f) < 0.01f && std::fabs(y - 130.46f) < 0.01f && std::fabs(v - 1.9f) < 0.01f);
   CHECK(!read_npc_place(b("8b54").data(), 2, &x, &y, &v) && !read_npc_place(b("8b9b4deb3e63").data(), 6, &x, &y, &v));
+  uint32_t group = 0;  // both recorded: civilians of group 29, and the player among them
+  CHECK(read_npc_group(b("9a0b80001000").data(), 6, &group) && group == 0xb8000100u);
+  CHECK(!read_npc_group(b("9d301047d8c8").data(), 6, &group));
+  CHECK(blend_update(0x1d000200, true) == b("9074000802") && blend_update(0, true) == b("9000000002") && blend_update(0, false) == b("9000000000"));
+  bool blended = false;
+  CHECK(read_blend(b("9074000802"), &blended) && blended && read_blend(b("9000000000"), &blended) && !blended && read_blend(b("9000000002"), &blended) && blended);
+  {
+    // Three who stand together, one who stands alone.
+    Crowd g;
+    g.on_group(1, 7);
+    CHECK(g.near_to(0, 0, 100, 1000).empty() && !g.nearest(0, 0, 100, 1000));
+    auto stand = [&](uint32_t id, int x, int y) {
+      uint8_t raw[5] = {0, uint8_t(x), uint8_t(x >> 8), uint8_t(y), uint8_t(y >> 8)}, d[6] = {0x9c, 0, 0, 0, 0, 0};
+      for (int i = 0; i < 5; i++) d[i] = uint8_t(d[i] | raw[i] >> 6), d[i + 1] = uint8_t(raw[i] << 2);
+      g.on_place(id, d, 6, 1000, true);
+    };
+    stand(1, 1000, 1000), stand(2, 1100, 1000), stand(3, 1050, 1100), stand(4, 2000, 1000);
+    g.on_group(2, 7), g.on_group(3, 9), g.on_group(4, 5);
+    auto all = g.groups(10, 10, 20, 1000);
+    CHECK(all.size() == 1 && all[0].who.size() == 3 && std::fabs(all[0].x - 10.5f) < 0.01f);
+    CHECK(g.group_at(9.5f, 10, 1.3f, 1000) == 7 && !g.group_at(20, 10.5f, 1.3f, 1000) && !g.group_at(14, 10, 1.3f, 1000));
+  }
   Crowd c;
   c.on_place(1, b("9d301047d8c8").data(), 6, 1000, true);
   CHECK(c.near_to(43.56f, 130.46f, 0.1f, 5000).size() == 1);  // which way it goes isn't known yet: there
@@ -936,7 +979,7 @@ static void test_levels() {
   // roof 3.1 m up), and only where holds go on.
   auto down = [&](std::initializer_list<float> heights) {
     std::vector<float> at;
-    for (auto& h : find_hops(*m.graph(), s, holds(heights)))
+    for (auto& h : find_hops(*m.graph(), s, holds(heights), 5))
       if (h.kind == NavHop::Down && at.empty() && h.from[2] > 11)
         for (auto& g : h.grabs) at.push_back(g.at[2]);
     return at;
@@ -1676,6 +1719,7 @@ int main() {
   test_tidy_climb();
   test_rules();
   test_ability_rules();
+  test_chase();
   test_crowd();
   test_friend_requests();
   test_internet_addresses();

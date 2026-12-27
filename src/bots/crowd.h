@@ -13,11 +13,17 @@ struct Passer {
   float x = 0, y = 0, vx = 0, vy = 0;  // now, and metres per second
 };
 
+// The group of civilians somebody belongs to, as one u32 of the game's m_BlendData: a civilian tells it in ds2 (6 bits 100110,
+// 6 bits its place in the group, u32), a player who blends with the group repeats it (6 bits 100100, u32, 1 bit blended).
+bool read_npc_group(const uint8_t* d, size_t n, uint32_t* group);
+std::vector<uint8_t> blend_update(uint32_t group, bool blended);
+
 bool read_npc_place(const uint8_t* d, size_t n, float* x, float* y, float* speed);
 
 class Crowd {
  public:
   void on_place(uint32_t npc, const uint8_t* d, size_t n, uint64_t now, bool created);
+  void on_group(uint32_t npc, uint32_t group) { all_[npc].group = group; }
   void on_gone(uint32_t npc) { all_.erase(npc); }
   void clear() { all_.clear(); }
   size_t size() const { return all_.size(); }
@@ -28,10 +34,20 @@ class Crowd {
   // Those within r metres of (x, y).
   std::vector<Passer> near_to(float x, float y, float r, uint64_t now) const;
 
+  // Three or more who stand or walk together, with somebody within r metres of (x, y).
+  struct Group {
+    float x = 0, y = 0, vx = 0, vy = 0;  // the middle, and how it moves
+    std::vector<Passer> who;
+  };
+  // The group of the nearest one within r metres of (x, y), if another of its members is about as well. 0 = none.
+  uint32_t group_at(float x, float y, float r, uint64_t now) const;
+  std::vector<Group> groups(float x, float y, float r, uint64_t now) const;
+
  private:
   struct One {
     float x = 0, y = 0, speed = 0, dx = 0, dy = 0;
     uint64_t at = 0;
+    uint32_t group = 0;
   };
   static Passer guess(const One& o, uint64_t now);
   std::map<uint32_t, One> all_;

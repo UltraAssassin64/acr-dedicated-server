@@ -11,6 +11,7 @@
 #include <vector>
 #include "bots/abilities.h"
 #include "bots/artifact.h"
+#include "bots/chase.h"
 #include "bots/chest.h"
 #include "bots/breakers.h"
 #include "bots/climbs.h"
@@ -339,7 +340,7 @@ class Peer {
   uint32_t vip_ = 0;                // the one we walk with
   uint64_t vip_seen_ = 0;           // when we last saw our prey while guarding
   bool escort_step(uint64_t now, bool* run, bool* still);
-  bool guards(const float* prey, uint64_t now);  // leaves its VIP for this one
+  bool guards(uint32_t who, const float* prey, uint64_t now);  // leaves its VIP for this one
   bool stealing() const;            // our team is the hunted one this round
   bool chest_step(uint64_t now, bool* run, bool* still);
   // Team modes: everybody in a team wears the same character. False = wait, a real player hasn't picked yet.
@@ -446,6 +447,34 @@ class Peer {
   // The way to a target: from a side no other bot comes from, then straight in.
   void loosen(const float* me, std::vector<float>& way, const std::vector<NavShut>& shut);
   bool nav_approach(const float* q, uint32_t player);
+  bool cut_off(const float* q, uint32_t player);
+  bool runs_into(const float* q) const;
+  bool mingle(uint64_t now, float x, float y, float reach, float wx = 0, float wy = 0);
+  bool enemy_near(const float* at, float reach, float* where = nullptr) const;
+  bool mate_near(const float* at, float reach) const;
+  bool nav_shut_any(const float* a, const float* b) const;
+  bool stands_ground(uint64_t now, const float* from);
+  uint64_t mingle_until_ = 0, mingle_at_ = 0, mingle_next_ = 0, mingle_told_ = 0;  // walks along with civilians until then
+  float mingle_pace_ = 0;  // as fast as they walk; 0 = still on the way to them
+  void blend_tick(uint64_t now);
+  void coast(float pace, float fx, float fy, float dt);
+  bool gives_away(uint32_t prey, const float* at, bool by_goal, uint64_t now);
+  uint32_t blend_group_ = 0;  // what the others were told
+  bool blended_ = false;
+  uint64_t blend_at_ = 0;
+  uint32_t faced_ = 0;                                           // the chaser we decided about: run or stand our ground
+  uint64_t stand_until_ = 0;
+  uint32_t burst_prey_ = 0;  // the last metres to a target in a rush, from this far on; 0 = calmly
+  float burst_from_ = 0;
+  uint64_t burst_at_ = 0;
+  std::map<uint32_t, Suspicion> wary_;  // enemies near what we guard, by how oddly they behave
+  uint64_t wary_at_ = 0;
+  bool bold_ = false;  // this try for the artifact: fast from afar, else unnoticed
+  uint64_t lurk_until_ = 0, lurked_at_ = 0;
+  bool from_above(const float* q, uint32_t player);
+  uint64_t above_until_ = 0, above_next_ = 0, above_told_ = 0;  // on the way to a roof over our target
+  std::map<uint32_t, Drift> drifts_;  // how our prey and our pursuer move
+  uint64_t cut_told_ = 0, hide_tried_ = 0, dodged_at_ = 0;
   bool target_sees(uint32_t player, const float* q) const;  // we are in front of it, in plain view
   bool waits_ = false;                    // others are nearer to our target: strolls about till it's our turn
   uint64_t wait_until_ = 0;

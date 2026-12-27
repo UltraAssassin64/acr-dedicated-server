@@ -39,6 +39,7 @@ set(ACR_CORE_SOURCES
   ${ACR_ROOT}/src/bots/breakers.cpp
   ${ACR_ROOT}/src/bots/hiding.cpp
   ${ACR_ROOT}/src/bots/climbs.cpp
+  ${ACR_ROOT}/src/bots/chase.cpp
   ${ACR_ROOT}/src/bots/crowd.cpp
   ${ACR_ROOT}/src/bots/learned.cpp
   ${ACR_ROOT}/src/bots/skill.cpp

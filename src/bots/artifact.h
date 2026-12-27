@@ -35,6 +35,7 @@ struct ArtifactView {
   bool free = false;           // theirs can be taken now
   bool dropped = false;        // ours lies somewhere
   bool dropped_near = false;   // close enough for a thief to turn back for it
+  bool friend_near = false;  // the mate who carries is nearly here
   int place = 0, mates = 0;    // our number among the team's players, and how many there are
 };
 // What to do when nobody is there to hunt: half of a team steals, the other half stays by its own artifact

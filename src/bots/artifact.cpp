@@ -74,7 +74,7 @@ ArtifactJob artifact_job(const ArtifactView& v) {
   if (v.carrying) return ArtifactJob::Bring;
   bool thief = v.place * 2 < v.mates;  // the odd one out steals
   if (v.dropped && (!thief || !v.free || v.dropped_near)) return ArtifactJob::Return;
-  if (v.friend_carrying) return thief ? ArtifactJob::Escort : ArtifactJob::Guard;
+  if (v.friend_carrying) return thief || v.friend_near ? ArtifactJob::Escort : ArtifactJob::Guard;
   return thief && v.free ? ArtifactJob::Steal : ArtifactJob::Guard;
 }
 

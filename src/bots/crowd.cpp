@@ -15,6 +15,28 @@ bool read_npc_place(const uint8_t* d, size_t n, float* x, float* y, float* speed
   return true;
 }
 
+bool read_npc_group(const uint8_t* d, size_t n, uint32_t* group) {
+  if (n < 6 || d[0] >> 2 != 0x26) return false;
+  *group = uint32_t(d[1] & 15) << 28 | uint32_t(d[2]) << 20 | uint32_t(d[3]) << 12 | uint32_t(d[4]) << 4 | d[5] >> 4;
+  return true;
+}
+
+std::vector<uint8_t> blend_update(uint32_t group, bool blended) {
+  return {uint8_t(0x90 | group >> 30), uint8_t(group >> 22), uint8_t(group >> 14), uint8_t(group >> 6), uint8_t(group << 2 | (blended ? 2 : 0))};
+}
+
+uint32_t Crowd::group_at(float x, float y, float r, uint64_t now) const {
+  const uint32_t npc = nearest(x, y, r, now);
+  if (!npc) return 0;
+  const uint32_t group = all_.at(npc).group;
+  if (!group) return 0;
+  for (auto& [id, o] : all_) {
+    Passer p = guess(o, now);
+    if (id != npc && o.at && o.group == group && std::hypot(p.x - x, p.y - y) < 4) return group;
+  }
+  return 0;
+}
+
 void Crowd::on_place(uint32_t npc, const uint8_t* d, size_t n, uint64_t now, bool created) {
   float x, y, speed;
   if (!read_npc_place(d, n, &x, &y, &speed)) return;
@@ -38,7 +60,7 @@ Passer Crowd::guess(const One& o, uint64_t now) {
 
 bool Crowd::find(uint32_t npc, uint64_t now, Passer* out) const {
   auto it = all_.find(npc);
-  if (it == all_.end()) return false;
+  if (it == all_.end() || !it->second.at) return false;
   *out = guess(it->second, now);
   return true;
 }
@@ -46,6 +68,7 @@ bool Crowd::find(uint32_t npc, uint64_t now, Passer* out) const {
 uint32_t Crowd::nearest(float x, float y, float r, uint64_t now) const {
   uint32_t best = 0;
   for (auto& [id, o] : all_) {
+    if (!o.at) continue;  // place not told yet
     Passer p = guess(o, now);
     if (float d = std::hypot(p.x - x, p.y - y); d <= r) r = d, best = id;
   }
@@ -55,8 +78,34 @@ uint32_t Crowd::nearest(float x, float y, float r, uint64_t now) const {
 std::vector<Passer> Crowd::near_to(float x, float y, float r, uint64_t now) const {
   std::vector<Passer> out;
   for (auto& [id, o] : all_) {
+    if (!o.at) continue;
     Passer p = guess(o, now);
     if (std::hypot(p.x - x, p.y - y) <= r) out.push_back(p);
+  }
+  return out;
+}
+
+std::vector<Crowd::Group> Crowd::groups(float x, float y, float r, uint64_t now) const {
+  std::vector<Passer> all = near_to(x, y, r + 4, now);
+  std::vector<char> used(all.size(), 0);
+  std::vector<Group> out;
+  for (size_t i = 0; i < all.size(); i++) {
+    if (used[i] || std::hypot(all[i].x - x, all[i].y - y) > r) continue;
+    std::vector<size_t> in{i};
+    used[i] = 1;
+    for (size_t k = 0; k < in.size(); k++)
+      for (size_t j = 0; j < all.size(); j++) {
+        const Passer &a = all[in[k]], &b = all[j];
+        const float va = std::hypot(a.vx, a.vy), vb = std::hypot(b.vx, b.vy);
+        if (used[j] || std::hypot(a.x - b.x, a.y - b.y) > 2.2f || (va > 0.3f) != (vb > 0.3f) || (va > 0.3f && a.vx * b.vx + a.vy * b.vy < 0.7f * va * vb)) continue;
+        used[j] = 1, in.push_back(j);
+      }
+    if (in.size() < 3) continue;
+    Group g;
+    for (size_t k : in) g.who.push_back(all[k]), g.x += all[k].x, g.y += all[k].y, g.vx += all[k].vx, g.vy += all[k].vy;
+    const float n = float(in.size());
+    g.x /= n, g.y /= n, g.vx /= n, g.vy /= n;
+    out.push_back(std::move(g));
   }
   return out;
 }

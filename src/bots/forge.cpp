@@ -524,7 +524,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v11 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v12 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -582,7 +582,7 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps, v7 no places of the game modes, v8 not those of Deathmatch.
   std::string l;
   if (!std::getline(f, l)) return false;
-  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from", "dump v8 from"})
+  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from", "dump v8 from", "dump v9 from", "dump v10 from", "dump v11 from"})
     if (l.find(old) != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;

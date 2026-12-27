@@ -27,8 +27,10 @@ RUNS = {
     "kills a target that fights back": ({"FIGHT": "kill", "CONTEST": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "stunned, then helped up": ({"STUN": "1", "REVIVE": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "helps a stunned teammate up": ({"TEAM": "mate", "HELP": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "walks along with a group of civilians": ({"GROUP": "1", "STEALTH": "100", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "walks round civilians to its target": ({"FIGHT": "kill", "CIVILIANS": "1", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "jumps down on its target": ({"FIGHT": "kill", "DROP": "1", "SAVED": "roof", "BREAKERS": "none", "HOST_AT": "11,5,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "goes up a roof and jumps down on its target": ({"FIGHT": "kill", "ABOVE": "1", "BUILDING": "above", "HOST_AT": "8,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hacked by its target": ({"STUN": "hack", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "chased": ({"CHASE": "1", "NOKILL": "1", "RESYNC": "1", "TAKEN": "42", "SWAP": "48"}, {"join", "spawn", "leave"}),
     "gets a loss streak, and spends it on a kill": ({"FIGHT": "kill", "STREAK": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -130,7 +132,8 @@ def add_building(path, kind):
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
     top = 3.1 if kind in ("house", "walls") else 11 if kind == "tall" else 8
-    kind = "lift" if kind == "tall" else kind
+    above = kind == "above"  # the tower, and one can jump off it
+    kind = {"tall": "lift", "above": "tower"}.get(kind, kind)
     boxes = [(0, 0, 6, 6)] if kind != "walls" else [(6, 0, 0.2, 4), (-6, 0, 0.2, 4), (0, 6, 4, 0.2), (0, -6, 4, 0.2)]
     with open(path[:-4] + ".walls", "w") as f:
         for i, (_, _, w, h) in enumerate(boxes):
@@ -190,8 +193,8 @@ def add_building(path, kind):
                 x, y = int((fx + 60) // 4), int((fy + 60) // 4)
                 ground = 2 * (y * 30 + x) + ((fy + 60) % 4 > (fx + 60) % 4)
             f.write("hop %d %d %d %g %g 0 %g %g %g %d %d%s\n" % (5 if kind == "lift" else 4 if grabs else 1, ground, roof, fx, fy, tx, ty, top, dx, dy, grabs))
-            if not grabs:
-                f.write("hop 2 %d %d %g %g 3.1 %g %g 0 0 0\n" % (roof, ground, tx, ty, fx, fy))
+            if not grabs or above:
+                f.write("hop 2 %d %d %g %g %g %g %g 0 0 0\n" % (roof, ground, tx, ty, top, fx, fy))
 
 
 def check_building(log, env):
@@ -341,7 +344,7 @@ LEDGE_CLIMB = SAVED_CLIMB.replace("at 2000", "at 4000").replace(" 2500 ", " 5000
 
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
-    longer = 12 if env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or "NOCOMPASS" in env or env.get("BREAKERS") == "shut" else 0
+    longer = 12 if "ARTIFACT" in env or env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or "NOCOMPASS" in env or env.get("BREAKERS") == "shut" else 0
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
@@ -691,11 +694,11 @@ def check_new_moves(log, env):
             jump = ((after[0] - before[-1][0]) ** 2 + (after[1] - before[-1][1]) ** 2) ** 0.5
             if max(abs(p[i] - before[0][i]) for p in before for i in (0, 1)) > 0.05 or not 14 < jump < 46 or not any(a[-1] == 0x80 for ms, a in moved if abs(ms - go[0]) < 100):
                 out["should have stood still, then gone 15 to 45 m away: %.1f m" % jump] = 1
-    if "DROP" in env:
+    if "DROP" in env or "ABOVE" in env:
         hits = [(ms, a) for ms, a in calls(40)]
         if not hits or hits[0][1][14:24].hex() != "000080bf020001021090"[:20]:
             out["should have jumped on its target: %s" % [a.hex() for _, a in hits]] = 1
-        elif not any(hits[0][0] + 1000 < ms < hits[0][0] + 1400 and abs(p[0] - 11) < 0.5 for ms, p in spots):
+        elif not any(hits[0][0] + 1000 < ms < hits[0][0] + 1400 and abs(p[0] - float(env["HOST_AT"].split(",")[0])) < 0.5 for ms, p in spots):
             out["didn't land on its target"] = 1
     if "CIVILIANS" in env:
         if env["CIVILIANS"] == "grid":  # as the host puts them there, without those the bot sent off
@@ -757,7 +760,7 @@ def main():
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1
             hits = attacks(log)
-            if "STEALTH" in env:  # it runs up to the target although that one sees it (at 0, 0)
+            if "FIGHT" in env and "STEALTH" in env:  # it runs up to the target although that one sees it (at 0, 0)
                 spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
                 near = [(ms, (p[0] ** 2 + p[1] ** 2) ** 0.5) for ms, p in spots if p]
                 ran = [a for a, b in zip(near, near[5:]) if 4 < b[1] < a[1] < 15 and b[0] - a[0] < 1000 and a[1] - b[1] > 3.5 * (b[0] - a[0]) / 1000]
@@ -778,7 +781,7 @@ def main():
             if wanted_stun is None and hits:
                 problems["attacked although it shouldn't: %s" % hits] = 1
             elif wanted_stun is not None and "RUNNER" not in env and "KEEP" not in env and (not hits or any(
-                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > (4.6 if "DROP" in env else 15 if env.get("SET") == "marksman" else 2.4) for h in hits)):
+                    h[0] != wanted_stun or h[1] != (0x05c00201 if "SECOND" in env else 0x05c00001) or h[2] > (4.6 if "DROP" in env or "ABOVE" in env else 15 if env.get("SET") == "marksman" else 2.4) for h in hits)):
                 problems["should have %s the host's player: %s" % ("stunned" if wanted_stun else "killed", hits)] = 1
             others = sum(1 for _, who, m in log if who == "R" and m[0] == 17 and mm.u32(m, 7) == 0x0a000101)
             if others != 2:
@@ -901,6 +904,11 @@ def main():
                     problems["points for being clean at %s, worn %s" % (points, worn)] = 1
                 if asked[1:] != [(0, 7), (2, 16)]:
                     problems["asked for its spawn points with %s" % asked] = 1
+            if "GROUP" in env:
+                with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
+                    told = f.read()
+                if "BLEND 9074000802" not in told:
+                    problems["never blended with the group"] = 1
             if "ESCORT" in env:
                 with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
                     told = f.read()

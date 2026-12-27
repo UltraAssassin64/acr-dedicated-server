@@ -60,7 +60,7 @@ std::vector<float> find_roofs(const NavGraph& g, const Solids& s, const std::vec
 
 // Every place where one level of the map leads to another: low steps, walls one can run up, ledges to drop from,
 // gaps to jump, and higher walls with something to hold on to all the way. Only where the solids leave room for it.
-std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<Hold>& holds = {});
+std::vector<NavHop> find_hops(const NavGraph& g, const Solids& s, const std::vector<Hold>& holds = {}, float drop = kFallMost);
 
 // A lift: a rope that pulls whoever cuts its counterweight loose up onto a roof.
 struct RopeLift {
