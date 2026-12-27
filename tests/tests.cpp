@@ -403,6 +403,10 @@ static void test_bot_move() {
     const std::pair<const char*, uint32_t> modes[] = {{"c0bc889d8181004000000000000083410040", 4}, {"fe14e75d0181804000000000000083410040", 6},
         {"ff8180d34181c04000000000000083410080", 7}, {"ff8180d34184004000000000000083410080", 16}, {"f71a381d0182404000000000000083410080", 9}, {"0140", 0}};
     for (auto& [raw, mode] : modes) CHECK(acr::bots::read_match_mode(acr::bots::unhex(raw)) == mode);
+    // Where the host put the Deck, 2026-12-26: at 41.3 88.8 (CTF_Spawn_Multi_006) and -7.7 169.3 (SpawnPoint_Adv_Hos_001) of Rhodes.
+    CHECK(read_spawn_point(acr::bots::unhex("6526e91c8180000000")) == 0x39d24dca && read_spawn_point(acr::bots::unhex("2da6ee278e80000000")) == 0x4fdc4d5b);
+    CHECK(read_spawn_point(acr::bots::unhex("507f7fe28080000000")) == 0xc5fffea0 && !read_spawn_point(acr::bots::unhex("000000000200000000")));
+    static_assert(acr::bots::spawn_rule(14, false) == 0x0f && acr::bots::spawn_rule(14, true) == 0x12 && !acr::bots::spawn_rule(12, true));
     // Deathmatch: the area grows with every place somebody was at.
     acr::bots::PlayArea area;
     for (float p : {0.0f, 10.0f, 20.0f}) area.add(p, 0);

@@ -285,6 +285,21 @@ void read_parkour(uint32_t cls, uint32_t id, const std::string& name, const std:
   m.lifts.push_back(l);
 }
 
+// Where players may appear, in any mode: the host names one of these objects by its id. Their names differ from map to map and
+// mode to mode (SpawnPoint_Adv_Hos_001, CTF_HOS_Spawn_Team1_001, Corruption_Team1_01), the component doesn't.
+void read_spawn(uint32_t cls, uint32_t id, const std::string& b, ForgeMap& m) {
+  constexpr uint32_t kSpawnPoint = 0x01edfa6b;
+  size_t at = find_u32(b, kSpawnPoint, 0) == std::string::npos ? std::string::npos : find_u32(b, cls, 0);
+  if (at == std::string::npos) return;
+  Reader r{b, at + 4};
+  float v[16];
+  for (float& f : v) f = r.f32();
+  if (!r.ok || v[15] != 1) return;
+  char line[96];
+  std::snprintf(line, sizeof line, "spawn %08x %.2f %.2f %.2f %.3f %.3f\n", id, double(v[12]), double(v[13]), double(v[14]), double(v[4]), double(v[5]));
+  m.dump += line;
+}
+
 void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::string& b, ForgeMap& m) {
   char hex[16];
   std::snprintf(hex, sizeof hex, "%08x", id);
@@ -302,12 +317,14 @@ void read_object(uint32_t cls, uint32_t id, const std::string& name, const std::
   } else if (cls == kEntity) {
     read_parkour(cls, id, name, b, m);
     read_mode_place(cls, id, name, b, m);
+    read_spawn(cls, id, b, m);
   } else if (cls == kEntityGroup) {
     bool breaker = find_u32(b, kChaseBreaker, 0) != std::string::npos;
     bool hay = false;
     for (const char* kind : {"HayCart", "HayStack", "FlowerStack"}) hay |= name.find(kind) != std::string::npos;
     read_parkour(cls, id, name, b, m);
     read_mode_place(cls, id, name, b, m);
+    read_spawn(cls, id, b, m);
     size_t at = find_u32(b, kEntityGroup, 0);
     if (at != std::string::npos && name.find("CornerSpinBeam") != std::string::npos) {
       // The hands go to a place in the axes of the part that hangs right at the group's own place.
@@ -524,7 +541,7 @@ bool forge_read(const std::string& path, ForgeMap* out) {
   f.f.open(path, std::ios::binary);
   if (!f.more() || f.d.compare(0, 8, "scimitar") != 0) return false;
   *out = {};
-  out->dump = "# acr navmesh dump v12 from " + std::filesystem::path(path).filename().string() + "\n";
+  out->dump = "# acr navmesh dump v13 from " + std::filesystem::path(path).filename().string() + "\n";
   std::string index, data;
   Walls walls;
   while (next_chunk(f, index) && next_chunk(f, data)) {
@@ -579,10 +596,10 @@ static bool have_dump(const fs::path& forge, const std::string& dir) {
   std::error_code ec;
   if (fs::exists(fs::path(dump).replace_extension(".none"), ec)) return true;
   std::ifstream f(dump, std::ios::binary);
-  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps, v7 no places of the game modes, v8 not those of Deathmatch.
+  // Older servers could put a single player map there; those have neither breakers nor hay. v1 had no gates, v2 no walls, v5 no spots, v6 no leaps, v7 no places of the game modes, v8 not those of Deathmatch, v12 no spawn points.
   std::string l;
   if (!std::getline(f, l)) return false;
-  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from", "dump v8 from", "dump v9 from", "dump v10 from", "dump v11 from"})
+  for (const char* old : {"dump v1 from", "dump v2 from", "dump v3 from", "dump v4 from", "dump v5 from", "dump v6 from", "dump v7 from", "dump v8 from", "dump v9 from", "dump v10 from", "dump v11 from", "dump v12 from"})
     if (l.find(old) != std::string::npos) return false;
   while (std::getline(f, l))
     if (l.rfind("breaker ", 0) == 0 || l.rfind("hay ", 0) == 0) return true;

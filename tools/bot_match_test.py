@@ -86,6 +86,8 @@ RUNS = {
     "poisoned, dies later": ({"POISON": "1", "NOKILL": "1"}, {"join", "spawn", "killed", "respawn", "leave"}),
     "throws a smoke bomb at its pursuer": ({"FIGHT": "stun", "SET": "disruptor", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "hit by knives, a smoke bomb and a tripwire bomb": ({"USED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "appears where the host says": ({"MAP": "1", "NOKILL": "1", "SPAWNAT": "21 -17 0", "HOST_AT": "8,0,0"}, {"join", "spawn", "leave"}),
+    "starts on its own side when the host says the other": ({"TEAM": "1", "MAP": "1", "NOKILL": "1", "SIDES": "1", "SPAWNAT": "20 17 0"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "finds a target by itself in Assassinate": ({"FIGHT": "kill", "RUNNER": "1", "ASSASSIN": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -358,6 +360,12 @@ def run(server, tmp, n, env, out):
             f.write("bot_difficulty = breakers=100 climbs=100 hide=%d abilities=%d stealth=%s reaction=%d%s\n" % (
                 100 if "TUCK" in env else 0, 100 if "SET" in env else 0, env.get("STEALTH", "50"), 100 if "FINISH" in env or "HELP" in env else 50, " notice=0" if "DECOYED" in env else ""))
             flat_map(os.path.join(folder, "flat.txt"))
+            if "SPAWNAT" in env:  # the object the host's answer names (0ef49a0f81)
+                with open(os.path.join(folder, "flat.txt"), "a") as f:
+                    if "SIDES" in env:
+                        f.write("mark flag1 1 -20 -20 0\nmark flag2 2 20 20 0\nspawn 1f34e91d -20 -17 0 0 1\nspawn 1f34e91e -12 -12 0 0 1\nspawn 1f34e920 10 12 0 0 1\nspawn 1f34e91f %s 0 1\n" % env["SPAWNAT"])
+                    else:
+                        f.write("spawn 1f34e91d %s 0 1\n" % env["SPAWNAT"])
             if "PRIZE" in env:
                 with open(os.path.join(folder, "flat.txt"), "a") as f:
                     f.write("mark steal 0f0959a4 -30 -30 0\nmark steal 0f0959a5 12 9 0\n")
@@ -389,7 +397,7 @@ def run(server, tmp, n, env, out):
         srv = subprocess.Popen([server, "-c", "t.ini"], cwd=folder, stdin=subprocess.PIPE, stdout=srv_out,
                                stderr=subprocess.STDOUT, text=True)
         try:
-            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else "bot mode 7" if "ESCORT" in env else "bot mode 16" if "CORRUPT" in env else "bot mode 9" if "NOCOMPASS" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
+            for wait, line in ((1, "bot host 127.0.0.1:%d" % port), (0, "bot set " + env.get("SET", "random")), (0, "bot mode 6" if "ASSASSIN" in env else "bot mode 7" if "ESCORT" in env else "bot mode 16" if "CORRUPT" in env else "bot mode 9" if "NOCOMPASS" in env else "bot mode 14" if "SIDES" in env else ""), (0, "bot focus on" if "FOCUS" in env else ""), (0, "bot join 1"), (24, "bot bring" if "BRING" in env else ""), (12 + longer, "bot leave"), (3, "")):
                 time.sleep(wait)
                 if line:
                     srv.stdin.write(line + "\n")
@@ -863,7 +871,7 @@ def main():
                 asked = [(mm.u16(m, 15), m[21:23].hex() if mm.u16(m, 15) == 103 else tuple(struct.unpack_from("<6I", m, 17)[2:4]))
                          for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (103, 122)]
                 mate = env["TEAM"] == "mate"
-                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 7))] * (2 if "ARTIFACT" in env or "CHESTS" in env or "ESCORT" in env else 3):
+                if asked != [(103, "0000" if mate else "0100")] + [(122, (2, 15 if "SIDES" in env else 7))] * (2 if "ARTIFACT" in env or "CHESTS" in env or "ESCORT" in env else 3):
                     problems["should have picked team %d and spawned three times: %s" % (1 if mate else 2, asked)] = 1
                 # One character for the whole team, picked after the real players.
                 host_at = [ms for ms, who, m in log if who == "S" and m[0] == 2 and mm.u32(m, 1) == 0x06400001 and m[6] == 0x88]
@@ -902,6 +910,12 @@ def main():
                 said = [m[6:].hex() for _, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] in (0x8d, 0x8e)]
                 if said[:3] != ["8d000000000100c00500", "8d0100c0050000000000", "8e0100c00500"]:
                     problems["should have locked the runner: %s" % said] = 1
+            if "SPAWNAT" in env:
+                with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
+                    first = re.search(r"BOT BODY first \((\S+), (\S+),", f.read())
+                want = list(map(float, env["SPAWNAT"].split()))
+                if not first or max(abs(float(a) - b) for a, b in zip(first.groups(), want)) > 0.6:
+                    problems["should have appeared at %s: %s" % (env["SPAWNAT"], first and first.group(0))] = 1
             if "NOCOMPASS" in env:
                 with open(os.path.join(tmp, str(n), "server.txt"), errors="replace") as f:
                     if "sees its target 05c00001" not in f.read():

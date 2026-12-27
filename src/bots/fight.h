@@ -118,6 +118,20 @@ class TargetLock {
 constexpr uint32_t kModeEscort = 7, kModeCorruption = 16;
 constexpr uint32_t kModeDeathmatch = 9, kModeEasyDeathmatch = 1;  // Wanted without a compass, on a part of the map
 constexpr uint32_t kModeAssassinate = 6;   // idGameMode
+constexpr uint32_t kModeArtifact = 14;    // Artifact Assault
+constexpr uint32_t kModeSteal = 15;
+// Which rule the host picks a spawn point by, as the Deck asked in each mode on 2026-12-26 (0 = not recorded). A rule of another
+// mode can put a team beside the enemy's artifact.
+constexpr uint32_t spawn_rule(uint32_t mode, bool after_death) {
+  switch (mode) {
+    case kModeArtifact: return after_death ? 0x12 : 0x0f;
+    case kModeSteal: return after_death ? 0x0b : 0x0c;
+    case kModeAssassinate: return after_death ? 0x0b : 0;
+    case kModeDeathmatch:
+    case kModeEasyDeathmatch: return 5;
+  }
+  return 0;
+}
 constexpr float kLockMax = 15;             // recorded locks were from up to 15 m
 constexpr uint64_t kLockLostMs = 5060;     // out of sight for so long: the lock is gone
 

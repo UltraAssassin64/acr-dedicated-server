@@ -334,6 +334,10 @@ bool NavMap::parse(const std::string& text) {
       std::string kind;
       Hay p;
       if (s >> kind >> std::hex >> p.id >> p.x >> p.y >> p.z) marks_[kind].push_back(p);
+    } else if (w == "spawn") {
+      uint32_t id = 0;
+      SpawnPlace p{};
+      if (s >> std::hex >> id >> p.at[0] >> p.at[1] >> p.at[2] >> p.fx >> p.fy) spawns_[id] = p;
     } else if (w == "wall") {
       std::string kind;
       NavShut p{};
@@ -468,7 +472,7 @@ bool NavMap::level_route(const float* a, const float* b, std::vector<float>& out
 
 void NavMap::use(bool on) {
   if (on == (solids_ != nullptr) || !imported() || !more_) return;
-  things_ = 0, hay_.clear(), spots_.clear(), marks_.clear(), walls_.clear();
+  things_ = 0, hay_.clear(), spots_.clear(), marks_.clear(), walls_.clear(), spawns_.clear();
   if (!on) {
     solids_.reset();
     parse(read(false));
@@ -483,7 +487,7 @@ void NavMap::use(bool on) {
   if (!s) {
     LOGW("[nav] %s: no roofs and walls, the bots stay in the streets", path_.c_str());
     more_ = false;
-    things_ = 0, hay_.clear(), spots_.clear(), marks_.clear(), walls_.clear();
+    things_ = 0, hay_.clear(), spots_.clear(), marks_.clear(), walls_.clear(), spawns_.clear();
     parse(read(false));
     return;
   }

@@ -2205,12 +2205,13 @@ void Peer::lobby_step(uint64_t now) {
 void Peer::ask_spawn(uint32_t reason) {
   spawn_asked_ = true;
   // AskSpawnPointToServer: {u32 station index, u32 0, u32 2 = everybody spawns now (team modes), u32 1 (first spawn,
-  // 5 = respawn; always 7 in the recorded team mode), u32 player, u32 count}
+  // 5 = respawn; 7 in most team modes; else spawn_rule), u32 player, u32 count}
   std::vector<uint8_t> a;
   put32(a, my_station_ & 0x3fffff);
   put32(a, 0);
   put32(a, (team_mode_ && reason != 5) || (corruption_ && reason == 2) ? 2 : 0);
-  put32(a, corruption_ && reason == 2 ? 16 : team_mode_ || corruption_ ? 7 : reason);
+  const uint32_t rule = spawn_rule(mode(), reason == 5);
+  put32(a, rule ? rule : corruption_ && reason == 2 ? 16 : team_mode_ || corruption_ ? 7 : reason);
   put32(a, player_);
   put32(a, ++spawn_requests_);
   send_msgs({rmc_call(0x587, spawn_mgr_, 122, a)});
@@ -2231,6 +2232,7 @@ std::vector<uint8_t> Peer::transition(uint8_t type, float now_s, const std::vect
 void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   if (answer.size() < 5) return;
   respawn_asked_ = false;
+  spawn_point_ = read_spawn_point(answer);
   std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
   t[4] &= 0xfc;
   dead_ = false;
@@ -2285,6 +2287,7 @@ void Peer::wear(std::vector<std::vector<uint8_t>>& out) {
 void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   if (answer.size() < 5) return;
   spawn_told_ = true;
+  spawn_point_ = read_spawn_point(answer);
   std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
   t[4] &= 0xfc;  // the Deck echoed the answer with the low bits of the last byte cleared
   std::vector<std::vector<uint8_t>> out;
@@ -2733,6 +2736,13 @@ void Peer::read_mode(const std::vector<uint8_t>& ds2) {
   LOGI("[bot %s] game mode %u, the host says", cfg_.name.c_str(), m);
 }
 
+uint32_t read_spawn_point(const std::vector<uint8_t>& a) {
+  if (a.size() < 5 || a[0] & 0x80) return 0;
+  uint32_t id = 0;
+  for (size_t i = 0; i < 4; i++) id |= uint32_t(uint8_t(a[i] << 1 | a[i + 1] >> 7)) << (8 * i);
+  return id;
+}
+
 bool read_side(const std::vector<uint8_t>& a, Team* out) {
   if (a.size() < 7 || a[2] > 1 || a.size() < 7 + size_t(a[6]) * 4) return false;
   *out = {a[2], {}};
@@ -2943,6 +2953,7 @@ std::vector<uint8_t> damage_kill_args(uint32_t killer, uint32_t victim) {
 bool Peer::place_body(uint64_t now) {
   if (on_nav_ && cfg_.pose == 0) {
     check_area();  // this may be the first anybody asks for it on this map
+    if (spawn_here(now)) return true;
     // Deathmatch before the area is known: not far from the host's player, who is surely in it.
     if (no_compass_ && !area_.known() && nav_map().limits().empty()) return nav_place(now, 10, 20);
     return nav_place(now, 20, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
@@ -3213,32 +3224,111 @@ bool Peer::player_pos(uint32_t player, float* p) const {
 bool Peer::nav_spot(float lo, float hi, float* out) {
   NavMap& nm = nav_map();
   float hx = host_pos_.x, hy = host_pos_.y, best = -1e9f, p[3];
+  const auto *own = artifact(true), *theirs = artifact(false);
   for (int i = 0; i < 300; i++) {
     if (!nm.random_point(seed_, p)) break;
     float d = std::hypot(p[0] - hx, p[1] - hy);
     float miss = d < lo ? lo - d : d > hi ? d - hi : 0;
     float sc = std::min(nearest_bot(p[0], p[1]), 25.0f) - 5.0f * miss;
+    // Artifact Assault: on our own side.
+    if (own && theirs && std::hypot(p[0] - own->home[0], p[1] - own->home[1]) > std::hypot(p[0] - theirs->home[0], p[1] - theirs->home[1])) sc -= 1e4f;
     if (sc > best) best = sc, out[0] = p[0], out[1] = p[1], out[2] = p[2];
   }
   return best > -1e9f;
 }
 
+// Artifact Assault: where both artifacts belong. False in other modes and before the teams are known.
+bool Peer::two_flags(float* ours, float* theirs) {
+  learn_sides();
+  if (own_sure_ && artifact(true) && artifact(false)) {
+    std::copy(artifact(true)->home, artifact(true)->home + 2, ours), std::copy(artifact(false)->home, artifact(false)->home + 2, theirs);
+    return true;
+  }
+  if (mode() != kModeArtifact) return false;
+  for (auto& t : teams_) {
+    if (std::find(t.players.begin(), t.players.end(), player_) == t.players.end()) continue;
+    auto &one = nav_map().marks(t.id ? "flag2" : "flag1"), &two = nav_map().marks(t.id ? "flag1" : "flag2");
+    if (one.empty() || two.empty()) return false;
+    ours[0] = one[0].x, ours[1] = one[0].y, theirs[0] = two[0].x, theirs[1] = two[0].y;
+    return true;
+  }
+  return false;
+}
+
+// A round begins around the own artifact; after a death it is anywhere on the own half that has no enemy close by.
+const NavMap::SpawnPlace* Peer::own_side_spawn(const float* ours, const float* theirs) {
+  const bool start = round_step_ == 1 || !spawned_ || now_ - spawned_at_ < 8000;
+  const NavMap::SpawnPlace* pick = nullptr;
+  float best = 1e9f;
+  for (auto& [id, s] : nav_map().spawn_places()) {
+    const float d = std::hypot(s.at[0] - ours[0], s.at[1] - ours[1]);
+    if (d >= std::hypot(s.at[0] - theirs[0], s.at[1] - theirs[1]) || nearest_bot(s.at[0], s.at[1]) < 0.9f || nav_map().outside(s.at)) continue;
+    seed_ = seed_ * 1103515245u + 12345u;
+    float cost = start ? d : float((seed_ >> 16) % 100);
+    if (!start) {
+      float q[3];
+      for (auto& t : teams_)
+        for (uint32_t who : t.players)
+          if (who != player_ && !same_team(who, player_) && player_pos(who, q) && std::hypot(q[0] - s.at[0], q[1] - s.at[1]) < 20) cost += 200;
+    }
+    if (cost < best) best = cost, pick = &s;
+  }
+  return pick;
+}
+
+// At the very place the host chose, as every real game does it: it knows who is near.
+bool Peer::spawn_here(uint64_t now) {
+  const NavMap::SpawnPlace* s = nav_map().spawn_place(spawn_point_);
+  // It took bots for the other team at the start of two matches (2026-12-27) and put them beside the enemy's artifact.
+  if (float a[2], b[2]; two_flags(a, b) && (!s || std::hypot(s->at[0] - a[0], s->at[1] - a[1]) > std::hypot(s->at[0] - b[0], s->at[1] - b[1])))
+    if (auto* own = own_side_spawn(a, b)) {
+      LOGI("[bot %s] the host's spawn point %08x isn't on our side: takes one that is", cfg_.name.c_str(), spawn_point_);
+      s = own;
+    }
+  if (!s) {
+    if (spawn_point_ && nav_map().imported()) LOGW("[bot %s] this map has no spawn point %08x", cfg_.name.c_str(), spawn_point_);
+    return false;
+  }
+  const float at[3] = {s->at[0], s->at[1], s->at[2]};
+  if (near_ > 0 && !team_mode_ && std::hypot(at[0] - host_pos_.x, at[1] - host_pos_.y) > std::max(near_, 25.0f)) return false;
+  // Two can be sent to the same one at a match's start: the next stands beside.
+  float p[3] = {at[0], at[1], at[2]}, h;
+  for (int k = 0; k <= 16; k++) {
+    if (k) {
+      const float a = float(k - 1) * 0.7854f, r = k > 8 ? 2.4f : 1.2f;
+      p[0] = at[0] + r * std::cos(a), p[1] = at[1] + r * std::sin(a), p[2] = at[2];
+    }
+    if (nav_map().height(p[0], p[1], p[2], 1.5f, &h)) p[2] = h;
+    else if (k) continue;
+    if (k && (!nav_walkable(nav_map().graph(), at, p, 0.2f) || nav_shut_any(at, p))) continue;
+    if (nearest_bot(p[0], p[1]) >= 0.9f || k == 16) break;
+  }
+  LOGI("[bot %s] the host's spawn point %08x", cfg_.name.c_str(), spawn_point_);
+  put_body(now, p, s->fx, s->fy);
+  return true;
+}
+
 bool Peer::nav_place(uint64_t now, float lo, float hi) {
   float p[3];
   if (!nav_spot(lo, hi, p)) return false;
+  put_body(now, p, 1, 0);
+  return true;
+}
+
+void Peer::put_body(uint64_t now, const float* p, float fx, float fy) {
+  const float l = std::hypot(fx, fy);
   placed_ = true;
   last_move_ = now;
   leaping_ = false;
   climbing_.reset(), climb_next_.reset();
   body_.x = p[0], body_.y = p[1], body_.z = p[2];
-  body_.fx = 1, body_.fy = 0;
+  body_.fx = l > 0.1f ? fx / l : 1, body_.fy = l > 0.1f ? fy / l : 0;
   route_.clear();
   route_i_ = 0;
   goal_at_ = 0;
   LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
        body_.z, double(std::hypot(body_.x - host_pos_.x, body_.y - host_pos_.y)));
   appear(now);
-  return true;
 }
 
 // S2C_GettingRelevant. For a new body it follows its first position, as recorded: the other games put a body they don't

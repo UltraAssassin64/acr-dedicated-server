@@ -74,6 +74,9 @@ uint32_t read_match_mode(const std::vector<uint8_t>& ds2);
 // The side a score message (RMC 87) is about: {u8 length, u8 0, u8 side, 3 x 0, u8 count, players, ..}. In Corruption
 // side 0 = the corrupted.
 bool read_side(const std::vector<uint8_t>& args, Team* out);
+// The host's answer to a spawn request, as bits: 0, u32 the map's object to appear at (NavMap::spawn_place), then a count.
+// 0 = it names none.
+uint32_t read_spawn_point(const std::vector<uint8_t>& answer);
 // Which one to pick: the smaller, and against the host's when both have as many.
 uint8_t smaller_team(const std::vector<Team>& teams, uint32_t host_player);
 // What the lobby or match is doing: 2 and 3 team select, 4 character select, 5 the match. 0 = this update of
@@ -326,6 +329,11 @@ class Peer {
   // Deathmatch: no compass tells where the target is, it has to be seen
   bool no_compass_ = false;
   bool strayed_ = false;           // outside the part of the map it is played on
+  uint32_t spawn_point_ = 0;       // where the host wants us
+  bool spawn_here(uint64_t now);
+  bool two_flags(float* ours, float* theirs);
+  const NavMap::SpawnPlace* own_side_spawn(const float* ours, const float* theirs);
+  void put_body(uint64_t now, const float* p, float fx, float fy);
   uint64_t map_wait_ = 0;          // a next match: doesn't spawn before the game named its map, or 5 s have gone by
   bool map_new_ = false;
   uint32_t sought_ = 0;             // whom last_seen_ is about

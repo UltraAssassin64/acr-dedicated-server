@@ -52,6 +52,15 @@ class NavMap {
     float x, y, z;
   };
   const std::vector<Hay>& hay() const { return hay_; }
+  // A place where players appear, by the id in the host's answer to a spawn request. Null when the map doesn't tell.
+  struct SpawnPlace {
+    float at[3], fx, fy;  // and the way a character looks there: the matrix's second axis
+  };
+  const std::map<uint32_t, SpawnPlace>& spawn_places() const { return spawns_; }
+  const SpawnPlace* spawn_place(uint32_t id) const {
+    auto it = spawns_.find(id);
+    return it == spawns_.end() ? nullptr : &it->second;
+  }
   // Fixed places of the game modes, by kind: steal, flag1, flag2, chest (forge.cpp). Empty when the map doesn't tell.
   const std::vector<Hay>& marks(const std::string& kind) const {
     static const std::vector<Hay> none;
@@ -130,6 +139,7 @@ class NavMap {
   std::map<std::string, std::vector<Hay>> marks_;
   std::map<std::string, std::vector<NavShut>> walls_;  // invisible ones of the modes that use a part of the map
   bool fill(const std::vector<NavShut>& walls, const std::vector<Hay>& from, const float* seen, size_t most);
+  std::map<uint32_t, SpawnPlace> spawns_;
   std::vector<NavShut> limits_;
   std::map<std::string, std::vector<Spot>> spots_;
   std::string path_;
