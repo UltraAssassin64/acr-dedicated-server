@@ -368,6 +368,8 @@ class Peer {
   NetPosRead host_pos_;
   uint64_t host_pos_at_ = 0, last_move_ = 0, spawned_at_ = 0;
   bool placed_ = false, relevant_ = false, move_mode_sent_ = false;
+  uint64_t appear_at_ = 0;                // when to announce a new body
+  void appear(uint64_t now);
   int ready_sent_ = 0;
   double trail_pos_ = 0;
   int trail_dir_ = 1;

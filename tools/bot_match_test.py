@@ -736,6 +736,12 @@ def main():
                     # what the recorded teleport of a player says instead of a respawn
                     "BRING" in env and "PostRespawn > own: b is 1" in p)]:
                 del problems[p]
+            # A new body says where it is before it is announced, else other games let it slide there from 0, 0.
+            shown = next((ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 25), None)
+            first = next((ms for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1
+                          and m[6:].hex() != "c000000000400000000000"), None)
+            if shown and first and not 20 <= shown - first < 150:
+                problems["announced its body %d ms after its first position" % (shown - first)] = 1
             seen = {m for m in wanted if re.search(r"\b%s x" % m, notes[0])}
             if "refused" in wanted and any(who == "R" and m[0] == 10 and mm.u16(m, 15) == 28 for _, who, m in log):
                 problems["died although the host called the kill off"] = 1

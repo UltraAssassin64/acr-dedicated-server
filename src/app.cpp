@@ -627,6 +627,7 @@ void App::Impl::bot_join(std::vector<std::string> args) {
       for (auto& p : peers) taken.push_back(p->config().loadout);
       pc.loadout = bot_set ? bot_set : bots::pick_loadout(level, std::random_device{}(), taken,
                                                        bots::mode_kind(session ? session->attr(117, 0) : 0));
+      if (auto o = bot_options.find(a->pid); o != bot_options.end() && o->second.set) pc.loadout = o->second.set;
       pc.craft = bots::craft_level(level);
       LOGI("[bot] %s, level %d, plays with the %s set%s", a->name.c_str(), pc.level, pc.loadout->name,
            pc.craft ? ", crafted" : "");
@@ -663,7 +664,6 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     if (auto o = bot_options.find(a->pid); o != bot_options.end()) {
       pc.skill = o->second.skill;
       pc.attack = o->second.attack;
-      if (o->second.set) pc.loadout = o->second.set;
     }
     if (bot_logs) pc.log_path = "bot-" + a->name + ".peerlog.txt";
     auto peer = std::make_unique<bots::Peer>(pc);

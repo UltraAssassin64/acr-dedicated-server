@@ -1594,7 +1594,7 @@ void Peer::forget_match() {
   skin_sent_ = card_sent_ = false, skins_used_.clear();
   spawn_asked_ = spawn_told_ = spawned_ = false, spawn_at_ = spawned_at_ = 0, ready_sent_ = 0;
   host_ds1_.clear(), host_pos_ = {}, host_pos_at_ = 0, trail_ = {};
-  placed_ = relevant_ = move_mode_sent_ = false;
+  placed_ = relevant_ = move_mode_sent_ = false, appear_at_ = 0;
   dead_ = respawn_asked_ = false, death_step_ = post_respawn_step_ = respawns_ = stun_step_ = 0;
   hit_seen_ = escape_sent_ = false, chaser_ = stunner_ = killer_ = 0, bits_ = 0;
   others_.clear(), handed_.clear(), event_.clear();
@@ -2322,6 +2322,7 @@ void Peer::timers(uint64_t now) {
       send_unreliable_data(do_frame(rmc_call(0x43c, session_clock_, 14, a)));
     }
   }
+  if (appear_at_ && now >= appear_at_) appear(now);
   for (size_t i = 0; i < later_.size();) {
     if (now < later_[i].first) {
       i++;
@@ -2359,7 +2360,9 @@ void Peer::timers(uint64_t now) {
       if (spawned_ && cfg_.pose == 1 && !host_ds1_.empty()) d = host_ds1_;
       else if (spawned_ && (cfg_.pose == 0 || cfg_.pose == 2)) d = body_frame(now);
       if (d.empty()) d = unhex(kPlayerDs1);
+      const bool shown = placed_ && spawned_ && !d.empty() && d != unhex(kPlayerDs1);
       send_msgs({update(player_, 1, d)}, false);
+      if (shown && !relevant_ && !appear_at_) appear_at_ = now + 50;
     }
     lobby_step(now);
     // After spawning the Deck moved its m_PlayerReadyData (ds2 member 4: u8 state, 1 bit) to
@@ -2820,8 +2823,7 @@ bool Peer::place_body(uint64_t now) {
   LOGI("[bot %s] body at %.1f %.1f %.1f, %.0f m from you (trail of %zu points)", cfg_.name.c_str(), body_.x, body_.y,
        pz, double(std::hypot(body_.x - hx, body_.y - hy)), trail_.size());
   (void)p;
-  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f))});
-  relevant_ = true;
+  appear(now);
   return true;
 }
 
@@ -3029,9 +3031,17 @@ bool Peer::nav_place(uint64_t now, float lo, float hi) {
   goal_at_ = 0;
   LOGI("[bot %s] body at %.1f %.1f %.1f on the navmesh, %.0f m from you", cfg_.name.c_str(), body_.x, body_.y,
        body_.z, double(std::hypot(body_.x - host_pos_.x, body_.y - host_pos_.y)));
-  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f))});
-  relevant_ = true;
+  appear(now);
   return true;
+}
+
+// S2C_GettingRelevant. For a new body it follows its first position, as recorded: the other games put a body they don't
+// show yet right where it says, but slide one they already show, from the 0, 0 of before the spawn.
+void Peer::appear(uint64_t now) {
+  if (!relevant_ && (!appear_at_ || now < appear_at_)) return;  // once its first position is out
+  appear_at_ = 0;
+  relevant_ = true;
+  send_msgs({rmc_call(0x807, player_, 25, getting_relevant_args(body_.x, body_.y, body_.z, transitions_, transitions_ ? transition_at_ : -1.0f))});
 }
 
 void Peer::come(bool now_here) {
