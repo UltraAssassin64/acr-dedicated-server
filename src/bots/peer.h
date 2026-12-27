@@ -325,6 +325,7 @@ class Peer {
   void read_mode(const std::vector<uint8_t>& ds2);
   // Deathmatch: no compass tells where the target is, it has to be seen
   bool no_compass_ = false;
+  bool strayed_ = false;           // outside the part of the map it is played on
   uint32_t sought_ = 0;             // whom last_seen_ is about
   uint64_t last_seen_at_ = 0;       // 0 = not seen yet, or it is no longer there
   float last_seen_[3] = {0, 0, 0};

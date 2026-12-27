@@ -932,6 +932,24 @@ static void test_levels() {
   CHECK(!s.hit(c, d));
   NavMap m;
   CHECK(m.parse(text) && !m.levels() && find_roofs(*m.graph(), s).size() >= 18);
+  // Deathmatch on a part of it: no step leads out, one from outside leads back in.
+  {
+    const NavGraph& g = *m.graph();
+    int in = 0, out = 0;
+    for (int t = 0; t < g.tris; t++) {
+      if (g.c[size_t(t) * 3 + 1] < g.c[size_t(in) * 3 + 1]) in = t;
+      if (g.c[size_t(t) * 3 + 1] > g.c[size_t(out) * 3 + 1]) out = t;
+    }
+    const float *here = &g.c[size_t(in) * 3], *there = &g.c[size_t(out) * 3];
+    CHECK(!m.outside(there) && !m.leaves(here, there));
+    PlayArea part;
+    for (float x : {-1.0f, 1.0f})
+      for (float y : {-1.0f, 1.0f}) part.add(here[0] + x, here[1] + y);
+    m.limit(part);
+    CHECK(!m.outside(here) && m.outside(there) && m.leaves(here, there) && !m.leaves(there, here) && !m.leaves(there, there));
+    m.limit(PlayArea());
+    CHECK(!m.outside(there));
+  }
   // As the import does it.
   std::vector<NavPlace> places(1);
   places[0].id = 0xa63f9092, places[0].m[0] = places[0].m[4] = places[0].m[8] = 1;

@@ -567,6 +567,14 @@ bool NavMap::limit_deathmatch() {
   return true;
 }
 
+bool NavMap::outside(const float* p) const {
+  if (!g_ || int(w_.off.size()) != g_->tris) return false;
+  const int t = nav_locate(g_.get(), p[0], p[1], p[2], 2.5f, true);
+  return t >= 0 && w_.off[size_t(t)];
+}
+
+bool NavMap::leaves(const float* a, const float* b) const { return outside(b) && !outside(a); }
+
 bool NavMap::playable(float x, float y, float z) const {
   if (!g_ || int(w_.off.size()) != g_->tris) return true;
   int t = locate(x, y, z, 3);

@@ -104,6 +104,8 @@ class NavMap {
   const std::vector<NavShut>& limits() const { return limits_; }  // those walls; none unless limited to them
   // Whether this place is in the part in play, and not right at its edge.
   bool playable(float x, float y, float z) const;
+  bool outside(const float* p) const;                  // on ground that isn't in play
+  bool leaves(const float* a, const float* b) const;  // from the part in play to outside of it
   size_t in_play() const;  // triangles; all of them without a limit
   // A random walkable triangle centre (of the main part), not right at a wall; false if the map is empty.
   bool random_point(uint32_t& seed, float* out, bool roofs = false) const;  // roofs: anywhere a climb leads to

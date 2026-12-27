@@ -2573,7 +2573,15 @@ void Peer::timers(uint64_t now) {
     note_stall(now);
     if (now - target_picked_at_ >= 1000) {
       pick_target(now);
-      if (no_compass_) learn_area();
+      if (no_compass_) {
+        learn_area();
+        const float me[3] = {body_.x, body_.y, body_.z};
+        const bool out = placed_ && !dead_ && nav_map().outside(me);
+        if (out && !strayed_)
+          LOGW("[bot %s] is outside Deathmatch's part of the map at %.1f %.1f %.1f, %.0f s after it came back, target %08x", cfg_.name.c_str(),
+               double(me[0]), double(me[1]), double(me[2]), double(now - std::max(respawned_at_, spawned_at_)) / 1000, contract_target_);
+        strayed_ = out;
+      }
     }
     if (assassinate_) lock_tick(now);
     fight(now);
@@ -3421,8 +3429,15 @@ bool Peer::cut_off(const float* q, uint32_t player) {
   const float d = std::hypot(q[0] - body_.x, q[1] - body_.y);
   if (d < 4 || d > 60) return false;
   const Drift& m = it->second;
-  const auto ahead = run_ahead(nav_map().graph(), q, m.vx(), m.vy(), 30);
+  auto ahead = run_ahead(nav_map().graph(), q, m.vx(), m.vy(), 30);
   const std::vector<NavShut> shut = no_way();
+  // It can't run on through a wall, a closed gate or the edge of Deathmatch, and neither can we.
+  for (size_t k = 0; k < ahead.size(); k++) {
+    const float *a = k ? ahead[k - 1].at.data() : q, *b = ahead[k].at.data();
+    if (!nav_shut(&shut, a, b) && !nav_map().leaves(a, b)) continue;
+    ahead.resize(k);
+    break;
+  }
   const float me[3] = {body_.x, body_.y, body_.z};
   std::vector<float> way;
   const int i = meet_at(ahead, m.pace(), kSprintPace * 0.95f, [&](const float* p) {
@@ -3568,7 +3583,7 @@ bool Peer::mingle(uint64_t now, float x, float y, float reach, float wx, float w
 
 bool Peer::nav_shut_any(const float* a, const float* b) const {
   const std::vector<NavShut> shut = shut_places();
-  return nav_shut(&shut, a, b);
+  return nav_shut(&shut, a, b) || nav_map().leaves(a, b);
 }
 
 bool Peer::enemy_near(const float* at, float reach, float* where) const {
@@ -3813,7 +3828,7 @@ bool Peer::steer_clear(uint64_t now, float pace, uint32_t prey) {
       float off = std::hypot(p[0] - b.x, p[1] - b.y);
       if (off + 0.1f >= least || !nav_map().height(p[0], p[1], p[2], 1.2f, &h)) continue;
       p[2] = h;
-      if (!nav_walkable(g, me, p, 0.3f) || !nav_walkable(g, p, back, 0.3f) || nav_shut(&shut, me, p) || nav_shut(&shut, p, back)) continue;
+      if (!nav_walkable(g, me, p, 0.3f) || !nav_walkable(g, p, back, 0.3f) || nav_shut(&shut, me, p) || nav_shut(&shut, p, back) || nav_map().leaves(me, p)) continue;
       float round[6] = {p[0], p[1], p[2], back[0], back[1], back[2]};
       Bump again;
       if (first_bump(me, round, 2, pace, look + 2, who, &again)) continue;
@@ -5414,7 +5429,10 @@ void Peer::pass_breakers(uint64_t now, bool run) {
 }
 
 std::vector<NavShut> Peer::shut_places() const {
-  std::vector<NavShut> shut = nav_map().limits();
+  std::vector<NavShut> shut;
+  // Whoever got out of Deathmatch's part of the map may come back through its walls.
+  const float me[3] = {body_.x, body_.y, body_.z};
+  if (!nav_map().outside(me)) shut = nav_map().limits();
   for (auto& e : breakers_) {
     const Breaker* b = find_breaker(e.second);
     if (b && b->closed_at && now_ - b->closed_at <= kShutMs && (b->h > 0 || e.first != passing_)) shut.push_back(shut_place(*b));
