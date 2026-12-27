@@ -4719,7 +4719,9 @@ void Peer::hop_step(float dt) {
     body_.gait = 0x08;
     done = t >= over + 0.3f;
   } else if (p.kind == NavHop::Lift) {
-    // As in eight recorded rides: a jump at the foot of the lift, a cut, and up on the rope in a second.
+    // As in ten recorded rides: a jump at the foot of the lift, a cut, and up on the rope. The higher the roof, the later
+    // one lets go of the rope: 1.06 s after the cut with a roof 7.4 m up, 1.22 s with one 10.9 m up. The body is 1.5 m
+    // below the roof then, and the other games play the vault from there. Higher roofs go by the same line (not recorded).
     auto lift_msg = [&](uint8_t type, const char* tail) { send_msgs({transition(type, session_time(now_), unhex(tail))}); };
     auto putf = [](std::vector<uint8_t>& a, float v) {
       uint32_t u;
@@ -4755,38 +4757,41 @@ void Peer::hop_step(float dt) {
       a.resize(a.size() + 44);
       send_msgs({transition(1, session_time(now_), a)});
     });
-    const float cut = 0.35f;
+    const float cut = 0.35f, rise = std::max(7.0f, p.to[2] - p.lift_at[2]);
+    const float loose = cut + 1.06f + 0.046f * (rise - 7.4f), land = std::max(cut + 2.07f, loose + 0.85f);
     say(3, cut, [&] {
       auto a = unhex("0a03070700011800");
       put32(a, p.lift);
-      send_msgs({transition(1, session_time(now_), a)});
+      send_msgs({transition(1, session_time(now_), a), update(player_, 2, unhex("8b80"))});  // hangs on a lift
       use_lift(p.lift, now_);
     });
     say(4, cut + 0.61f, [&] { lift_msg(0, "1c01"); });
-    say(5, cut + 1.06f, [&] { lift_msg(0, "1c02"); });
-    say(6, cut + 2.1f, [&] {
+    say(5, loose, [&] { lift_msg(0, "1c02"); });
+    say(6, land, [&] {
       lift_msg(0, "1c03");
       let_go(true);
-      lift_msg(1, "060a0e08000900000000000000");
+      send_msgs({update(player_, 2, unhex("8b00"))});
     });
+    say(7, land + 0.047f, [&] { lift_msg(1, "060a0e08000900000000000000"); });
     float pos[3] = {p.from[0], p.from[1], p.from[2]};
     auto go = [&](float x, float y, float z, float start, float stop) {
       float f = std::max(0.0f, std::min(1.0f, (t - start) / (stop - start)));
       pos[0] += (x - pos[0]) * f, pos[1] += (y - pos[1]) * f, pos[2] += (z - pos[2]) * f;
     };
-    const float rope[2] = {p.lift_at[0] - p.lift_x[1] * 1.35f, p.lift_at[1] + p.lift_x[0] * 1.35f}, foot = p.lift_at[2], peak = p.to[2] + 1.0f;
+    const float rope[2] = {p.lift_at[0] - p.lift_x[1] * 1.35f, p.lift_at[1] + p.lift_x[0] * 1.35f}, foot = p.lift_at[2], peak = p.to[2] + 1.6f;
     go(on[0], on[1], on[2], 0.03f, 0.3f);
     go(rope[0], rope[1], foot + 1.1f, cut, cut + 0.3f);
     go(rope[0], rope[1], foot + 2.1f, cut + 0.3f, cut + 0.58f);
-    go(rope[0], rope[1], peak, cut + 0.58f, cut + 1.5f);
-    go(p.to[0], p.to[1], peak, cut + 1.45f, cut + 1.8f);
-    go(p.to[0], p.to[1], p.to[2], cut + 1.8f, cut + 2.1f);
+    go(rope[0], rope[1], p.to[2] - 1.5f, cut + 0.58f, loose);
+    go(rope[0], rope[1], peak, loose, loose + 0.45f);
+    go(p.to[0], p.to[1], pos[2], loose + 0.3f, land - 0.1f);
+    go(p.to[0], p.to[1], p.to[2], loose + 0.5f, land);
     std::copy(pos, pos + 3, &body_.x);
     body_.fx = p.wall[0], body_.fy = p.wall[1];
-    hop_air_ = t < cut + 2.1f;
+    hop_air_ = t < land;
     body_.speed = 0;
     body_.gait = 0x08;
-    done = t >= cut + 2.35f;
+    done = t >= land + 0.25f;
   } else if (p.kind == NavHop::Run) {
     auto move = [&](const std::string& head, const float* hands, const std::string& tail) {
       std::vector<uint8_t> a;

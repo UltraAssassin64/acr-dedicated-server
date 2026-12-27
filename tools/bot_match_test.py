@@ -43,6 +43,7 @@ RUNS = {
     "climbs a high wall from hold to hold": ({"FIGHT": "kill", "BUILDING": "tower", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "is teleported near the host": ({"MAP": "1", "BRING": "1", "HOST_AT": "-40,-40,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "takes a lift to a roof": ({"FIGHT": "kill", "BUILDING": "lift", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "takes a tall lift to a roof": ({"FIGHT": "kill", "BUILDING": "tall", "HOST_AT": "0,0,11", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "leaps from a roof into hay": ({"FIGHT": "kill", "BUILDING": "hay", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs along an edge to where it goes on up": ({"FIGHT": "kill", "BUILDING": "side", "HOST_AT": "0,0,8", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "climbs down from a roof and drops": ({"FIGHT": "kill", "BUILDING": "down", "HOST_AT": "20,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -124,11 +125,12 @@ def add_building(path, kind):
     """What a map read from the game's files has: solid parts (the .walls file), our own roofs and the ways up to them.
     house: 12 x 12 m around 0, 0 and 3.1 m high, with a way up in the middle of each side. tower: the same, 8 m high with
     holds at TOWER's heights. side: the same, 1.5 m along the second one. down: a way down only, at DOWN's heights.
-    turn, far: a lantern at a corner with a beam on both sides, and the way down round it or past it. hay: a beam to leap from into hay. leap, leaps: at LEAP's and LEAPS's. lift: no holds, but lifts. walls: four walls 8 m long and
+    turn, far: a lantern at a corner with a beam on both sides, and the way down round it or past it. hay: a beam to leap from into hay. leap, leaps: at LEAP's and LEAPS's. lift: no holds, but lifts. tall: the same, 11 m high. walls: four walls 8 m long and
     6 m away from 0, 0, with gaps at the corners; the navmesh doesn't know about them."""
     corners = [(x, y, z) for z in (0, 1) for y in (-1, 1) for x in (-1, 1)]
     sides = [0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 4, 5, 7, 4, 7, 6]
-    top = 3.1 if kind in ("house", "walls") else 8
+    top = 3.1 if kind in ("house", "walls") else 11 if kind == "tall" else 8
+    kind = "lift" if kind == "tall" else kind
     boxes = [(0, 0, 6, 6)] if kind != "walls" else [(6, 0, 0.2, 4), (-6, 0, 0.2, 4), (0, 6, 4, 0.2), (0, -6, 4, 0.2)]
     with open(path[:-4] + ".walls", "w") as f:
         for i, (_, _, w, h) in enumerate(boxes):
@@ -205,7 +207,7 @@ def check_building(log, env):
             continue
         (x, y), z = p, ((int.from_bytes((int.from_bytes(m[6:13], "big") >> 6 & 0xFFFF).to_bytes(2, "big"), "little") & 0x7FFF) - 1) / 100
         if env["BUILDING"] != "walls":
-            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "hay", "down", "turn", "far", "pole", "rope") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
+            if max(abs(x), abs(y)) < 5.7 and z < 2.9 and not up and env["BUILDING"] not in ("lift", "tall", "hay", "down", "turn", "far", "pole", "rope") or up and max(abs(x), abs(y)) < 5.4 and z < (2.9 if env["BUILDING"] == "house" else 7.8):
                 out["inside the house at %.1f %.1f %.1f" % (x, y, z)] = 1
         elif last and any((a[0] > 6) != (b[0] > 6) and abs(a[1]) < 3.9 and abs(b[1]) < 3.9 and abs(a[0] - b[0]) < 2 for a, b in (
                 (last, (x, y)), ((-last[0], last[1]), (-x, y)), ((last[1], last[0]), (y, x)), ((-last[1], last[0]), (-y, x)))):
@@ -247,16 +249,25 @@ def check_building(log, env):
         if [g[:2] for g in got[:len(want)]] != [w[:2] for w in want] or any(abs(g[2] - w[2]) > 2 for g, w in zip(got, want)):
             out["a corner lantern goes differently: %s" % got] = 1
         return out
-    if env["BUILDING"] == "lift":
+    if env["BUILDING"] in ("lift", "tall"):
         # Recorded: length, type and state of each step, and its time after the cut.
         steps = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
         cut = next((i for i, (_, a) in enumerate(steps) if a[12:18].hex() == "0a0307070001"), 0)
         got = [(a[4:7].hex(), a[12:14].hex(), round((ms - steps[cut][0]) / 100)) for ms, a in steps[max(0, cut - 2):cut + 5]]
-        want = [("6c0001", "0447", -3), ("500001", "0609", 0), ("120001", "0a03", 0), ("080000", "1c01", 6), ("080000", "1c02", 11), ("080000", "1c03", 21), ("130001", "060a", 21)]
+        want = [("6c0001", "0447", -3), ("500001", "0609", 0), ("120001", "0a03", 0), ("080000", "1c01", 6), ("080000", "1c02", 12 if env["BUILDING"] == "tall" else 11), ("080000", "1c03", 21), ("130001", "060a", 21)]
+        loose, top = steps[cut + 2][0] if len(got) == 7 else 0, 11 if env["BUILDING"] == "tall" else 8
+        body = [(ms, ((int.from_bytes(m[6:13], "big") >> 6 & 0xFF) << 8 | int.from_bytes(m[6:13], "big") >> 14 & 0xFF) & 0x7FFF) for ms, who, m in log
+                if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1 and m[6] >> 6 == 3]
+        at = next(((z - 1) / 100 for ms, z in body if ms >= loose), 0)
+        peak = max(((z - 1) / 100 for ms, z in body if loose <= ms < loose + 850), default=0)
         if len(got) != 7 or any(g[:2] != w[:2] or abs(g[2] - w[2]) > 1 for g, w in zip(got, want)):
             out["a lift goes differently: %s" % got] = 1
         elif any(mm.u32(steps[cut][1], 20) != 0x9fcfe211 or steps[cut - k][1][o:o + 4] != steps[cut][1][20:24] for k, o in ((2, 12 + 54), (1, 12 + 25))):
             out["the lift's id is not where it belongs"] = 1
+        elif abs(at - (top - 1.3)) > 0.5 or abs(peak - (top + 1.4)) > 0.4:
+            out["a lift lets go at %.1f and goes up to %.1f, with the roof at %d" % (at, peak, top)] = 1
+        if [m[6:].hex() for _, who, m in log if who == "R" and m[0] == 2 and m[5] == 2 and m[6] == 0x8B][:2] != ["8b80", "8b00"]:
+            out["didn't say it hangs on a lift, then no longer"] = 1
         return out
     moves = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 22]
     names = [a[13:17].hex() for _, a in moves]
