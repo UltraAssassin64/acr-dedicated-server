@@ -65,7 +65,7 @@ enum : uint8_t {
   kGetParticipants = 20, kParticipants = 21, kEos = 0xff,
 };
 enum : uint32_t { kClsIdGen = 5, kClsClock = 18, kClsNsm = 19, kClsPlayer = 23, kClsGameInfo = 25, kClsSpawn = 26, kClsSound = 28, kClsNpc = 24, kClsMatch = 32,
-                  kClsCloud = 29, kClsAbilities = 30,
+                  kClsCrowd = 43, kClsCloud = 29, kClsAbilities = 30,
                   kClsChatter = 35 };
 static constexpr uint8_t kVport = 0x11;      // DO stream, port 1
 static constexpr uint8_t kNatVport = 0x51;   // NAT probe stream
@@ -874,6 +874,7 @@ uint32_t Peer::id_for(uint32_t cls) {
 
 // Paces measured on real players (two-PC capture): speed byte 19 = 1.9 m/s, 65 = 5.1 m/s. The
 // speed we send has to match how fast we move, or the host's copy drifts and snaps back.
+static const uint64_t kKeepCivilianMs = 15000, kLeastCivilianMs = 3000;  // the Deck kept them 3 s, one in ten for over a minute
 static const float kWalkPace = 1.9f, kWalkSpeed = 0.2f, kRunPace = 5.1f, kRunSpeed = 0.8f;
 // Sprinting, as players do in a chase: byte 126 and flags 04 (Manhunt recording).
 static const float kSprintPace = 6.1f, kSprintSpeed = 0.997f;
@@ -978,14 +979,22 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         if (std::find(seen.begin(), seen.end(), key) != seen.end()) break;
         seen.push_back(key);
         if (seen.size() > 16) seen.pop_front();
+        handed_.erase(obj);
       }
       out.push_back(m);
       bool ours = obj == my_station_ || obj == nsm_ || obj == chatter_ || obj == player_ || obj == sound_;
       // Civilians we don't move ourselves: back to the host, once this handover is complete.
       if (to == my_station_ && !ours && cfg_.give_back_npcs && host_station_ && m.size() > 15) {
         Handover& h = handed_[obj];
-        if (h.call != call || h.count != m[15]) h = {call, m[15], now_ + 1000};
-        else if (h.due) h.due = now_ + 50;  // complete; if it isn't due any more this is only the host's late echo
+        if (h.call != call || h.count != m[15]) {
+          h = {call, m[15], now_ + 1000, now_, 0, true};
+          // The Deck kept the crowd's own objects for minutes and hardly said a word about them. Given back at once they
+          // come again 4 s later, for ever: 2000 handovers a minute with 7 bots, and a game that lags.
+          if (obj >> 22 == kClsCrowd) h.due = 0;
+        } else if (h.due && !h.step) {  // complete; later ones are only the host's late echo
+          h.step = now_;
+          h.due = now_ + (obj >> 22 == kClsNpc ? kKeepCivilianMs : 50);
+        }
       }
       break;
     }
@@ -1013,7 +1022,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         Artifact a;
         if (m.size() > 13 && read_artifact_create({m.begin() + 13, m.end()}, &a)) on_artifact(obj, a);
       } else if (cls == kClsBreaker) {
-        if (uint32_t id = created_breaker(m)) breakers_[obj] = id;
+        if (uint32_t id = created_breaker(m)) breakers_[obj] = id, nav_saw_breaker(id);
       } else if (cls == kClsChest) {
         Chest c;
         if (m.size() > 13 && read_chest_create({m.begin() + 13, m.end()}, &c)) chests_[obj] = c;
@@ -1557,7 +1566,7 @@ void Peer::on_host_member(uint8_t state) {
         out.push_back(d);
       }
     for (auto& [obj, h] : handed_)
-      if (h.due) {  // a civilian the host had just handed to us
+      if (h.ours) {  // of the crowd, and ours for the moment
         std::vector<uint8_t> d{kDelete};
         put32(d, obj);
         out.push_back(d);
@@ -2287,11 +2296,55 @@ void Peer::tell_spawned(const std::vector<uint8_t>& answer) {
   LOGI("[bot %s] got spawn point %s, told the host it spawned", cfg_.name.c_str(), hex(answer).c_str());
 }
 
+// The civilians that are ours for the moment walk on, as those of the Deck did: a place about every 3 m along the street. Who
+// can't goes back to the host, and so do those who came together with it.
+void Peer::walk_crowd(uint64_t now) {
+  std::vector<std::vector<uint8_t>> out;
+  auto back = [&](const Handover& h) {
+    for (auto& [id, o] : handed_)
+      if (id >> 22 == kClsNpc && o.due && o.step && o.since + 300 >= h.since && h.since + 300 >= o.since) o.due = std::min(o.due, std::max(now, o.since + kLeastCivilianMs));
+  };
+  for (auto& [obj, h] : handed_) {
+    if (obj >> 22 != kClsNpc || !h.due || !h.step || now < h.step) continue;
+    Crowd::Told t;
+    if (!on_nav_ || !crowd_.told(obj, &t) || (t.speed > 0.2f && t.dx == 0 && t.dy == 0)) {
+      h.step = h.due;
+      back(h);
+      continue;
+    }
+    if (t.speed <= 0.2f) {  // stands
+      h.step = h.due;
+      continue;
+    }
+    const uint64_t there = t.at + uint64_t(1000 * 3 / t.speed);  // about when it is where it was sent
+    if (now < there) {
+      h.step = there;
+      continue;
+    }
+    float z;
+    std::vector<Ahead> way;
+    if (nav_map().height(t.x, t.y, body_.z, 8, &z)) {
+      const float p[3] = {t.x, t.y, z};
+      way = run_ahead(nav_map().graph(), p, t.dx * t.speed, t.dy * t.speed, 3);
+    }
+    if (way.empty()) {
+      h.step = h.due;
+      back(h);
+      continue;
+    }
+    const auto place = npc_place(way[0].at[0], way[0].at[1], t.speed);
+    out.push_back(update(obj, 1, place));
+    for (Peer* o : all_peers()) o->crowd_.on_place(obj, place.data(), place.size(), now, false);
+    h.step = now + uint64_t(1000 * 3 / t.speed);
+  }
+  if (!out.empty()) send_msgs(out);
+}
+
 void Peer::give_back(uint64_t now) {
   std::vector<std::vector<uint8_t>> out;
   for (auto& [obj, h] : handed_) {
     if (!h.due || now < h.due) continue;
-    h.due = 0;
+    h.due = 0, h.ours = false;
     std::vector<uint8_t> mg{kMigration};
     uint16_t id = call_id_++;
     put16(mg, id);
@@ -2309,7 +2362,9 @@ void Peer::give_back(uint64_t now) {
 
 void Peer::timers(uint64_t now) {
   if (state_ == State::Gone) return;
+  walk_crowd(now);
   give_back(now);
+  if (leave_at_ && now >= leave_at_) leave();
   link_timers(now);
   if (now - t0_ < cfg_.delay_ms) {
     last_rx_ = now;
@@ -2599,6 +2654,18 @@ void Peer::leave() {
     state_ = State::Gone;
     return;
   }
+  // First what the host lent us, or nobody would look after it.
+  if (!leave_at_) {
+    bool any = false;
+    for (auto& [obj, h] : handed_)
+      if (h.ours) h.due = now_ ? now_ : 1, any = true;
+    if (any) {
+      give_back(now_);
+      leave_at_ = now_ + 400;
+      return;
+    }
+  }
+  if (now_ < leave_at_) return;
   // As the Deck did when it quit: out of the match, station state 4 and 5, delete our objects, the
   // station last, then close the link.
   std::vector<std::vector<uint8_t>> out;

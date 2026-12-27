@@ -49,13 +49,14 @@ bool is_bot(const char* name) {
 
 extern "C" int __cdecl pb_should_skip(uint32_t station) {
   // Match player list: game mode manager [@26b52a8] +938 = entries {+0 NP, +4 handle, +8 pid}, count +93e.
-  // A station's player handle is NetPlayer class (23 << 22) | its first id; stations get ids 0x100 apart.
+  // A station's player handle is NetPlayer class (23 << 22) | one of its ids: ..01 in its first match, ..0a, ..0b in the
+  // next ones. Stations get ids 0x100 apart.
   uint32_t gm = rd(game_addr(0x26b52a8));
   uint32_t arr = gm ? rd(gm + 0x938) : 0, n = gm ? (rdw(gm + 0x93e) & 0x3fff) : 0;
-  uint32_t want = 0x05c00000u | (((station - 1) & 0x3fffu) << 8) | 1u;
+  uint32_t want = 0x05c00000u | (((station - 1) & 0x3fffu) << 8);
   for (uint32_t i = 0; i < n && i < 32; ++i) {
     uint32_t e = rd(arr + i * 4);
-    if (!e || rd(e + 4) != want) continue;
+    if (!e || (rd(e + 4) & ~0xffu) != want) continue;
     uint32_t np = rd(e);
     char name[20] = {};
     if (np && readable_bytes(reinterpret_cast<const void*>(np + 0xb77a)) >= 20) memcpy(name, reinterpret_cast<const void*>(np + 0xb77a), 19);

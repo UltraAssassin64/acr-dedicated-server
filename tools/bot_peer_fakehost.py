@@ -233,6 +233,10 @@ def crowd_tick(el):
     if new:
         x,y=bot_pos[-1][:2]; l=max(1,math.hypot(x,y)); crowd_at.extend([el+0.9,-x/l,-y/l])
         crowd.extend([(x-3*x/l+a,y-3*y/l+b) for a,b in ((0,0),(1.1,0.2),(-1.1,-0.1),(0.4,1.2),(-0.6,1.1))])
+    if os.environ.get("LENT") and el>13 and 0x0ac00001 not in handed:  # the bot gets them all, and three objects of the crowd
+        for i,obj in enumerate([0x06000300+i for i in range(len(crowd))]+[0x0ac00001+i for i in range(3)]):
+            handed[obj]=[0x70+i,3,0,0]; rsend(b"\x11"+struct.pack("<HIII",0x70+i,HOST,obj,JOINER)+b"\x03"+bytes.fromhex("010000000200c000"))
+    if 0x0ac00001 in handed: return
     if new or el-crowd_at[0]>2.2:
         crowd_at[0]=el
         for i in range(len(crowd)):

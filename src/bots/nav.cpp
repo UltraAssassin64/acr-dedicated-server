@@ -23,6 +23,8 @@ static std::vector<std::unique_ptr<NavMap>>& maps() {
 static size_t g_current = 0;
 static uint32_t g_match_map = 0;
 static uint32_t g_world = 0;      // the map's id as the host's game gave it
+static bool g_world_new = false;     // ... and it did so in this very match
+static uint32_t g_seen_world = 0;  // the map whose chase breakers the host put into this match
 static bool g_chosen = false;     // g_current is this match's map
 static std::vector<int> g_fits;    // per map: how often the host's player had its ground underfoot
 static uint64_t g_counted_at = 0;
@@ -144,6 +146,11 @@ uint32_t nav_changes() { return g_changes; }
 
 void nav_set_world(uint32_t world) {
   g_world = world;
+  g_world_new = world != 0;
+}
+
+void nav_saw_breaker(uint32_t id) {
+  if (const Breaker* b = find_breaker(id); b && b->world) g_seen_world = b->world;
 }
 
 bool nav_select_named() {
@@ -163,12 +170,13 @@ bool nav_select(float x, float y, float z, uint64_t now) {
   // Ground right under the player, or (on a wall, a roof edge, in the air) ground close by.
   auto on = [&](size_t i) { return v[i]->has_ground(x, y, z); };
   auto near_by = [&](size_t i) { return on(i) || v[i]->locate(x, y, z, 12.0f) >= 0; };
-  if (g_world)
+  // The chase breakers of this very match are the surest; what the game named may still be the map before.
+  if (const uint32_t named = g_seen_world ? g_seen_world : g_world)
     for (size_t i = 0; i < v.size(); i++)
-      if (v[i]->world() == g_world) {
+      if (v[i]->world() == named) {
         if (i == g_current && g_chosen) return true;  // wherever the player climbs
-        if (!near_by(i)) break;  // still the name of the map before
-        nav_use(i, "the game says so");
+        if (!g_seen_world && !g_world_new && !near_by(i)) break;  // still the name of the map before
+        nav_use(i, g_seen_world ? "its chase breakers are there" : "the game says so");
         g_chosen = true;
         return true;
       }
@@ -202,7 +210,7 @@ bool nav_select(float x, float y, float z, uint64_t now) {
   return false;
 }
 
-void nav_new_match() { g_chosen = false, g_match_map = 0, g_fits.clear(), g_counted_at = 0; }
+void nav_new_match() { g_chosen = g_world_new = false, g_seen_world = 0, g_match_map = 0, g_fits.clear(), g_counted_at = 0; }
 
 std::string nav_list() {
   std::string s;

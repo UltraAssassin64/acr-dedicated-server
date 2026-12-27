@@ -147,6 +147,9 @@ bool nav_select_named();
 uint32_t nav_changes();
 // The world id the host's game gave for its map (with its chase breakers).
 void nav_set_world(uint32_t world);
+// A chase breaker of this match, by its id in the host's messages: the map files say which map it stands on. Known before
+// the game names the map, which took 40 s in a second match, with the bots on another map until then.
+void nav_saw_breaker(uint32_t id);
 // The match's map id (session setting 101, e.g. 1292044030 = Knights Hospital). A dump has that id when its
 // file name starts with it, or <folder>/maps.txt has "<id> <file>". The game can leave the id of the match
 // before in there, so it only counts where the players' places fit.

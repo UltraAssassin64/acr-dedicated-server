@@ -1193,6 +1193,14 @@ static void test_match_map() {
   nav_set_world(0x22);
   CHECK(nav_select(35, 33, 5, 12000) && on() == 0x22);
   CHECK(nav_select(10, 12, 25, 90000) && on() == 0x22);  // the game's word holds, wherever they climb
+  // The next match: the game still names the map before, but the match's own chase breakers tell at once.
+  nav_new_match();
+  nav_saw_breaker(0x11), nav_saw_breaker(0x77);
+  CHECK(nav_select(35, 33, 5, 90500) && on() == 0x11);
+  // ... and so does what the game says once the match has begun, even with the player off that map's streets.
+  nav_new_match();
+  nav_set_world(0x22);
+  CHECK(nav_select(10, 12, 5, 90800) && on() == 0x22);
   nav_new_match();
   CHECK(!nav_select(500, 500, 5, 91000));  // on neither map: no navmesh
   nav_set_world(0);

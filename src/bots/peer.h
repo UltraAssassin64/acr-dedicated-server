@@ -252,9 +252,13 @@ class Peer {
   struct Handover {
     uint16_t call = 0;
     uint8_t count = 0;
-    uint64_t due = 0;  // when to give it back; 0 = already did
+    uint64_t due = 0;  // when to give it back; 0 = already did, or it stays with us
+    uint64_t since = 0, step = 0;  // got it then; its next place is due then
+    bool ours = false;
   };
   std::map<uint16_t, std::vector<uint8_t>> my_migrations_;  // the ones we started, until their first echo
+  void walk_crowd(uint64_t now);
+  uint64_t leave_at_ = 0;
   std::map<uint32_t, Handover> handed_;                     // objects the host gave us
   std::map<uint32_t, std::deque<uint64_t>> others_moves_;   // object -> last handovers between others (from, call)
   uint32_t nsm_ = 0, chatter_ = 0, player_ = 0, sound_ = 0;

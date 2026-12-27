@@ -28,6 +28,7 @@ RUNS = {
     "stunned, then helped up": ({"STUN": "1", "REVIVE": "1", "NOKILL": "1"}, {"join", "spawn", "stunned", "leave"}),
     "helps a stunned teammate up": ({"TEAM": "mate", "HELP": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "walks along with a group of civilians": ({"GROUP": "1", "STEALTH": "100", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "keeps the crowd it is lent and walks it on": ({"GROUP": "1", "LENT": "1", "STEALTH": "100", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "walks round civilians to its target": ({"FIGHT": "kill", "CIVILIANS": "1", "HOST_AT": "0,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "jumps down on its target": ({"FIGHT": "kill", "DROP": "1", "SAVED": "roof", "BREAKERS": "none", "HOST_AT": "11,5,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "goes up a roof and jumps down on its target": ({"FIGHT": "kill", "ABOVE": "1", "BUILDING": "above", "HOST_AT": "8,0,0", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -804,6 +805,22 @@ def main():
                         back.setdefault(mm.u32(m, 7), []).append(m[15])
                 if back != {0x06000018 + i: [4 + i % 3] * 2 for i in range(int(env["CROWD"]))}:
                     problems["didn't give every character back: %s" % back] = 1
+            if "LENT" in env:
+                got, back = {}, {}
+                for ms, who, m in log:
+                    if who == "S" and m[0] == 17 and mm.u32(m, 11) == 0x00c00002:
+                        got.setdefault(mm.u32(m, 7), ms)
+                for ms, who, m in log:
+                    if who == "R" and m[0] == 17 and mm.u32(m, 3) == 0x00c00002:
+                        back.setdefault(mm.u32(m, 7), ms)
+                gone = next(ms for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x00c00002 and m[5] == 4 and m[6] == 4)
+                for i in range(3):  # the Deck kept those for minutes
+                    if not gone - 1000 < back.get(0x0ac00001 + i, 0) <= gone:
+                        problems["should have kept the crowd's object until it left"] = 1
+                for obj in range(0x06000300, 0x06000305):
+                    steps = [ms for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) == obj and m[5] == 1 and m[6] >> 2 == 0x27]
+                    if len(steps) < 2 or not 3000 <= back.get(obj, 0) - got[obj] < 17000:
+                        problems["a civilian stood still with it: %d steps, %d ms" % (len(steps), back.get(obj, 0) - got[obj])] = 1
             if "SECOND" in env:
                 with open(os.path.join(tmp, str(n), "host.txt"), errors="replace") as f:
                     told = f.read()

@@ -18,6 +18,8 @@ struct Passer {
 bool read_npc_group(const uint8_t* d, size_t n, uint32_t* group);
 std::vector<uint8_t> blend_update(uint32_t group, bool blended);
 
+// Its counterpart, for a civilian that is ours for a while.
+std::vector<uint8_t> npc_place(float x, float y, float speed);
 bool read_npc_place(const uint8_t* d, size_t n, float* x, float* y, float* speed);
 
 class Crowd {
@@ -29,6 +31,12 @@ class Crowd {
   size_t size() const { return all_.size(); }
   // Where one of them is. False = never told.
   bool find(uint32_t npc, uint64_t now, Passer* out) const;
+  // What was last told of it: the place it walks to, how fast (m/s), which way (0, 0 = not known) and when.
+  struct Told {
+    float x, y, speed, dx, dy;
+    uint64_t at;
+  };
+  bool told(uint32_t npc, Told* out) const;
   // The nearest one within r metres of (x, y); 0 = none.
   uint32_t nearest(float x, float y, float r, uint64_t now) const;
   // Those within r metres of (x, y).

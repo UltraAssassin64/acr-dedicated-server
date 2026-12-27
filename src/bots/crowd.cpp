@@ -15,6 +15,24 @@ bool read_npc_place(const uint8_t* d, size_t n, float* x, float* y, float* speed
   return true;
 }
 
+std::vector<uint8_t> npc_place(float x, float y, float speed) {
+  const uint16_t sx = uint16_t(int16_t(std::lround(x * 100))), sy = uint16_t(int16_t(std::lround(y * 100)));
+  uint64_t v = 0x27;
+  for (uint8_t b : {uint8_t(std::lround(std::min(speed, 6.0f) * 40)), uint8_t(sx), uint8_t(sx >> 8), uint8_t(sy), uint8_t(sy >> 8)}) v = v << 8 | b;
+  v <<= 2;
+  std::vector<uint8_t> out;
+  for (int i = 5; i >= 0; i--) out.push_back(uint8_t(v >> (8 * i)));
+  return out;
+}
+
+bool Crowd::told(uint32_t npc, Told* out) const {
+  auto it = all_.find(npc);
+  if (it == all_.end() || !it->second.at) return false;
+  const One& o = it->second;
+  *out = {o.x, o.y, o.speed, o.dx, o.dy, o.at};
+  return true;
+}
+
 bool read_npc_group(const uint8_t* d, size_t n, uint32_t* group) {
   if (n < 6 || d[0] >> 2 != 0x26) return false;
   *group = uint32_t(d[1] & 15) << 28 | uint32_t(d[2]) << 20 | uint32_t(d[3]) << 12 | uint32_t(d[4]) << 4 | d[5] >> 4;
