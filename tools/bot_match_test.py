@@ -345,7 +345,7 @@ LEDGE_CLIMB = SAVED_CLIMB.replace("at 2000", "at 4000").replace(" 2500 ", " 5000
 
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
-    longer = 12 if "ARTIFACT" in env or env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or "NOCOMPASS" in env or env.get("BREAKERS") == "shut" else 0
+    longer = 12 if "ARTIFACT" in env or env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or "NOCOMPASS" in env or "ABOVE" in env or env.get("BREAKERS") == "shut" else 0
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
