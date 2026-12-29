@@ -1154,6 +1154,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         }
         if (victim == player_) {
           drops_at_ = 0;
+          if (counts) counted_ = {attacker, hit, now_}, refused_ = 0;
           if (counts) on_hit(attacker, hit);
           else undo_hit(attacker, hit, out);
         } else if (victim == chaser_ && counts) {
@@ -1396,7 +1397,9 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   float at = 0;
   if (args.size() >= 10) {
     std::memcpy(&at, &args[6], 4);
-    if (hit_seen_ && at == hit_time_) return;  // WantsKill and the host's verdict name the same hit
+    // WantsKill and the host's verdict name the same hit. Two players can hit us in the very same moment, and our own
+    // attack can carry that time too, so the attacker counts as well.
+    if (hit_seen_ && at == hurt_time_ && attacker == hurt_by_) return;
   }
   // The attacker's game says which it was (is_stun). The contract list only decides without that: it can
   // be out of date, and a kill taken for a stun leaves the body standing where the others saw it die.
@@ -1409,7 +1412,8 @@ void Peer::on_hit(uint32_t attacker, const std::vector<uint8_t>& args) {
   bool stun = args.size() > 23 ? is_stun(args) : we_hunt && !it_hunts;
   LOGI("[bot %s] hit by %08x: flag %02x, we hunt it %d, it hunts us %d", cfg_.name.c_str(), attacker, flag, we_hunt,
        it_hunts);
-  hit_time_ = at;
+  hit_time_ = hurt_time_ = at;
+  hurt_by_ = attacker;
   hit_seen_ = true;
   hide_step_ = 0;
   checking_ = tucked_ = pushed_ = false;
@@ -1457,7 +1461,27 @@ void Peer::undo_hit(uint32_t attacker, const std::vector<uint8_t>& args, std::ve
   float at = 0;
   if (args.size() < 10) return;
   std::memcpy(&at, &args[6], 4);
-  if (!hit_seen_ || at != hit_time_ || (!dead_ && !stun_step_) || respawn_asked_) return;
+  if (!hit_seen_ || at != hurt_time_ || attacker != hurt_by_ || (!dead_ && !stun_step_) || respawn_asked_) return;
+  if (counted_.by && (counted_.by != attacker || std::memcmp(&counted_.args[6], &at, 4))) {
+    // Somebody else's hit counts instead (live: two bots killed one at the same moment, it stood up again and was dead only
+    // for the host, so nobody could kill or stun it any more).
+    LOGI("[bot %s] the hit by %08x didn't count, but the one by %08x did", cfg_.name.c_str(), attacker, counted_.by);
+    if (streaks_ && streaks_->lost) streaks_->lost--;
+    dead_ = false;
+    stun_step_ = 0;
+    const Counted c = counted_;
+    on_hit(c.by, c.args);
+    if (dead_) died_at_ = c.at;
+    else stunned_at_ = c.at;
+    return;
+  }
+  if (++refused_ >= 3) {
+    // For the host we are dead or down already, else one of these would have counted: die, and ask for a new start.
+    LOGW("[bot %s] the host refused %d hits on us in a row: it must have us dead, so we respawn", cfg_.name.c_str(), refused_);
+    refused_ = 0;
+    if (!dead_) dead_ = true, stun_step_ = 0, post_respawn_step_ = 0, transitions_ = 0, died_at_ = now_, death_step_ = 0, killer_ = attacker;
+    return;
+  }
   LOGW("[bot %s] the host says the hit by %08x didn't count: standing up again", cfg_.name.c_str(), attacker);
   if (streaks_ && streaks_->lost) streaks_->lost--;
   dead_ = false;
@@ -1627,6 +1651,7 @@ void Peer::forget_match() {
   host_ds1_.clear(), host_pos_ = {}, host_pos_at_ = 0, trail_ = {};
   placed_ = relevant_ = move_mode_sent_ = false, appear_at_ = 0;
   dead_ = respawn_asked_ = false, death_step_ = post_respawn_step_ = respawns_ = stun_step_ = 0;
+  counted_ = {}, refused_ = 0, hurt_time_ = 0, hurt_by_ = 0;
   hit_seen_ = escape_sent_ = false, chaser_ = stunner_ = killer_ = 0, bits_ = 0;
   others_.clear(), handed_.clear(), event_.clear();
   transitions_ = 0, transition_at_ = 0;
@@ -2274,6 +2299,7 @@ void Peer::tell_respawned(const std::vector<uint8_t>& answer) {
   std::vector<uint8_t> t(answer.begin(), answer.begin() + 5);
   t[4] &= 0xfc;
   dead_ = false;
+  counted_ = {}, refused_ = 0;
   respawned_at_ = now_;
   post_respawn_step_ = 1;
   placed_ = false;  // a new spot on the trail, announced again
@@ -2614,6 +2640,7 @@ void Peer::timers(uint64_t now) {
     }
     if (stun_step_ == 2 && (now - stunned_at_ >= 6500 || helped)) {
       stun_step_ = 0;
+      counted_ = {};
       up_at_ = 0;
       got_up_at_ = now;
       bits_ = 0;

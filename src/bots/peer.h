@@ -419,7 +419,15 @@ class Peer {
   void on_hit(uint32_t attacker, const std::vector<uint8_t>& args);
   void finished(uint32_t by, const std::vector<uint8_t>& args);
   void undo_hit(uint32_t attacker, const std::vector<uint8_t>& args, std::vector<std::vector<uint8_t>>& out);
-  bool hit_seen_ = false;      // hit_time_ is a real hit
+  bool hit_seen_ = false;      // hurt_time_ is a real hit
+  float hurt_time_ = 0;        // the last hit on us, and whose it was
+  uint32_t hurt_by_ = 0;
+  struct Counted {  // the last hit on us the host let count, until we are up again
+    uint32_t by = 0;
+    std::vector<uint8_t> args;
+    uint64_t at = 0;
+  } counted_;
+  int refused_ = 0;  // hits on us in a row that didn't count
   // being chased: we are the prey, and it is ours to end the chase
   uint32_t chaser_ = 0;
   uint64_t seen_at_ = 0;  // last time the chaser could see us

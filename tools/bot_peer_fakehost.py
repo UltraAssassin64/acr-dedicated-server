@@ -4,7 +4,7 @@
 real host did in the two-PC capture (handshake, JOIN_RESPONSE, ID ranges) and prints what the bot sends.
 Environment: HOST_AT=x,y,z (the host stands there, and 20 m up between 20 s and 26 s),
 HUNT=1 (contract: bot -> host), NOKILL=1, RESYNC=1, CHASE=1 (the host chases it from 14 s on),
-DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), FINISHED=1 (the dead bot's body is finished by the host), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), ARTIFACT=1 (with TEAM=1, see below), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
+DUMP=<file> (every message, for match_messages.py), VERDICT=1 (the kill arrives only as the host's conflict resolution), REFUSE=1 (the host calls the kill off), RIVALS=1|2|3 (two players kill it at once and only one kill counts, in either order; three hits in a row that do not count), FINISHED=1 (the dead bot's body is finished by the host), BREAKERS=run (chase breakers all around, which the host walks through first), BREAKERS=shut (a ring of them around the host, closed when the bot is 10 m away), TUCK=1 (jumps into the hay the bot hides in, 3 s after it), SECOND=1 (another player's game, station 3, connects to the bot at 12 s and stands at 15, 15; it is the bot's target), CROWD=n (hands n NPCs over at once, as when a body appears in a crowd), RUNNER=1, USED=1 (see below), FINISH=1 (somebody else kills a target of the bot 5 m away at 14 s; FINISH=own: the bot is said to have done it), CIVILIANS=1 (two rings of people stand around the host), CONTEST=1 (the target stuns the bot while it is being killed), REVIVE=1 (a teammate helps the stunned bot up 2 s later), ARTIFACT=1 (with TEAM=1, see below), HELP=1 (with TEAM=mate: the host's player is stunned at 20 s, 6 m from the bot), DROP=1 or LEDGE=1 (hands the bot its target when it stands on a roof or is up a wall), STUN=1 (stun it at 15 s, or STUN=hack: with the Animus Hack, which kills it; the host's own time stamps are negative for 2 s, as in the game)."""
 import math, os, socket, struct, sys, time, zlib
 PORT=int(sys.argv[1])
 s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1",PORT)); s.settimeout(0.05)
@@ -606,7 +606,14 @@ while time.time()<t_end:
         killed[0]=True; print("KILL the bot")
         expect[0]=0
         hit=bytes.fromhex("2b00e1ca804300000000000000000d040104149000000000370967080000700868080000ff8100000000000100")
-        if os.environ.get("VERDICT"): rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit+b"\x01")
+        rivals=os.environ.get("RIVALS")
+        said=lambda by,at,ok: rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<I",by)+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit[:2]+struct.pack("<f",at)+hit[6:]+ok)
+        if rivals=="2": rsend(bytes.fromhex("0a7700070200000100c0000300c0052800")+struct.pack("<I",0x05c00101)+hit[:2]+struct.pack("<f",250)+hit[6:])
+        if rivals in ("1","2"): said(0x05c00001,250,b"\x01"); said(0x05c00301,250,b"\x04")  # two hits in the same moment, one counts
+        elif rivals=="3":  # none counts, as for somebody the host has dead already
+            for at in (250,251,252):
+                rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+hit[:2]+struct.pack("<f",at)+hit[6:]); said(0x05c00001,at,b"\x04")
+        elif os.environ.get("VERDICT"): rsend(bytes.fromhex("0a7700073000000100c000010040065a000100c005")+struct.pack("<I",0x05c00101)+bytes.fromhex("9c048143")+hit+b"\x01")
         else: rsend(bytes.fromhex("0a7700070200000100c0000100c0052800")+struct.pack("<I",0x05c00101)+hit)
     if killed[0] and os.environ.get("FINISHED") and not body_done[0] and time.time()-t_join>13:
         body_done[0]=1; at=time.time()-t_join+100; print("FINISH the bot's body")
