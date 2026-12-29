@@ -123,12 +123,20 @@ def hide_tick():
 REMATCH=os.environ.get("REMATCH"); re_step=[0]
 def upd(obj,h): return b"\x02"+struct.pack("<I",obj)+b"\x02"+bytes.fromhex(h)
 def delete(obj): return b"\x04"+struct.pack("<I",obj)
+def match_mode(m): return upd(0x08000001,(int("11"+"".join(f"{b:08b}" for b in (1,0,0,0,1,m))+"000000",2)).to_bytes(7,"big").hex()+"00")  # what the host is about to play
 def newobj(obj): return b"\x12"+struct.pack("<II",obj,HOST)+b"\x02\x01"
 REMATCH_STEPS=[(18.0,lambda:[upd(0x05c00001,"860000")]),(20.0,lambda:[upd(0x05c00001,"868000")]),(23.0,lambda:[upd(0x06400001,"c08000002c18")]),
     (24.0,lambda:[upd(0x05c00001,"b0084dbff0")]),(24.05,lambda:[delete(o) for o in (0x05c00001,0x06400001,0x06800001)]+[upd(0x04c00001,"a100")]),
     (24.27,lambda:[upd(0x04c00001,"a000")]),(24.38,lambda:[upd(0x04c00001,"a400")]),
     (24.5,lambda:[newobj(0x0680000a),newobj(0x0640000a),newobj(0x05c0000a),upd(0x04c00001,"a400"),upd(0x04c00001,"a000"),upd(0x0640000a,"9010")]),
     (31.0,lambda:[upd(0x05c0000a,"893fff000000")])]
+if REMATCH=="team":
+    # Teams first: phase 2 and an empty list 3.5 s after the objects, characters only once the bot has a team.
+    REMATCH_STEPS[-2]=(24.5,lambda:[newobj(0x0680000a),newobj(0x0640000a),newobj(0x05c0000a),upd(0x04c00001,"a400"),upd(0x04c00001,"a000"),match_mode(14)])
+    REMATCH_STEPS[-1]=(28.0,lambda:[upd(0x0640000a,"c08000002c08"),b"\x0a"+struct.pack("<HIIIH",0x7b,0x3007,HOST,0x0640000a,88),upd(0x0640000a,team_list((0,0x05c0000a)))])
+def rematch_team(m):
+    rsend(bundle([upd(0x0640000a,team_list((0,0x05c0000a),(m[21],u32(m,17)))),upd(0x0640000a,"900c"),upd(0x0640000a,"9010")]))
+    rsend(b"\x02"+struct.pack("<I",0x0640000a)+skins_used((0x42,0x05c0000a),left=3)[5:])
 def rematch_tick(el):
     while re_step[0]<len(REMATCH_STEPS) and REMATCH_STEPS[re_step[0]][0]<=el:
         print("REMATCH step", re_step[0]); rsend(bundle(REMATCH_STEPS[re_step[0]][1]())); re_step[0]+=1
@@ -355,6 +363,7 @@ def handle(m):
                           b"\x0b"+struct.pack("<H",call)+bytes.fromhex("01000600")+struct.pack("<II",0x101,0x201)]))
         elif meth==103:
             print("TEAM PICK", m[17:].hex(), "in step", team_step[0])
+            if REMATCH=="team": rematch_team(m)
             if team_step[0]==1: gi(team_list(*TEAMS,(m[21],0x05c00101))); team_step[0]=2
         elif meth==102:
             print("SKIN PICK", m.hex())

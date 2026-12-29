@@ -116,6 +116,8 @@ class TargetLock {
   uint64_t at_ = 0, seen_at_ = 0, next_ = 0;
 };
 constexpr uint32_t kModeEscort = 7, kModeCorruption = 16;
+// Chest Capture, Escort, Manhunt, Artifact Assault: a team comes before the character.
+inline bool team_match(uint32_t mode) { return mode == 2 || mode == kModeEscort || mode == 12 || mode == 14; }
 constexpr uint32_t kModeDeathmatch = 9, kModeEasyDeathmatch = 1;  // Wanted without a compass, on a part of the map
 constexpr uint32_t kModeAssassinate = 6;   // idGameMode
 constexpr uint32_t kModeArtifact = 14;    // Artifact Assault

@@ -248,6 +248,7 @@ bool read_teams(const std::vector<uint8_t>& blob, std::vector<Team>& out) {
       Team t;
       t.id = byte(p);
       size_t players = byte(p + 6);
+      t.leader = word(p + 1);
       if (t.id > 3 || word(p + 1) >> 22 != kClsPlayer || players > 8 || p + 7 + 4 * players > end) break;
       p += 7;
       for (size_t i = 0; i < players; i++, p += 4) t.players.push_back(word(p));
@@ -1012,6 +1013,7 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         session_clock_ = obj;
       } else if (cls == kClsGameInfo) {
         game_info_ = obj;
+        if (state_ == State::Live) state_at_ = now_;  // the next match's lobby: the same pauses as after joining
         // Joining a running match: the characters in use are part of the create.
         if (read_skins_used({m.begin() + 5, m.end()}, skins_used_)) on_skins_used(out);
         if (read_teams({m.begin() + 5, m.end()}, teams_)) on_teams();
@@ -2137,11 +2139,25 @@ bool Peer::team_skin() {
   auto is_bot = [&](uint32_t player) {
     return std::any_of(all_peers().begin(), all_peers().end(), [&](const Peer* o) { return o->player_ == player; });
   };
-  // The first pick of a team decides for all of it, so real players go first.
-  if (lobby())
+  auto mine = std::find_if(teams_.begin(), teams_.end(), [&](const Team& t) {
+    return std::find(t.players.begin(), t.players.end(), player_) != t.players.end();
+  });
+  if (mine != teams_.end() && mine->leader && mine->leader != player_) {
+    // The leader picks for the whole team, everybody else only confirms it. It may be away, so not for ever.
+    if (!picked(mine->leader)) {
+      if (now_ - team_in_ < 60000) return false;
+    } else {
+      for (auto& u : skins_used_)
+        if (std::find(u.players.begin(), u.players.end(), mine->leader) != u.players.end()) ours = u.skin;
+      if (ours != cfg_.skin) LOGI("[bot %s] wears its leader's character %02x %s", cfg_.name.c_str(), ours, character_name(ours));
+      cfg_.skin = ours;
+      return true;
+    }
+  } else if (lobby()) {
+    // We lead: humans who lead another team go first, no team may wear another's character.
     for (auto& t : teams_)
-      for (uint32_t p : t.players)
-        if (!is_bot(p) && !picked(p)) return false;
+      if (t.leader && !is_bot(t.leader) && !picked(t.leader) && now_ - team_in_ < 20000) return false;
+  }
   for (const Peer* o : all_peers())
     if (o != this && o->skin_sent_) worn(o->player_, o->cfg_.skin);
   for (auto& u : skins_used_)
@@ -2155,19 +2171,32 @@ bool Peer::team_skin() {
   return true;
 }
 
+// Bots choose a team last, so that a human can be the leader and pick the character. Not for ever: somebody may be away.
+bool Peer::humans_choosing(uint64_t now) const {
+  if (game_phase_ > 2 || now - state_at_ > 40000) return false;
+  auto no_team = [&](uint32_t player) {
+    return real_player(player) && std::none_of(teams_.begin(), teams_.end(), [&](const Team& t) {
+             return std::find(t.players.begin(), t.players.end(), player) != t.players.end();
+           });
+  };
+  return no_team(host_player_) || std::any_of(others_.begin(), others_.end(), [&](auto& o) {
+           return (o.first & 0xff) == (host_player_ & 0xff) && no_team(o.first);  // not left over from the match before
+         });
+}
+
 // The way from the lobby into the match, in the steps real players took: team, character, ready, spawn.
 void Peer::lobby_step(uint64_t now) {
   if (team_mode_ && !ready1_sent_ && !skin_sent_ && lobby() && now - state_at_ >= 1000) {
     ready1_sent_ = true;
     send_msgs({update(nsm_, 2, {0xa0, 0x00}), update(player_, 2, unhex("9406"))});
   }
-  if (team_mode_ && !team_in_ && game_info_ && !teams_.empty() && now - state_at_ >= 2000 && (!team_at_ || now - team_at_ >= 3000)) {
+  if (team_mode_ && !team_in_ && game_info_ && !teams_.empty() && !humans_choosing(now) && now - state_at_ >= 2000 && (!team_at_ || now - team_at_ >= 3000)) {
     // Count other bots that have just picked too.
     auto teams = teams_;
     for (const Peer* o : all_peers()) {
       if (o == this || !o->team_at_ || o->team_in_ || now - o->team_at_ > 3000) continue;
       auto t = std::find_if(teams.begin(), teams.end(), [&](const Team& e) { return e.id == o->team_pick_; });
-      if (t == teams.end()) teams.push_back({o->team_pick_, {}}), t = teams.end() - 1;
+      if (t == teams.end()) teams.push_back({o->team_pick_, {}, 0}), t = teams.end() - 1;
       t->players.push_back(o->player_);
     }
     team_pick_ = smaller_team(teams, host_player_);
@@ -2650,7 +2679,9 @@ void Peer::timers(uint64_t now) {
       move_mode_sent_ = true;
       send_msgs({rmc_call(0x207, player_, 17, unhex("00"))});
     }
-    if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= 2000 && (!team_mode_ || (team_in_ && now - team_in_ >= 1000)) &&
+    // A team comes first, also when the host's game opens the next match's lobby late (live: 2.4 s after our pause).
+    const uint64_t pause = team_mode_ ? 2000 : team_match(match_mode_) ? 60000 : (player_ & 0xff) != 1 && !match_mode_ ? 8000 : 2000;
+    if (cfg_.skin && !skin_sent_ && game_info_ && now - state_at_ >= pause && (!team_mode_ || (team_in_ && now - team_in_ >= 1000)) &&
         game_phase_ != 2 && game_phase_ != 3 && now - game_phase_at_ >= 1500 && (!team_mode_ || team_skin())) {
       skin_sent_ = true;
       spawn_at_ = now;

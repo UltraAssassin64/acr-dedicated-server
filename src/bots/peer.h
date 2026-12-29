@@ -67,6 +67,7 @@ bool read_skins_used(const std::vector<uint8_t>& blob, std::vector<SkinUse>& out
 struct Team {
   uint8_t id = 0;                 // 0 or 1
   std::vector<uint32_t> players;  // player handles
+  uint32_t leader = 0;            // whose character the whole team wears
 };
 bool read_teams(const std::vector<uint8_t>& blob, std::vector<Team>& out);
 // The game mode's id in the host's object about the match (class 32, ds2); 0 = this update doesn't say.
@@ -286,6 +287,7 @@ class Peer {
   bool break_ = false;          // between two rounds
   uint64_t round_at_ = 0;       // when to ask for this round's spawn point
   int round_step_ = 0;
+  bool humans_choosing(uint64_t now) const;
   bool lobby() const { return game_phase_ >= 2 && game_phase_ <= 4; }
   void on_teams();
   void lobby_step(uint64_t now);

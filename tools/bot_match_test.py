@@ -89,6 +89,7 @@ RUNS = {
     "appears where the host says": ({"MAP": "1", "NOKILL": "1", "SPAWNAT": "21 -17 0", "HOST_AT": "8,0,0"}, {"join", "spawn", "leave"}),
     "starts on its own side when the host says the other": ({"TEAM": "1", "MAP": "1", "NOKILL": "1", "SIDES": "1", "SPAWNAT": "20 17 0"}, {"join", "spawn", "leave"}),
     "goes through a team lobby and two rounds": ({"TEAM": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "picks its team before its character in the next match": ({"REMATCH": "team", "NOKILL": "1"}, {"join", "spawn"}),
     "goes on to the next match with the host": ({"REMATCH": "1", "NOKILL": "1"}, {"join", "spawn"}),
     "finds a target by itself in Assassinate": ({"FIGHT": "kill", "RUNNER": "1", "ASSASSIN": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "looks for its target without a compass, inside the walls of Deathmatch": ({"FIGHT": "kill", "RUNNER": "1", "NOCOMPASS": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -883,7 +884,12 @@ def main():
             if "USED" in env:
                 problems.update(check_slowed(log))
             if "REMATCH" in env:
-                problems.update(check_rematch(log))
+                if env["REMATCH"] == "team":
+                    picks = [mm.u16(m, 15) for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) in (102, 103)]
+                    if picks != [102, 103, 102]:  # the first match has no teams
+                        problems["should have picked a character, then a team and a character: %s" % picks] = 1
+                else:
+                    problems.update(check_rematch(log))
             if "HIDE" in env:
                 # The kind of kill says where the victim was: 0x11 = in a hiding spot.
                 kinds = [m[17 + 18] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 40]
