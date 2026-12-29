@@ -129,7 +129,7 @@ Matchmaker::Order Matchmaker::step(uint64_t now, const std::vector<PublicMatch>&
     if (!s.next_leave) s.next_leave = now + between(180000, 480000);
     return {at->id, Do::Join};
   }
-  s.next_join = 0;
+  if (now >= s.next_join) s.next_join = 0;  // later: a bot is on its way out, its place stays empty for a while
   if (all > most && settings.free_spots && at->bots > 0 && now >= s.room_until) {  // the setting changed, or players came
     s.room_until = now + 3000;
     return {at->id, Do::Leave};

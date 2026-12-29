@@ -6566,10 +6566,10 @@ void Peer::use_abilities(uint64_t now) {
       // Stuns whoever comes for us.
       if (hunter && hd > 3 && hd < 15 && crowd_.nearest(me[0], me[1], a.info->strength, now)) at = hunter, where = h;
     } else if (a.info->id == kAbilityCharge) {
-      // Straight at a pursuer, for a stun, or at a target that is too far for a blade. 7 m is what was recorded in 2 s.
+      // Straight at a pursuer, for a stun, or at a target that is too far for a blade. In 2 s a charge gets 12 m far.
       float mine[3] = {body_.x, body_.y, body_.z};
       auto clear = [&](const float* p, float d) {
-        return d > 2.5f && d < 7 && std::fabs(p[2] - body_.z) < 1 && !nav_gate_between(shut_places(), mine, p) && nav_walkable(nav_map().graph(), mine, p);
+        return d > 2.5f && d < 9 && std::fabs(p[2] - body_.z) < 1 && !nav_gate_between(shut_places(), mine, p) && nav_walkable(nav_map().graph(), mine, p);
       };
       if (hunter && clear(h, hd)) at = hunter, where = h;
       else if (hunting && !hunter && clear(t, td)) at = contract_target_, where = t;
@@ -6641,7 +6641,9 @@ void Peer::charge(uint64_t now, Ability& a, uint32_t target, const float* at) {
   LOGI("[bot %s] charges at %08x, %.1f m away", cfg_.name.c_str(), target, double(d));
 }
 
-// The recorded player began at 2 m/s and reached 6 after 0.6 s.
+// Four charges of a real player: from standing or walking 2.3 m/s after 0.2 s, 3.5 after 0.5 s, 5 to 6 after 0.8 s and
+// 7.5 to 8.3 from 1.1 s on. That is a sprint times the ability's boost of 1.3. Whoever runs already is taken to keep that.
+static const float kChargePace = 7.9f, kChargeGain = 6.5f;
 void Peer::charge_step(uint64_t now, float dt) {
   float at[3], z;
   if (!charge_for_ || !player_pos(charge_for_, at)) {
@@ -6658,7 +6660,7 @@ void Peer::charge_step(uint64_t now, float dt) {
   // It can steer a little, but not turn back.
   float dx = at[0] - body_.x, dy = at[1] - body_.y;
   if (dx * body_.fx + dy * body_.fy > 0) face(dx, dy, dt);
-  float pace = now - charge_at_ < 600 ? 2.0f : 6.0f;
+  float pace = std::min(kChargePace, std::max(1.0f, pace_) + kChargeGain * dt);
   float me[3] = {body_.x, body_.y, body_.z}, to[3] = {body_.x + body_.fx * pace * dt, body_.y + body_.fy * pace * dt, body_.z};
   if (nav_gate_between(shut_places(), me, to) || !nav_map().height(to[0], to[1], to[2], 1.2f, &z) || !nav_walkable(nav_map().graph(), me, to)) {
     charge_for_ = 0;
@@ -6667,8 +6669,8 @@ void Peer::charge_step(uint64_t now, float dt) {
   }
   body_.x = to[0], body_.y = to[1], body_.z = z;
   pace_ = pace;
-  body_.speed = kRunSpeed;
-  body_.gait = 0;
+  body_.speed = std::min(kSprintSpeed, kRunSpeed * pace / kRunPace);
+  body_.gait = pace > kRunPace + 0.3f ? 0x04 : 0x00;
 }
 
 // It only aims now: nothing is used up until it shoots.

@@ -1801,10 +1801,15 @@ static void test_matchmaker() {
 
   // Now and then a bot goes, and another one comes a while later.
   int gone = 0, came = 0;
+  uint64_t out_at = 0;  // a bot is counted for a moment longer: it gives back what the host lent it first
   for (uint64_t end = t + 30 * 60000; t < end; t += 200) {
     auto o = mm.step(t, {m}, 3);
-    if (o.what == Do::Leave) gone++, m.bots--;
-    if (o.what == Do::Join) came++, m.bots++;
+    if (out_at && t == out_at + 400) m.bots--;
+    if (o.what == Do::Leave) gone++, out_at = t;
+    if (o.what == Do::Join) {
+      CHECK(!out_at || t - out_at >= 12000);
+      came++, m.bots++;
+    }
     CHECK(m.bots >= 6 && m.bots <= 7);
   }
   CHECK(gone >= 3 && gone <= 10 && gone - came <= 1);

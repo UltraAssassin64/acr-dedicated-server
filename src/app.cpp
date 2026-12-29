@@ -85,6 +85,7 @@ struct App::Impl {
   uint64_t match_look_at = 0;
   void matchmaking_step(uint64_t now);
   void let_bot_go(const char* why);
+  std::map<uint32_t, uint64_t> bot_left;  // by pid: when it left its match
   std::string match_text() const;
   // The rules in the game settings this server hands out (the user's own file stays as it is). change() sets them; false =
   // they could not be put in and nothing changes.
@@ -415,6 +416,7 @@ void App::poll(int timeout_ms) {
                                            [&](const Impl::Retry& r) { return r.cfg.pid == pid; }),
                             d_->retries.end());
         }
+        d_->bot_left[(*it)->config().pid] = now;
         LOGI("[bot] %s is out of the match", (*it)->config().name.c_str());
         it = d_->peers.erase(it);
       } else {
@@ -671,6 +673,11 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     Account* a = ctx.store.by_pid(pid);
     if (!busy && a) free.push_back(a);
   }
+  // With more names in the roster than places, somebody else comes and not the one who has just left.
+  std::stable_sort(free.begin(), free.end(), [&](const Account* a, const Account* b) {
+    auto left = [&](const Account* x) { auto it = bot_left.find(x->pid); return it == bot_left.end() ? uint64_t(0) : it->second; };
+    return left(a) < left(b);
+  });
   for (int i = 0; i < count; i++) {
     Account* a = nullptr;
     if (i < (int)names.size()) {

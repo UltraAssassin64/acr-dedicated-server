@@ -156,7 +156,7 @@ class Peer {
   void poll(uint64_t now_ms);      // receive + timers
   void leave();                    // DELETE our objects, DISCONNECT
   bool finished() const { return state_ == State::Gone; }
-  bool leaving() const { return state_ >= State::Leaving; }
+  bool leaving() const { return leave_at_ || state_ >= State::Leaving; }  // also while it gives back what the host lent it
   bool was_in_match() const { return spawned_; }
   int humans_in_team() const;      // real players on our side; -1 = no teams (yet)
   size_t team_size() const;
