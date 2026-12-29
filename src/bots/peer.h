@@ -100,6 +100,8 @@ struct ContractList {
 ContractList read_contracts(const std::vector<uint8_t>& ds2);
 std::vector<uint8_t> transition_args(float hit_time, uint16_t kind, uint16_t b, float now_s, const std::vector<uint8_t>& tail);
 std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, uint8_t state, float now_s, uint8_t chasers);
+// NetPlayer ds2 member 20, alone: corrupted, corrupted since a round's start, in the round, the time it was clean.
+std::vector<uint8_t> infection_update(bool corrupted, bool first, bool ready, uint64_t from, uint64_t to);
 std::vector<uint8_t> bit_field_update(uint8_t v);
 int update_field(const std::vector<uint8_t>& ds2);  // which field of an object an update begins with
 const char* game_message_name(uint16_t id);
@@ -347,9 +349,16 @@ class Peer {
   void hold_border();
   // Corruption: the corrupted hunt the clean and wear the Count; who is caught joins them till the round ends
   bool corruption_ = false, corrupted_ = false;
+  struct Infection {              // what our m_infectionInfo says, and what it is made of
+    bool told = false;            // the host said itself who is corrupted
+    bool first = false, first_told = false;  // was corrupted from a round's start on
+    bool corrupted = false, ready = false;
+    uint64_t round_at = 0, from = 0, to = 0;  // when the round began here; clean from .. to, session time in ms
+  } infection_;
   uint8_t worn_ = 0;                // the character our body was last built with
   uint64_t clean_points_at_ = 0;    // the next points for being clean
   void wear(std::vector<std::vector<uint8_t>>& out);
+  void tell_infection(uint64_t now);
   void corrupt(bool on, std::vector<std::vector<uint8_t>>& out);
   // Escort: the VIPs are civilians of the host, two at a time; who hunts them tells whose they are
   bool escort_ = false;

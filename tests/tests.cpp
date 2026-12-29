@@ -366,6 +366,9 @@ static void test_bot_move() {
     // m_BitField: running and chased (the Deck), stunned (the host)
     CHECK(bit_field_update(0x86) == ::unhex("b860"));
     CHECK(bit_field_update(0x40) == ::unhex("b400"));
+    // Recorded from the host: corrupted from a round's start on, and clean until it was shot.
+    CHECK(infection_update(true, true, true, 1360542, 1360542) == ::unhex("8540404067b085000000000027b085000000000000"));
+    CHECK(infection_update(false, true, true, 1870566, 1905453) == ::unhex("8540004079a28700000000000b44c7400000000000"));
     CHECK(std::string(game_message_name(40)) == "WantsKill" && std::string(game_message_name(124)) == "AnswerSpawnPointToDuplica");
     CHECK(std::string(game_message_name(66)) == "RemoteStun" && std::string(game_message_name(70)) == "C2S_NotifyDamageKill" &&
           std::string(game_message_name(71)) == "NotifyEscape");

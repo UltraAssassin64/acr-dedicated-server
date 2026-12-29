@@ -269,7 +269,8 @@ def vip_hit(a,el):
 # and in the next one the host is the corrupted one.
 CORRUPT=os.environ.get("CORRUPT"); corrupt_step=[0]
 def side0(player): return b"\x0a"+struct.pack("<HIIIH",0x7b,0x3007,HOST,0x06400001,87)+bytes.fromhex("12000000000001")+struct.pack("<I",player)+bytes.fromhex("000000010000000000")
-CORRUPT_STEPS=[(1.0,lambda:[side0(0x05c00001)]),(4.5,lambda:[upd(0x06400001,"b01b00fabc4100000000002c04"),upd(0x06400001,"9014")]),(24.0,lambda:[upd(0x06400001,"9c0000000000000002c0b38080")]),
+def infect(on): return b"\x0a"+struct.pack("<HIIIH",0x7c,0x3007,HOST,0x05c00101,56)+bytes([on])
+CORRUPT_STEPS=[(1.0,lambda:[side0(0x05c00001)]),(4.5,lambda:[upd(0x06400001,"b01b00fabc4100000000002c04"),upd(0x06400001,"9014")]),(24.0,lambda:[upd(0x06400001,"9c0000000000000002c0b38080"),infect(0)]),
     (28.0,lambda:[side0(0x05c00001),upd(0x06400001,"9da05c180000000002c080")])]
 def corrupt_tick(el):
     while corrupt_step[0]<len(CORRUPT_STEPS) and CORRUPT_STEPS[corrupt_step[0]][0]<=el:

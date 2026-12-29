@@ -1082,10 +1082,16 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         Team side;
         // Between rounds the list of the corrupted is the next round's; in one it may be older than our own fall. Before
         // the first round it can hold everybody.
-        if (corruption_ && method == 87 && player_ && spawned_ && read_side(args, &side) && side.id == 0 && !side.players.empty()) {
+        if (corruption_ && !infection_.told && method == 87 && player_ && spawned_ && read_side(args, &side) && side.id == 0 && !side.players.empty()) {
           bool ours = std::find(side.players.begin(), side.players.end(), player_) != side.players.end();
           if (ours || break_) corrupt(ours, out);
         }
+      }
+      // S2M_SetInfected, S2M_SetInfectedAtRoundStart: the host picks between two rounds who is corrupted in the next one.
+      if ((method == 56 || method == 57) && player_ && target == player_ && (method == 57 || !args.empty())) {
+        corruption_ = infection_.told = true;
+        if (method == 57) infection_.first = true;
+        corrupt(method == 57 || args[0], out);
       }
       if (method == 124 && target == spawn_mgr_ && respawn_asked_) {
         tell_respawned(args);
@@ -1265,6 +1271,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
         // The host also changes the time a round ends while it runs (sudden death, new rules): nothing starts then.
         if (int64_t start = read_round_start(d); (team_mode_ || corruption_) && ((start >= 0 && (start == 0 || break_)) || (d[0] == 0xb0 && d.size() > 1 && d[1] == 0x1b))) {
           break_ = start == 0;
+          infection_.round_at = break_ ? 0 : now_;
+          if (!break_) infection_.from = infection_.to = 0;
           clean_points_at_ = break_ ? 0 : now_ + (start < 0 ? 8300 : 5000);
           round_at_ = break_ || (corruption_ && start < 0) ? 0 : now_ + 90;  // Corruption's first round has no second spawn
           LOGI("[bot %s] %s", cfg_.name.c_str(), break_ ? "the round is over" : "a round starts");
@@ -1291,7 +1299,8 @@ void Peer::on_message(const std::vector<uint8_t>& m, std::vector<std::vector<uin
           if (corruption_ && !break_ && spawned_ && !dead_) {
             bool hunts = false, hunted = false;
             for (auto& c : contracts_) hunts |= c.first == player_, hunted |= c.second == player_;
-            if (hunts != hunted) corrupt(hunts, out);
+            if (hunts != hunted && (hunts || !infection_.told)) corrupt(hunts, out);
+            if ((hunts || hunted) && !infection_.round_at) infection_.round_at = now_;  // joined while it runs
           }
           if (escort_)
             for (auto& v : cs.vips) {
@@ -1608,7 +1617,7 @@ void Peer::forget_match() {
   game_info_ = spawn_mgr_ = host_player_ = 0;
   game_phase_ = 0, game_phase_at_ = 0;
   team_mode_ = false, teams_.clear(), team_at_ = team_in_ = 0;
-  corruption_ = corrupted_ = false, worn_ = 0, clean_points_at_ = 0, match_mode_ = 0;
+  corruption_ = corrupted_ = false, infection_ = {}, worn_ = 0, clean_points_at_ = 0, match_mode_ = 0;
   ready1_sent_ = ready4_sent_ = host_spawned_ = break_ = false;
   round_at_ = 0, round_step_ = 0;
   skin_sent_ = card_sent_ = false, skins_used_.clear();
@@ -2277,6 +2286,21 @@ void Peer::corrupt(bool on, std::vector<std::vector<uint8_t>>& out) {
   if (!dead_ && spawned_) wear(out);
 }
 
+// m_infectionInfo: the host ends a round once every player says here that it is in the round and corrupted. It must know who
+// starts corrupted before everybody is ready: with nobody corrupted it would end the round at once.
+void Peer::tell_infection(uint64_t now) {
+  if (!corruption_ || !spawned_ || !player_) return;
+  Infection& i = infection_;
+  const bool ready = !break_ && i.round_at && now - i.round_at >= 1000;
+  const auto ms = uint64_t(double(session_time(now)) * 1000);
+  if (ready && !i.from) i.from = ms;
+  bool over = false;  // no longer clean: told when we fall, corrupted only once we are back
+  if (i.from && !i.to && (corrupted_ || dead_ || !ready)) i.to = ready && !i.ready ? i.from : ms, over = true;
+  if (!over && ready == i.ready && corrupted_ == i.corrupted && i.first == i.first_told) return;
+  i.ready = ready, i.corrupted = corrupted_, i.first_told = i.first;
+  send_msgs({update(player_, 2, infection_update(corrupted_, i.first, ready, i.from, i.to))});
+}
+
 void Peer::wear(std::vector<std::vector<uint8_t>>& out) {
   uint8_t skin = corrupted_ || !cfg_.skin ? kCount : cfg_.skin;
   if (skin == worn_) return;
@@ -2839,6 +2863,16 @@ std::vector<uint8_t> escape_args(uint32_t chaser, uint32_t prey, uint8_t kind, u
 }
 
 // ds2 update holding m_BitField alone: bits 1 011 (member 2), then the byte.
+std::vector<uint8_t> infection_update(bool corrupted, bool first, bool ready, uint64_t from, uint64_t to) {
+  std::vector<uint8_t> v{corrupted, first, ready};
+  for (uint64_t t : {from, to})
+    for (int i = 0; i < 8; i++) v.push_back(uint8_t(t >> 8 * i));
+  // 1, then the skip code for member 20: ten bits, so everything after them is two bits further on.
+  std::vector<uint8_t> out{0x85, 0x40};
+  for (uint8_t b : v) out.back() |= b >> 2, out.push_back(uint8_t(b << 6));
+  return out;
+}
+
 std::vector<uint8_t> bit_field_update(uint8_t v) { return {uint8_t(0xb0 | v >> 4), uint8_t(v << 4)}; }
 
 // WantsKill (RMC 40) args: {u32 victim, u16 length, f32 time, u32, u32, u32 flags, ...}. Flag bit 27 is set for a
@@ -6952,6 +6986,7 @@ void Peer::ability_timers(uint64_t now) {
       out.push_back(rmc_call(0x207, player_, 31, knife_slow_args(0)));
     }
   }
+  tell_infection(now);
   if (corruption_ && clean_points_at_ && now >= clean_points_at_) {
     if (!corrupted_ && !dead_ && !break_ && spawned_)
       send_msgs({rmc_call(0x3007, game_info_, 75, survivor_args(player_, session_time(now)))});

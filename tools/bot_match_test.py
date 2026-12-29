@@ -929,6 +929,13 @@ def main():
                 points = [ms for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 75 and m[23] == 0x2a]
                 asked = [struct.unpack_from("<6I", m, 17)[2:4] for _, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 122]
                 own = worn[0][1] if worn else 0x3f
+                # What the host ends a round by: (corrupted, in the round), and since when it was clean.
+                told = [int.from_bytes(m[6:], "big") >> 6 for _, who, m in log
+                        if who == "R" and m[0] == 2 and mm.u32(m, 1) == 0x05c00101 and m[5] == 2 and m[6] == 0x85 and m[7] >> 6 == 1]
+                told = [(t & (1 << 152) - 1).to_bytes(19, "big") for t in told]
+                state = [(t[0], t[2]) for t in told]
+                if state != [(0, 1), (0, 1), (1, 1), (0, 0), (0, 1)] or not 0 < mm.u32(told[1], 3) < mm.u32(told[1], 11):
+                    problems["told the host about being corrupted: %s" % [t.hex() for t in told]] = 1
                 if [w[1] for w in worn] != [own, 0x3f, own] or own == 0x3f:
                     problems["should have worn its own character, the Count, its own again: %s" % worn] = 1
                 elif not points or any(worn[1][0] < ms < worn[2][0] + 4900 for ms in points):
