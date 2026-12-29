@@ -979,6 +979,11 @@ static void test_levels() {
     cut.replace(cut.find("-1 20 41 20"), 11, "-1 21 41 21");
     NavMap edge;
     CHECK(edge.parse(cut + "mark dmspawn 1 10 10 6\nmark dmspawn 2 9 20.8 6\n") && edge.limit_deathmatch() && !edge.outside(here) && edge.outside(there));
+    // On one triangle, 0.5 m before that wall and 0.5 m behind it.
+    const float before[3] = {9, 20.5f, 6}, behind[3] = {9, 21.5f, 6};
+    CHECK(!edge.outside(before) && edge.outside(behind) && edge.leaves(before, behind));
+    std::vector<float> way;
+    CHECK(edge.walk_route(here, before, way, &edge.limits()) && !edge.walk_route(here, behind, way, &edge.limits()));
     // The other modes keep to the ordinary walls.
     NavMap wanted;
     CHECK(wanted.parse(flat + "wall mode 20 -1 20 41 8.00 25.70\n") && wanted.limit_ordinary(there) && wanted.in_play() == 100);

@@ -541,7 +541,7 @@ bool NavMap::on_main(float x, float y, float z) const {
 }
 
 bool NavMap::limit_deathmatch(const float* seen) {
-  w_.off.clear(), limits_.clear();
+  w_.off.clear(), limits_.clear(), w_.walls = false;
   if (!g_) return false;
   auto& from = marks("dmspawn");
   auto walls = walls_.find("dm");
@@ -551,7 +551,7 @@ bool NavMap::limit_deathmatch(const float* seen) {
 }
 
 bool NavMap::limit_ordinary(const float* seen) {
-  w_.off.clear(), limits_.clear();
+  w_.off.clear(), limits_.clear(), w_.walls = false;
   auto walls = walls_.find("mode");
   return g_ && walls != walls_.end() && fill(walls->second, {}, seen, size_t(g_->tris) - 1);
 }
@@ -591,14 +591,24 @@ bool NavMap::fill(const std::vector<NavShut>& walls, const std::vector<Hay>& fro
     LOGW("[nav] %s: %zu invisible walls leave %zu of %d triangles in play, so they are left out", path_.c_str(), shut.size(), in, g_->tris);
     return false;
   }
-  w_.off = std::move(off), limits_ = std::move(shut);
+  w_.off = std::move(off), limits_ = std::move(shut), w_.walls = true;
   return true;
 }
 
 bool NavMap::outside(const float* p) const {
   if (!g_ || int(w_.off.size()) != g_->tris) return false;
   const int t = nav_locate(g_.get(), p[0], p[1], p[2], 2.5f, true);
-  return t >= 0 && w_.off[size_t(t)];
+  if (t < 0) return false;
+  if (limits_.empty()) return w_.off[size_t(t)];
+  // A wall can cut a triangle: which side of it is p on? In play is who has no wall between them and ground in play.
+  auto open = [&](int v) { return !w_.off[size_t(v)] && !nav_shut(&limits_, p, &g_->c[size_t(v) * 3]); };
+  if (!w_.off[size_t(t)]) return !open(t);
+  auto walk = [&](int u, auto&& what) {
+    for (int j = g_->ofs[size_t(u)]; j < g_->ofs[size_t(u) + 1]; j++)
+      if (g_->kind[size_t(j)] != 2 && what(g_->nb[size_t(j)])) return true;
+    return false;
+  };
+  return !walk(t, [&](int v) { return open(v) || walk(v, open); });
 }
 
 bool NavMap::leaves(const float* a, const float* b) const { return outside(b) && !outside(a); }
@@ -621,7 +631,7 @@ size_t NavMap::in_play() const {
 }
 
 void NavMap::limit(const PlayArea& area) {
-  w_.off.clear(), limits_.clear();
+  w_.off.clear(), limits_.clear(), w_.walls = false;
   if (!g_ || !area.known()) return;
   w_.off.resize(g_->tris);
   for (int t = 0; t < g_->tris; t++) w_.off[t] = !area.has(g_->c[t * 3], g_->c[t * 3 + 1]);

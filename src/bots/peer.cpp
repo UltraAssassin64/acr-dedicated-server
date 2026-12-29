@@ -3042,6 +3042,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
     leaping_ = false, hop_.reset(), hop_air_ = hop_beam_ = false;
   }
   if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
+  if (climbing_ || leaping_) aloft_at_ = now;
   if (dead_ || stun_step_ || getting_up(now)) {
     stand();
   } else if (nav) {
@@ -3919,7 +3920,8 @@ void Peer::face(float dx, float dy, float dt) {
 // Who runs doesn't stop dead: a step or two more, or the others' games let the body go on by themselves and turn it round to
 // walk back to where it stopped.
 void Peer::coast(float pace, float fx, float fy, float dt) {
-  if (!on_nav_ || busy_hitting(now_) || climbing_ || leaping_ || hide_step_ || stun_step_ || gun_step_ || charge_at_ || teleport_step_ || out_of_action(now_)) return;
+  if (!on_nav_ || busy_hitting(now_) || climbing_ || leaping_ || hide_step_ || stun_step_ || gun_step_ || charge_at_ || teleport_step_ || out_of_action(now_) ||
+      top_pace(now_) <= 0 || (throwing(now_) && !throw_knives_)) return;  // an animation stops the body at once
   const float v = std::max(0.0f, pace - 9.0f * dt), s = v * dt;
   if (v < 0.4f) return;
   const float me[3] = {body_.x, body_.y, body_.z}, on[3] = {me[0] + fx * s, me[1] + fy * s, me[2]}, ahead[3] = {me[0] + fx * (s + 0.4f), me[1] + fy * (s + 0.4f), me[2]};
@@ -5788,7 +5790,7 @@ void Peer::consider_spots(uint64_t now) {
       h.considered = true;
       if (!roll(my_skill().check)) continue;
       for (auto& s : hiding_spots(spot_dir_))
-        if (far_from(s, q[0], q[1]) < 1.5f) pick = &s;
+        if (far_from(s, q[0], q[1]) < 1.5f && in_play(s)) pick = &s;
     }
   }
   if (!pick && player_pos(contract_target_, q)) {
@@ -5802,7 +5804,7 @@ void Peer::consider_spots(uint64_t now) {
       // Any known spot nearby will do: the bot doesn't know which one.
       std::vector<const HidingSpot*> near;
       for (auto& s : hiding_spots(spot_dir_))
-        if (far_from(s, body_.x, body_.y) < 20) near.push_back(&s);
+        if (far_from(s, body_.x, body_.y) < 20 && in_play(s)) near.push_back(&s);
       seed_ = seed_ * 1103515245u + 12345u;
       if (!near.empty()) pick = near[(seed_ >> 16) % near.size()];
     }
@@ -5817,13 +5819,19 @@ void Peer::consider_spots(uint64_t now) {
   LOGI("[bot %s] checks the hiding spot at %.1f %.1f", cfg_.name.c_str(), check_.x, check_.y);
 }
 
+// Not beyond the border: some hay stands right behind it.
+bool Peer::in_play(const HidingSpot& s) const {
+  const float at[3] = {s.x, s.y, s.z};
+  return !nav_map().outside(at);
+}
+
 // Chased: heads for a hiding spot it reaches well before whoever is after it.
 bool Peer::nav_hide(const float* from) {
   const HidingSpot* best = nullptr;
   float top = 40;
   for (auto& s : hiding_spots(spot_dir_)) {
     float d = far_from(s, body_.x, body_.y);
-    if (d < 5 || d > top || d + 8 > far_from(s, from[0], from[1])) continue;
+    if (d < 5 || d > top || d + 8 > far_from(s, from[0], from[1]) || !in_play(s)) continue;
     bool taken = false;
     float p[3];
     for (auto& h : hidden_) taken |= player_pos(h.first, p) && far_from(s, p[0], p[1]) < 1.5f;
@@ -6008,7 +6016,7 @@ void Peer::pick_finish(uint64_t now) {
     finish_ = 0;
     route_.clear(), route_i_ = 0, goal_at_ = 0;
   }
-  if (!attacks() || !contracts_ok_ || strike_at_ || now < poison_until_ || now < dazzled_until_ || now - respawned_at_ < 4000) return;
+  if (!attacks() || !contracts_ok_ || strike_at_ || now < poison_until_ || now < dazzled_until_ || now - respawned_at_ < 4000 || recovering(now)) return;
   for (auto& e : fallen_) {
     Fallen& f = e.second;
     if (f.considered || f.killer == player_ || now >= f.until || now - f.at < 700) continue;  // 0.7 s to see it
@@ -6082,7 +6090,7 @@ void Peer::revive(uint64_t now) {
 bool Peer::grab_kill(uint64_t now) {
   float at[3], h;
   uint32_t t = contract_target_;
-  if (!attacks() || muted(now) || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
+  if (!attacks() || muted(now) || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 8000 || (hit_at_ && now - hit_at_ < 5000) || recovering(now)) return false;
   if (auto d = down_until_.find(t); d != down_until_.end() && now < d->second) return false;
   if (!player_pos(t, at)) return false;
   for (const Peer* o : all_peers())
@@ -6121,7 +6129,7 @@ bool Peer::grab_kill(uint64_t now) {
 bool Peer::drop_kill(uint64_t now) {
   float at[3], h;
   uint32_t t = contract_target_;
-  if ((climbing_ && !climb_ground_) || !attacks() || muted(now) || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < 5000)) return false;
+  if ((climbing_ && !climb_ground_) || !attacks() || muted(now) || !contracts_ok_ || !t || hidden_.count(t) || now - respawned_at_ < 8000 || (hit_at_ && now - hit_at_ < 5000) || recovering(now)) return false;
   if (auto d = down_until_.find(t); d != down_until_.end() && now < d->second) return false;
   if (!player_pos(t, at)) return false;
   for (const Peer* o : all_peers())
@@ -6372,7 +6380,8 @@ void Peer::fight(uint64_t now) {
     std::copy(at, at + 3, best);
   }
   // Not right after our own spawn or last attack.
-  if (now - spawned_at_ < 8000 || now - respawned_at_ < 4000 || (hit_at_ && now - hit_at_ < (stun ? 2500 : 5000)) || (now < poison_until_ && !stun))
+  if (now - spawned_at_ < 8000 || now - respawned_at_ < (stun ? 4000 : 8000) || (hit_at_ && now - hit_at_ < (stun ? 2500 : 5000)) || (now < poison_until_ && !stun) ||
+      recovering(now, stun) || just_landed(now))
     victim = 0;
   if (!victim) {
     strike_at_ = 0;
@@ -6427,7 +6436,7 @@ void Peer::use_abilities(uint64_t now) {
   for (int i = 0; i < 2; i++) abilities_[i].info = ability_info(cfg_.loadout->abilities[i], cfg_.craft);
   if (!attacks() || my_skill().abilities <= 0 || !spawned_ || dead_ || stun_step_ || hide_step_ || leaping_ || climbing_ || !placed_ ||
       !contracts_ok_ || cfg_.pose != 0 || muted(now) || gun_step_ || charge_at_ || throwing(now) || out_of_action(now) || now < dazzled_until_ || busy_hitting(now) ||
-      now - spawned_at_ < 8000 || now - respawned_at_ < 4000)
+      now - spawned_at_ < 8000 || now - respawned_at_ < 8000 || recovering(now) || just_landed(now))
     return;
   float me[2] = {body_.x, body_.y};
   // The pursuer we know of (open chase, or noticed), else the target.
@@ -6607,6 +6616,7 @@ void Peer::gun_timer(uint64_t now) {
     bool there = gun_victim_ == contract_target_ && !hidden_.count(gun_victim_) && (down == down_until_.end() || now >= down->second) && player_pos(gun_victim_, p) &&
                  std::fabs(p[2] - body_.z) < 3 && std::hypot(p[0] - body_.x, p[1] - body_.y) < a->info->strength + 3 && in_view(p);
     if (!there || muted(now) || chaser_ || now < dazzled_until_ || now < coming_until_) {
+      if (now - gun_at_ < 600) return;  // nobody lowers it sooner
       gun_step_ = 0;
       declined_[kAbilityGun] = now + 3000;
       send_msgs({transition(3, session_time(now), gun_lost_state()), transition(5, session_time(now), gun_away_state())});
@@ -6950,7 +6960,7 @@ void Peer::ability_timers(uint64_t now) {
     }
   }
   bool down = dead_ || stun_step_;
-  if (knife_step_ && down) knife_step_ = 0;
+  if (knife_step_ && (down || (knifed_step_ && knifed_at_ >= throw_at_))) knife_step_ = 0;
   if (knife_step_ == 1 && now - throw_at_ >= 110) {
     knife_step_ = 2;
     out.push_back(transition(2, session_time(now), {0x04, 0x54, 0x15}));

@@ -458,7 +458,7 @@ class Peer {
   int stun_step_ = 0;
   // The end of a stun: the game still plays a second of getting up, and calls off a hit from somebody who does.
   uint64_t got_up_at_ = 0;
-  bool getting_up(uint64_t now) const { return got_up_at_ && now - got_up_at_ < 1200; }
+  bool getting_up(uint64_t now) const { return got_up_at_ && now - got_up_at_ < 1800; }
   static constexpr int kBodyLeft = 4;  // death_step_ from which the others fade the dead body out
   int death_step_ = 0, post_respawn_step_ = 0, respawns_ = 0;
   uint32_t spawn_requests_ = 0;
@@ -630,6 +630,14 @@ class Peer {
   void on_knives(uint32_t user, float seconds);
   void on_cloud(uint32_t obj, const Cloud& c);
   bool throwing(uint64_t now) const { return throw_at_ && now - throw_at_ < (throw_knives_ ? 900 : 1000); }
+  // The animation of what happened last still has the body: no attack and no ability yet, however free the legs are. Real
+  // players never attacked sooner after a hit by knives (3.05 s) or a throw (2.8 s); a stun in need comes a bit earlier.
+  bool recovering(uint64_t now, bool stun = false) const {
+    return getting_up(now) || (knifed_step_ && now - knifed_at_ < std::min<uint64_t>(3000, knifed_ms_ + 200)) ||
+           (throw_at_ && now - throw_at_ < (stun ? 1500 : 2500));
+  }
+  uint64_t aloft_at_ = 0;  // last on a climb or jump
+  bool just_landed(uint64_t now) const { return aloft_at_ && now - aloft_at_ < 800; }
   bool out_of_action(uint64_t now) const { return now < dazed_until_ || break_; }
   // climbing and freerunning
   static bool climb_, learn_climbs_;
@@ -696,6 +704,7 @@ class Peer {
   void on_hide_move(uint32_t player, const std::vector<uint8_t>& args);
   void consider_spots(uint64_t now);
   void jump_in(uint64_t now);
+  bool in_play(const HidingSpot& s) const;
   bool nav_hide(const float* from);       // away from `from`, to a spot it can jump into
   bool hiding_ = false;                   // on the way to check_ to hide there
   bool tucked_ = false;                   // in there to hide, not to look

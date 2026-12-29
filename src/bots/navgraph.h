@@ -87,6 +87,7 @@ struct NavAStar {  // search buffers (one per thread that plans)
   std::vector<int> came, came_j;
   std::vector<uint32_t> stamp;
   std::vector<uint8_t> off;  // 1 per triangle that isn't in play (Deathmatch); empty = the whole map is
+  bool walls = false;        // walls bound it, so the triangles they cut are partly in play: `shut` has them
   uint32_t cur = 0;
 };
 
@@ -815,7 +816,8 @@ inline bool nav_route(const NavGraph* g, NavAStar& w, const float* s, const floa
   };
   // Out of the part in play no way leads, only back in.
   const bool limited = static_cast<int>(w.off.size()) == n;
-  auto closed = [&](int from, int to) { return limited && w.off[to] && !w.off[from]; };
+  // A goal on a triangle that the border cuts is fine: the last step is checked against the walls themselves.
+  auto closed = [&](int from, int to) { return limited && w.off[to] && !w.off[from] && !(to == z && w.walls && shut); };
   typedef std::pair<float, int> QE;
   std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
   w.stamp[a] = cur; w.gs[a] = 0; w.came[a] = -1; w.came_j[a] = -1;
