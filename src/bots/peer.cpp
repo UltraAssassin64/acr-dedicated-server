@@ -4021,6 +4021,9 @@ void Peer::coast(float pace, float fx, float fy, float dt) {
   const float v = std::max(0.0f, pace - 9.0f * dt), s = v * dt;
   if (v < 0.4f) return;
   const float me[3] = {body_.x, body_.y, body_.z}, on[3] = {me[0] + fx * s, me[1] + fy * s, me[2]}, ahead[3] = {me[0] + fx * (s + 0.4f), me[1] + fy * (s + 0.4f), me[2]};
+  // The navmesh may lead through a wall, and a wall is often why it stops at all.
+  const float chest[3] = {me[0], me[1], me[2] + 1.1f}, beyond[3] = {ahead[0], ahead[1], ahead[2] + 1.1f};
+  if (nav_map().blocked(chest, beyond)) return;
   float h;
   if (!nav_walkable(nav_map().graph(), me, ahead, 0.2f) || nav_shut_any(me, ahead) || !nav_map().height(on[0], on[1], on[2], 0.6f, &h)) return;
   auto close = [&](float x, float y) { return std::hypot(x - on[0], y - on[1]) < 0.9f && (x - me[0]) * fx + (y - me[1]) * fy > 0; };
