@@ -555,7 +555,7 @@ def check_abilities(log, env):
             steps = [(ms, a[6], a[12:15].hex()) for ms, a in calls(21) if a[12:15].hex() in ("044107", "045427", "040901")]
             if not shots or len(shots) != len(on) or any(not 30 <= b - a <= 200 for a, b in zip(shots, on)):
                 out["should have shot its target: %s, %s" % (uses, shots)] = 1
-            elif not any([s[1:] for s in steps[i:i + 3]] == [(0, "044107"), (3, "045427"), (5, "040901")] and
+            elif not any([s[1:] for s in steps[i:i + 3]] == [(1, "044107"), (3, "045427"), (5, "040901")] and
                          2500 < steps[i + 1][0] - steps[i][0] < 3000 and 1900 < steps[i + 2][0] - steps[i + 1][0] < 2200 for i in range(len(steps))):
                 out["the shot's moves aren't the recorded ones: %s" % steps] = 1
         elif env["SET"] == "silencer":

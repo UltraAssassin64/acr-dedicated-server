@@ -6652,7 +6652,7 @@ void Peer::aim_gun(uint64_t now, uint32_t target, const float* at) {
   aim_until_ = strike_at_ = 0;
   gun_step_ = 1, gun_at_ = now, gun_victim_ = target;
   route_.clear(), route_i_ = 0, goal_at_ = 0;
-  send_msgs({transition(0, session_time(now), gun_aim_state(target))});
+  send_msgs({transition(1, session_time(now), gun_aim_state(target))});
   LOGI("[bot %s] aims the hidden gun at %08x, %.1f m away", cfg_.name.c_str(), target, double(std::hypot(at[0] - body_.x, at[1] - body_.y)));
 }
 
@@ -6695,12 +6695,13 @@ void Peer::gun_timer(uint64_t now) {
     gun_step_ = 2, gun_at_ = now;
     a->ready_at = now + cooldown_ms(*a->info);
     a->off_at = now + 67 + a->info->on_ms;
-    send_msgs({rmc_call(0x207, player_, 40, shot_args(gun_victim_, session_time(now), me, at, fx, fy))});
+    // The shot's move goes out with the hit, as from a player who isn't the host.
+    send_msgs({rmc_call(0x207, player_, 40, shot_args(gun_victim_, session_time(now), me, at, fx, fy)),
+               transition(3, session_time(now), gun_shot_state(gun_victim_, {hit_to_[0], hit_to_[1], hit_to_[2] + 1.53f}))});
     LOGI("[bot %s] shoots %08x from %.1f m", cfg_.name.c_str(), gun_victim_, double(std::hypot(at.x - me.x, at.y - me.y)));
   } else if (gun_step_ == 2 && now - gun_at_ >= 67) {
     gun_step_ = 3;
-    send_msgs({transition(3, session_time(gun_at_), gun_shot_state(gun_victim_, {hit_to_[0], hit_to_[1], hit_to_[2] + 1.53f})),
-               rmc_call(0x807, sound_, 128, ability_sound_args(kGunSound, player_)),
+    send_msgs({rmc_call(0x807, sound_, 128, ability_sound_args(kGunSound, player_)),
                rmc_call(0x587, ability_mgr_, 129, ability_args(kAbilityGun, true, player_, {}, cfg_.craft))});
   } else if (gun_step_ == 3 && now - gun_at_ >= 2066) {
     gun_step_ = 0;

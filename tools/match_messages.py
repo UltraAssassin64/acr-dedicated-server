@@ -418,6 +418,12 @@ def check(log, station, profile):
                     continue
         if who != "R":
             continue
+        if m[0] == 10 and u16(m, 15) == 21 and len(m) >= 29:
+            # The game reads {state, move} for type 0, one more byte for 2 and 4, and what the move needs (whom, where) only
+            # for 1, 3 and 5. With the wrong type it drops the rest, and the body stands there without the move.
+            size, kind, tail = u16(m, 21), m[23], m[29:]
+            if size != 6 + len(tail) or not {0: len(tail) == 2, 2: len(tail) == 3, 4: len(tail) == 3, 1: len(tail) > 2, 3: len(tail) > 3, 5: len(tail) > 3}.get(kind):
+                problems["S2C_Transition %s doesn't fit type %d" % (tail.hex(), kind)] += 1
         e = side.event(m)
         if not e:
             continue
