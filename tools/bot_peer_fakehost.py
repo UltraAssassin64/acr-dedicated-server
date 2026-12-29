@@ -95,7 +95,7 @@ hunted=[False]
 # FIGHT=kill: the bot's target stands still. stun: a pursuer runs at the bot. calm: a pursuer strolls up to it, blended.
 # MANY=1: it gets contracts on two others too, who aren't there, as in Manhunt. POISON=1: a player poisons the bot at 14 s, which works 6.5 s later. RUNNER=1: that target runs. USED=1: a player throws knives at the bot at 14 s, a smoke bomb at 21 s and leaves a
 # tripwire bomb at its feet at 28 s. CLOSURE=1: the host shuts the breakers with that ability, not by passing them.
-RUNNER=os.environ.get("RUNNER"); used=[0]
+RUNNER=os.environ.get("RUNNER"); used=[0]; dodge=[0.0]
 KEEP=float(os.environ.get("KEEP","1.5"))  # how close a pursuer comes
 FINISH=os.environ.get("FINISH"); finish_at=[0]; body_done=[0]
 FIGHT=os.environ.get("FIGHT"); fight_pos=[0.0,0.0]; verdicts=[]; poisoned=[]
@@ -365,6 +365,7 @@ def handle(m):
             print("TEAM PICK", m[17:].hex(), "in step", team_step[0])
             if REMATCH=="team": rematch_team(m)
             if team_step[0]==1: gi(team_list(*TEAMS,(m[21],0x05c00101))); team_step[0]=2
+        elif meth==128 and os.environ.get("DODGE") and m[17:19]==b"\x08\0": print("THE HOST GETS AWAY"); dodge[0]=time.time()
         elif meth==102:
             print("SKIN PICK", m.hex())
             if TEAM and not team_step[2]: print("TOO EARLY")
@@ -540,6 +541,7 @@ while time.time()<t_end:
                 rsend(bytes.fromhex("0a7700073000000100c000010040065a00")+struct.pack("<IIfHfII",0x05c00201,0x05c00001,el+100.4,43,el+100,0,0)+bytes.fromhex("01000800109800000000")
                       +struct.pack("<6h",int(hosts_help[1][0]*100),int(hosts_help[1][1]*100)+150,0,int(hosts_help[1][0]*100),int(hosts_help[1][1]*100),0)+bytes.fromhex("ff8100000000000100")+b"\x01")
             pos=(*hosts_help[1],0.0)
+        if time.time()-dodge[0]<3: pos=(pos[0],pos[1],pos[2]+20)
         rsend(b"\x02"+struct.pack("<I",0x05c00001)+b"\x01"+ds1_pos(pos[0],pos[1],-(100+el) if 0<time.time()-stunned[0]<2 else 100+el,pos[2]))
         if ABILITY_MGR!=0x07800001 and not mgr_told[0]:  # its empty list, as after a next match
             mgr_told[0]=True; rsend(b"\x02"+struct.pack("<I",ABILITY_MGR)+b"\x02"+bytes.fromhex("c0400000"))

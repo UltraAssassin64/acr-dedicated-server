@@ -641,7 +641,8 @@ class Peer {
   // Our charge: when it began, and whom it is for (0 = it has hit or failed).
   uint64_t charge_at_ = 0;
   uint32_t charge_for_ = 0;
-  bool charge_stun_ = false;
+  bool charge_stun_ = false, charge_hit_ = false;
+  void end_charge(uint64_t now);
   void charge(uint64_t now, Ability& a, uint32_t target, const float* at);
   void charge_step(uint64_t now, float dt);
   std::map<uint32_t, bool> disguised_;    // players in a disguise now -> we fell for it

@@ -83,6 +83,7 @@ RUNS = {
     "sends a decoy to its pursuer": ({"FIGHT": "stun", "SET": "illusionist", "CIVILIANS": "grid", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends a bodyguard at its pursuer": ({"FIGHT": "stun", "SET": "guarded", "CIVILIANS": "grid", "KEEP": "10", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "charges at its target": ({"FIGHT": "kill", "SET": "vanguard", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "charges at its target and misses": ({"FIGHT": "kill", "SET": "vanguard", "DODGE": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "runs after its target's decoy first": ({"FIGHT": "kill", "DECOYED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted, can't kill until it is over": ({"FIGHT": "kill", "MUTED": "1", "SET": "beginner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "muted for less long with the Resilience perk": ({"FIGHT": "kill", "MUTED": "1", "SET": "runner", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -566,7 +567,11 @@ def check_abilities(log, env):
             on = [ms for ms, ability in ons if ability == 2364408419]
             off = [ms for ms, on_, ability in uses if not on_ and ability == 2364408419]
             hits = [ms for ms, a in calls(40) if a[20:24] == b"\x01\x80\x10\x92"]
-            if not on or not hits or not 0 <= hits[0] - on[0] < 2000 or not off or not 1900 < off[0] - on[0] < 2200:
+            ends = [ms for ms, a in calls(21) if a[6] == 0 and a[12:].hex() == "0405"]
+            if "DODGE" in env:
+                if not on or len(off) < 1 or any(not any(abs(e - o) < 200 for e in ends) for o in off):
+                    out["a charge that misses should end with 0405: %s, %s" % (uses, ends)] = 1
+            elif not on or not hits or not 0 <= hits[0] - on[0] < 2000 or not off or not 1900 < off[0] - on[0] < 2200:
                 out["should have killed its target with a charge: %s, %s" % (uses, hits)] = 1
         elif env["SET"] in ("illusionist", "guarded"):
             sent = [(ms, mm.u32(a, 6)) for ms, a in calls(129) if a[:6].hex() == "08000101c005"]

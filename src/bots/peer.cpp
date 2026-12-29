@@ -3124,7 +3124,8 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   }
   if (dead_ || stun_step_) climbing_.reset(), climb_next_.reset();
   if (climbing_ || leaping_) aloft_at_ = now;
-  if (dead_ || stun_step_ || getting_up(now)) {
+  // For about 1.8 s after a respawn the player's game may still draw it where it appeared, and would let it run on the spot.
+  if (dead_ || stun_step_ || getting_up(now) || (respawned_at_ && now - respawned_at_ < 1800)) {
     stand();
   } else if (nav) {
     const float pace = pace_, fx = body_.fx, fy = body_.fy, x = body_.x, y = body_.y;
@@ -6631,7 +6632,7 @@ void Peer::charge(uint64_t now, Ability& a, uint32_t target, const float* at) {
   float dx = at[0] - body_.x, dy = at[1] - body_.y, d = std::hypot(dx, dy);
   aim_until_ = strike_at_ = 0;
   if (d > 0.1f) body_.fx = dx / d, body_.fy = dy / d;
-  charge_at_ = now, charge_for_ = target, charge_stun_ = target != contract_target_;
+  charge_at_ = now, charge_for_ = target, charge_stun_ = target != contract_target_, charge_hit_ = false;
   a.ready_at = now + cooldown_ms(*a.info);
   a.off_at = now + a.info->on_ms;
   route_.clear(), route_i_ = 0, goal_at_ = 0;
@@ -6641,18 +6642,30 @@ void Peer::charge(uint64_t now, Ability& a, uint32_t target, const float* at) {
   LOGI("[bot %s] charges at %08x, %.1f m away", cfg_.name.c_str(), target, double(d));
 }
 
+// Up against a wall, or nobody left to run at.
+void Peer::end_charge(uint64_t now) {
+  charge_for_ = 0;
+  for (auto& a : abilities_)
+    if (a.off_at && a.info->id == kAbilityCharge) a.off_at = now;
+  stand();
+}
+
 // Four charges of a real player: from standing or walking 2.3 m/s after 0.2 s, 3.5 after 0.5 s, 5 to 6 after 0.8 s and
 // 7.5 to 8.3 from 1.1 s on. That is a sprint times the ability's boost of 1.3. Whoever runs already is taken to keep that.
 static const float kChargePace = 7.9f, kChargeGain = 6.5f;
 void Peer::charge_step(uint64_t now, float dt) {
   float at[3], z;
-  if (!charge_for_ || !player_pos(charge_for_, at)) {
+  if (charge_hit_ || !charge_for_) {
     stand();
+    return;
+  }
+  if (!player_pos(charge_for_, at)) {
+    end_charge(now);
     return;
   }
   if (can_hit(charge_for_, now, 2.0f, at, charge_stun_)) {
     uint32_t victim = charge_for_;
-    charge_for_ = 0;
+    charge_for_ = 0, charge_hit_ = true;
     hit(now, victim, at, charge_stun_, 0, true);
     if (charge_stun_) suspects_.erase(victim), noticed_.erase(victim);
     return;
@@ -6663,8 +6676,7 @@ void Peer::charge_step(uint64_t now, float dt) {
   float pace = std::min(kChargePace, std::max(1.0f, pace_) + kChargeGain * dt);
   float me[3] = {body_.x, body_.y, body_.z}, to[3] = {body_.x + body_.fx * pace * dt, body_.y + body_.fy * pace * dt, body_.z};
   if (nav_gate_between(shut_places(), me, to) || !nav_map().height(to[0], to[1], to[2], 1.2f, &z) || !nav_walkable(nav_map().graph(), me, to)) {
-    charge_for_ = 0;
-    stand();
+    end_charge(now);
     return;
   }
   body_.x = to[0], body_.y = to[1], body_.z = z;
@@ -7030,6 +7042,8 @@ void Peer::ability_timers(uint64_t now) {
     if (a.off_at && now >= a.off_at) {
       a.off_at = 0;
       if (charges) {
+        // Without a hit nothing else ends its animation: the body would go on in it, running on the spot.
+        if (!charge_hit_ && !dead_ && !stun_step_) out.push_back(transition(0, session_time(now), {0x04, 0x05}));
         charge_at_ = 0, charge_for_ = 0;
         out.push_back(rmc_call(0x807, sound_, 128, ability_sound_args(kChargeOverSound, player_)));
       }
