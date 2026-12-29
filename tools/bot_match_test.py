@@ -104,6 +104,7 @@ RUNS = {
     "takes the artifact that all are after and holds it": ({"PRIZE": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "sends its dropped artifact home, then steals the enemy's": ({"TEAM": "1", "ARTIFACT": "dropped", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "steals the enemy's artifact and takes it home": ({"TEAM": "1", "ARTIFACT": "1", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
+    "takes the artifact to a circle beside the navmesh": ({"TEAM": "1", "ARTIFACT": "offmesh", "MAP": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "wears the character of its team": ({"TEAM": "mate", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "focus: at once after the real player among several": ({"FIGHT": "kill", "MANY": "1", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
     "focus: stuns even a well hidden pursuer": ({"FIGHT": "calm", "FOCUS": "1", "NOKILL": "1"}, {"join", "spawn", "leave"}),
@@ -352,7 +353,7 @@ LEDGE_CLIMB = SAVED_CLIMB.replace("at 2000", "at 4000").replace(" 2500 ", " 5000
 
 def run(server, tmp, n, env, out):
     # It may have to walk to the climb first; or it waits at a closed breaker and then stands about for a while.
-    longer = 25 if env.get("ARTIFACT") == "dropped" else 12 if "ARTIFACT" in env or env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or "NOCOMPASS" in env or "ABOVE" in env or env.get("BREAKERS") == "shut" else 0
+    longer = 25 if env.get("ARTIFACT") in ("dropped", "offmesh") else 12 if "ARTIFACT" in env or env.get("ESCORT") == "kill" or "CLIMBER" in env or "SAVED" in env or "STREAK" in env or "NOCOMPASS" in env or "ABOVE" in env or env.get("BREAKERS") == "shut" else 0
     port, ports = 17960 + n, 22300 + 10 * n
     folder = os.path.join(tmp, str(n))
     os.makedirs(folder)
@@ -645,9 +646,17 @@ def check_drops(log):
     said = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
     spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
     spots = [(ms, p) for ms, p in spots if p]
+    moves = [(ms, m[6:]) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
     for i, (ms, a) in enumerate(said):
         if a[12:16].hex() != "0402362d":
             continue
+        # In the air every update says so: the member after the place (and the camera) is 4.
+        down = next((t for t, b in said[i + 1:] if b[12:16].hex() == "060a0e08"), ms)
+        for t, d in moves:
+            bits = "".join("{:08b}".format(b) for b in d[:20])
+            o = 82 + (48 if int(bits[42:50], 2) & 0x80 else 0)
+            if ms + 60 < t < down - 60 and bits[o + 1:o + 7] != "100100" and bits[o] == "0":
+                out["an update in the air doesn't say so: %s" % d.hex()] = 1
         land = next((t for t, b in said[i + 1:i + 2] if b[12:16].hex() == "060a0e08"), None)
         before = [p for t, p in spots if t <= ms]
         after = [p for t, p in spots if land and t >= land]

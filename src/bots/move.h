@@ -35,6 +35,7 @@ struct BodyFrame {
   bool acting = false;
   // The body sinks to the ground by itself (HumanRagdollData, in place of the ground data).
   bool falling = false;
+  bool in_air = false;  // jumping or falling: the place once more and the way it faces, or other games don't let the body fall
   float fall_z[5] = {};                 // head, hands, feet
   float hips_x = 0, hips_y = 0, hips_z = 0;
   // The player's camera, looking from there at the body.

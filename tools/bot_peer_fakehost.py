@@ -175,6 +175,8 @@ def artifact_tick(el):
     if not art_home and bot_pos and team_step[0]>=6:
         x,y=bot_pos[-1][:2]; way=-1 if x>0 else 1
         art_home.extend([(x+16*way,y,0.0),(x,y,0.0)])
+        # ARTIFACT=offmesh: the bot's circle lies 6 m beyond the edge of the navmesh, as on Imperial.
+        if ARTIFACT=="offmesh": art_home[:]=[(x,math.copysign(48,y),0.0),(x,math.copysign(66,y),0.0)]
         for i,head in enumerate(("f8ffbff15","f63fbff15")):
             bits=f"{int(head,16):036b}"+"1"+art_bits(0,-1.0,art_home[i])+"00"
             rsend(b"\x12"+struct.pack("<II",0x0b400001+i,HOST)+bytes.fromhex("02010001")+int(bits,2).to_bytes(25,"big"))

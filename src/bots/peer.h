@@ -698,7 +698,7 @@ class Peer {
   bool leaping_ = false;             // between leap_from_ and leap_to_
   float leap_from_[3] = {0, 0, 0}, leap_to_[3] = {0, 0, 0}, leap_s_ = 0;
   void leap_step(float dt);
-  void drop_further(NavHop& hop) const;
+  void fit_drop(NavHop& hop);
   // chase breakers
   std::map<uint32_t, uint32_t> breakers_;  // object -> breaker id, in this match
   void on_trigger(uint32_t obj, uint32_t sender, const std::vector<uint8_t>& args);

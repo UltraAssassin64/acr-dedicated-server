@@ -158,6 +158,16 @@ std::vector<uint8_t> player_ds1(const BodyFrame& f) {
     w.u8(uint8_t(dir8(f.fy)));
     w.u8(0);
     w.f32(f.t);
+  } else if (f.in_air) {
+    // member 4: NetPosInAir, and right after it member 5: NetRot, clockwise from +x
+    w.bit(true);
+    w.skip(3);
+    w.u16(uint16_t(clamp16(double(f.x) * 100.0)));
+    w.u16(uint16_t(clamp16(double(f.y) * 100.0)));
+    w.u16(uint16_t(iz));
+    w.bit(true);
+    w.skip(0);
+    w.f32(-std::atan2(f.fy, f.fx));
   }
   w.bit(false);  // end of members
   return w.b;

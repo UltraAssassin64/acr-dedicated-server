@@ -651,6 +651,12 @@ static void test_bot_move() {
   CHECK(act.has_pos && act.acting && std::fabs(act.t - 220.494f) < 0.01f);
   a.acting = true;
   CHECK(read_player_ds1(player_ds1(a)).acting);
+  // In the air: the place once more, and the way it faces (the user falling off a roof on Knights Hospital).
+  BodyFrame falls;
+  falls.x = -8.58f; falls.y = 138.27f; falls.z = 12.68f; falls.t = tf(0x4312c5a2u); falls.ground = false; falls.in_air = true;
+  falls.fx = std::cos(2.8558385f); falls.fy = -std::sin(2.8558385f);
+  auto fall = player_ds1(falls), fell = H("e9bf00cdbd6128b14490f57f620dbb8012537e019b7a8261f8c6c800");  // with the camera, ours without
+  CHECK(fall.size() + 6 == fell.size() && std::equal(fall.begin(), fall.begin() + 5, fell.begin()) && std::equal(fall.end() - 11, fall.end(), fell.end() - 11));
   // Dead, once its player has let go of the body (team match, the Deck killed by the host).
   BodyFrame lies;
   lies.x = 162.17f; lies.y = 86.37f; lies.z = -0.01f; lies.t = tf(0x4424f906u);

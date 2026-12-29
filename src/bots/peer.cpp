@@ -2164,6 +2164,18 @@ bool Peer::artifact_step(uint64_t now, ArtifactJob job, const float* at, float d
       artifact_near_ = 0;
     }
   }
+  // The navmesh may have a hole around the circle, as on Imperial: from its edge straight on, unless a wall is in the way.
+  if (done && job != ArtifactJob::Escort && d >= kArtifactReach && d < 12 && flat < 3) {
+    const float in = kArtifactReach - 1.5f, p[3] = {at[0] + (body_.x - at[0]) / d * in, at[1] + (body_.y - at[1]) / d * in, at[2]};
+    const float chest[3] = {body_.x, body_.y, body_.z + 1.1f}, there[3] = {p[0], p[1], p[2] + 1.1f};
+    float h;
+    if (!nav_map().height(p[0], p[1], p[2], 1.2f, &h) && !nav_map().blocked(chest, there)) {
+      LOGI("[bot %s] no navmesh around the artifact's place: the last %.1f m straight", cfg_.name.c_str(), double(d - in));
+      route_.assign(p, p + 3), route_jump_.clear(), route_i_ = 0;
+      goal_at_ = now;
+      return false;
+    }
+  }
   float moved = std::hypot(at[0] - goal_[0], at[1] - goal_[1]);
   if (now - goal_at_ >= 1500 && (done || moved > std::max(2.0f, d * 0.15f))) {
     goal_at_ = now;
@@ -3184,6 +3196,7 @@ std::vector<uint8_t> Peer::body_frame(uint64_t now) {
   body_.ground = !hide_step_ && !(climbing_ && !climb_ground_) && !(leaping_ && hop_air_) &&
                  !(hit_motion_.drop && busy_hitting(now) && now - hit_at_ < hit_motion_.reach_ms);
   body_.beam = leaping_ && hop_beam_ && body_.ground;
+  body_.in_air = !body_.ground && leaping_ && hop_ && (hop_->kind == NavHop::Drop || hop_->kind == NavHop::Jump || hop_->kind == NavHop::Leap || hop_->kind == NavHop::Far);
   // As real victims do: from the hit until 2.2 s into a stun, or until they let go of the body.
   body_.acting = (dead_ && now - died_at_ >= 200 && death_step_ < kBodyLeft) || stun_step_ == 1 ||
                  (busy_hitting(now) && now - hit_at_ >= 100);
@@ -4553,11 +4566,11 @@ void Peer::nav_step(uint64_t now, float dt) {
         }
         hop_ = nav_map().graph()->hops[i];
         hop_said_ = 0, hop_air_ = hop_beam_ = false;
-        if (hop_->kind == NavHop::Drop) drop_further(*hop_);
       }
       leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
       std::copy(w, w + 3, leap_to_);
       route_i_++;
+      if (hop_ && hop_->kind == NavHop::Drop) fit_drop(*hop_);
       leap_step(dt * std::min(1.0f, left / (kWalkPace * dt)));
       return;
     }
@@ -4620,19 +4633,24 @@ void Peer::nav_step(uint64_t now, float dt) {
 
 // Who steps off an edge comes down 1 to 2 m out from it. The players' games draw that arc by themselves, so a landing right
 // at the foot of the wall would look like a body that hangs in the air and then snaps down.
-void Peer::drop_further(NavHop& p) const {
+void Peer::fit_drop(NavHop& p) {
   const float dx = p.to[0] - p.from[0], dy = p.to[1] - p.from[1], across = std::hypot(dx, dy);
-  if (across < 0.05f || p.from[2] - p.to[2] <= 1) return;
+  if (across < 0.05f || p.from[2] - p.to[2] <= 1 || (across > 1.5f && across < 2.5f)) return;
   const NavGraph* g = nav_map().graph();
   const std::vector<NavShut> shut = shut_places();
-  const bool more = (route_i_ + 1) * 3 < route_.size() && !(route_i_ + 1 < route_jump_.size() && route_jump_[route_i_ + 1]);
+  const bool more = route_i_ * 3 < route_.size() && !(route_i_ < route_jump_.size() && route_jump_[route_i_]);
   for (float d : {1.7f, 1.5f, 1.3f, 1.1f}) {
-    if (d <= across) return;
+    if (d <= across && across <= 1.5f) return;
     float on[3] = {p.from[0] + dx / across * d, p.from[1] + dy / across * d, p.to[2]};
     if (!nav_map().height(on[0], on[1], on[2], 0.5f, &on[2]) || !nav_walkable(g, p.to, on, 0.2f) || nav_shut(&shut, p.to, on) || nav_map().leaves(p.to, on)) continue;
     const float over[3] = {on[0], on[1], p.from[2] + 0.8f}, chest[3] = {on[0], on[1], on[2] + 0.8f}, edge[3] = {p.from[0], p.from[1], p.from[2] + 0.8f};
     if (nav_map().blocked(edge, over) || nav_map().blocked(over, chest)) continue;
-    if (more && !nav_walkable(g, on, &route_[(route_i_ + 1) * 3], 0.2f)) continue;
+    if (across > 1.5f) {  // nearer than planned: it walks the rest
+      route_.insert(route_.begin() + long(route_i_ * 3), p.to, p.to + 3);
+      if (!route_jump_.empty()) route_jump_.insert(route_jump_.begin() + long(std::min(route_i_, route_jump_.size())), 0);
+    } else if (more && !nav_walkable(g, on, &route_[route_i_ * 3], 0.2f)) {
+      continue;
+    }
     std::copy(on, on + 3, p.to);
     return;
   }
