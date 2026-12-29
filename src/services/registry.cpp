@@ -8,11 +8,16 @@ namespace acr {
 ServerContext::ServerContext() : sessions(std::make_unique<GameSessions>()) {}
 ServerContext::~ServerContext() = default;
 
-std::string ServerContext::relay_url(uint32_t pid) const {
+std::string ServerContext::relay_url(uint32_t pid, uint32_t viewer_ip) const {
   uint16_t port = relay ? relay->port_of(pid) : 0;
   if (!port) return "";
-  return "prudp:/address=" + cfg.public_ip + ";port=" + std::to_string(port) + ";sid=15;type=3;PID=" +
+  return "prudp:/address=" + cfg.address_for(viewer_ip) + ";port=" + std::to_string(port) + ";sid=15;type=3;PID=" +
          std::to_string(pid) + ";RVCID=" + std::to_string(pid);
+}
+
+uint32_t ServerContext::ip_of(uint32_t pid) const {
+  auto it = online.find(pid);
+  return it != online.end() && it->second ? it->second->endpoint.ip : 0;
 }
 
 void ServerContext::push(uint32_t pid, uint16_t proto, uint32_t method, const std::vector<uint8_t>& params) {
@@ -60,6 +65,7 @@ RmcHandler::RmcHandler(ServerContext& ctx, bool secure) : ctx_(ctx), secure_(sec
     register_secure(disp_);
     register_game_services(disp_);
     register_game_session(disp_);
+    register_bots_service(disp_);
   } else {
     register_auth(disp_);
   }

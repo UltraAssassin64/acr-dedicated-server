@@ -17,6 +17,11 @@ std::string ipv4_str(uint32_t ip);
 
 bool net_init();
 
+// Loopback, private (RFC 1918) and link-local addresses: a player on the server's own network.
+bool is_lan_ipv4(uint32_t ip);
+// The local address this machine would use to reach `dst` (0 if unknown). Sends nothing.
+uint32_t local_ip_towards(uint32_t dst);
+
 // Non-blocking UDP socket.
 class UdpSocket {
  public:

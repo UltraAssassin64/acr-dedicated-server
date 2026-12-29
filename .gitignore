@@ -12,3 +12,5 @@ data/
 __pycache__/
 build-client/
 acr_test_data/
+acr_test_friends/
+*.peerlog.txt

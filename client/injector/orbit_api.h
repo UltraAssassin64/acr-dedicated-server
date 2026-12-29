@@ -32,14 +32,16 @@ struct IGetSavegameListListener {
   // list points to `count` consecutive 4-byte SavegameInfo objects.
   virtual void ACR_THISCALL Done(unsigned requestId, SavegameInfo* list, unsigned count) = 0;
 };
+// Reader and writer listeners take a status, 0 = success (ACRMP.exe @13e6b70 / @13e6bb0 store it and the
+// save code @13a115a / @1387940 only reads or writes when it is 0; any other value = "no save").
 struct IGetSavegameReaderListener {
-  virtual void ACR_THISCALL Done(unsigned requestId, unsigned saveId, SavegameReader* reader) = 0;
+  virtual void ACR_THISCALL Done(unsigned requestId, unsigned status, SavegameReader* reader) = 0;
 };
 struct ISavegameReadListener {
   virtual void ACR_THISCALL Done(unsigned requestId, unsigned bytesRead) = 0;
 };
 struct IGetSavegameWriterListener {
-  virtual void ACR_THISCALL Done(unsigned requestId, unsigned saveId, SavegameWriter* writer) = 0;
+  virtual void ACR_THISCALL Done(unsigned requestId, unsigned status, SavegameWriter* writer) = 0;
 };
 struct ISavegameWriteListener {
   virtual void ACR_THISCALL Done(unsigned requestId, unsigned bytesWritten) = 0;

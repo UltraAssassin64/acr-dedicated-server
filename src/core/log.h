@@ -8,6 +8,8 @@ namespace acr {
 enum class LogLevel { Debug = 0, Info = 1, Warn = 2, Error = 3 };
 void set_log_level(LogLevel l);
 void set_log_file(const std::string& path);
+// The server's: log from a thread of its own, so a busy disk can't stop it. Off again writes what is left.
+void log_in_background(bool on);
 void logf(LogLevel l, const char* fmt, ...)
 #if defined(__MINGW32__)
     __attribute__((format(gnu_printf, 2, 3)))  // built with __USE_MINGW_ANSI_STDIO (C99 %zu)

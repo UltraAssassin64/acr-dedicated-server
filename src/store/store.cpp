@@ -72,6 +72,10 @@ bool Store::load_all() {
       else if (k == "friend") { uint32_t x; ls >> x; a.friends.insert(x); }
       else if (k == "friendreq") { uint32_t x; ls >> x; a.friend_requests_in.insert(x); }
       else if (k == "item") { uint32_t x; ls >> x; a.owned_items.insert(x); }
+      else if (k == "bot") { int x = 0; ls >> x; a.bot = x != 0; }
+      else if (k == "look") ls >> a.look_from;
+      else if (k == "skill") ls >> a.skill;
+      else if (k == "skillrange") ls >> a.skill_min >> a.skill_max;
       else if (k == "stat") {
         uint32_t board, id, kind;
         StatRecord r;
@@ -106,6 +110,10 @@ void Store::save(uint32_t pid) {
     for (auto x : a.friends) f << "friend " << x << "\n";
     for (auto x : a.friend_requests_in) f << "friendreq " << x << "\n";
     for (auto x : a.owned_items) f << "item " << x << "\n";
+    if (a.bot) f << "bot 1\n";
+    if (!a.look_from.empty()) f << "look " << a.look_from << "\n";
+    if (!a.skill.empty()) f << "skill " << a.skill << "\n";
+    if (a.bot) f << "skillrange " << a.skill_min << " " << a.skill_max << "\n";
     for (auto& b : a.stats)
       for (auto& s : b.second) {
         auto& r = s.second;
@@ -124,6 +132,10 @@ std::optional<uint32_t> Store::login(const std::string& name, const std::string&
   auto it = by_name_.find(lower(name));
   if (it != by_name_.end()) {
     Account& a = accounts_[it->second];
+    if (a.bot) {
+      LOGW("store: '%s' is a bot name (see bots.txt); log in with another name", name.c_str());
+      return std::nullopt;
+    }
     if (hash_password(a.salt, password) != a.pwhash) return std::nullopt;
     return a.pid;
   }

@@ -1,5 +1,5 @@
 # Runs the mock game against a dinput8.dll. Usage: run_mock_game.ps1 <mockgame dir> <dinput8.dll>
-param([string]$MockDir, [string]$Injector, [switch]$Offline)
+param([string]$MockDir, [string]$Injector, [switch]$Offline, [switch]$Console)
 $ErrorActionPreference = "Stop"
 $work = Join-Path $env:TEMP ("acr-mock-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path "$work\orbit\saves" | Out-Null
@@ -16,6 +16,7 @@ if ($Offline) {
   $ini += "[Offline]`r`nMode=off`r`n"
   $env:ACR_MOCK_EXPECT = "127.0.0.5"; $env:ACR_MOCK_HTTP = "0"
 }
+if ($Console) { $ini += "[Debug]`r`nConsole=1`r`n"; $env:ACR_MOCK_CONSOLE = "1" } else { $env:ACR_MOCK_CONSOLE = "0" }
 Set-Content -Path "$work\acr-client.ini" -Value $ini
 Push-Location $work
 & .\ACRMP.exe

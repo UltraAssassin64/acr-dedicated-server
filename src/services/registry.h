@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "services/rewards.h"
 #include "core/config.h"
 #include "prudp/server.h"
 #include "rmc/message.h"
@@ -34,10 +35,16 @@ struct ServerContext {
   prudp::Server* secure = nullptr;                    // for pushing notifications
   Relay* relay = nullptr;                             // optional UDP relay
   std::unique_ptr<GameSessions> sessions;
-  std::vector<uint8_t> gamesettings;                  // user-supplied blob served by PersistentStore
+  // The game settings bundle served by PersistentStore: the user's file with this server's rules in it (rules.h).
+  std::vector<uint8_t> gamesettings;
+  std::string gamesettings_name;
+  std::map<std::string, std::vector<uint8_t>> gamesettings_before;  // a game may still be asking for these
   // Debugging aid: data/override/<proto>.<method>.hex replaces our reply body for that method
   // with the given bytes (e.g. copied from a capture), to bisect client problems.
   std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> overrides;
+  RewardRule xp_bonus, credits_bonus;
+  std::map<uint32_t, uint32_t> profile_revision;  // pid -> changes the player's game has to load
+  std::map<uint32_t, std::string> presence;  // pid -> last data from 109.1
 
   ServerContext();
   ~ServerContext();
@@ -48,8 +55,9 @@ struct ServerContext {
   void notify(uint32_t to_pid, uint32_t source_pid, uint32_t type, uint32_t p1, uint32_t p2,
               const std::string& s = "", uint32_t p3 = 1);
   bool is_online(uint32_t pid) const { return online.count(pid) != 0; }
-  // Relay URL for a player, or "" when the relay is off or full.
-  std::string relay_url(uint32_t pid) const;
+  // Relay URL for a player, as seen by a player at viewer_ip (0 = public), or "" when off or full.
+  std::string relay_url(uint32_t pid, uint32_t viewer_ip = 0) const;
+  uint32_t ip_of(uint32_t pid) const;  // address a player connects from (0 if offline)
 };
 
 struct Call {
@@ -77,6 +85,7 @@ void register_auth(Dispatcher& d);
 void register_secure(Dispatcher& d);
 void register_game_services(Dispatcher& d);
 void register_game_session(Dispatcher& d);
+void register_bots_service(Dispatcher& d);
 
 // PRUDP glue for the two Rendez-Vous servers.
 class RmcHandler : public prudp::Handler {

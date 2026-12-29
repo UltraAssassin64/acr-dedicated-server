@@ -7,6 +7,9 @@ Host=127.0.0.1
 ; Host names sent to Host, comma separated. "*.example.com" matches any subdomain.
 ; The game only looks up onlineconfigservice.ubi.com; the server's answer lists everything else.
 RedirectHosts=onlineconfigservice.ubi.com
+; Port of the server's online-config (HTTP) service. The game always asks port 80; set this when
+; the server runs on another port (its http_port), for example because port 80 is taken.
+HttpPort=80
 
 [Account]
 ; Your account on the community server; it is created the first time you log in.
@@ -25,10 +28,29 @@ ProductId=40
 SaveDir=acr-saves
 ; On first run, copy the saves the Animus Network emulator kept in orbit\saves.
 ImportAnimusSaves=true
+; Load changes to your level, prestige and credits made on the server (server window or this
+; client's console: profile level 50) without a restart. Asks the server every 3 seconds.
+ProfileSync=true
+; Add "LEVELS AND CREDITS" to the game's Data Hub (F2) > Templar Profile, to change your own.
+; Needs ProfileSync. The page is added in memory; the game's files stay as they are.
+MenuPage=true
+; When a server's game rules change (SERVER SETTINGS), put them into the running game, also during a match.
+; false = they count after the next start.
+LiveRules=true
 
 [Fixes]
 ; Keep the game off CPU 0 (the same fix the Animus injector applies by default).
 CpuAffinity=true
+
+[Input]
+; Controller hot-plug. The game's controller module (part of the ACRMP.exe the Animus launcher
+; installs) picks up a pad connected after the game started (Moonlight/Sunshine, Steam Input, a pad
+; switched on late), but only switches to it when its HotSwapping setting is on, which is off by
+; default. HotSwap=true turns it on in ACRMP_AdvancedSettings.ini at every start, so pressing a
+; button on any controller (or a key) makes it the active one. false = leave the game's setting alone.
+HotSwap=true
+; Log XInput pads connecting and disconnecting (slot 1-4) to the log file below.
+LogPads=true
 
 [Offline]
 ; Offline mode: if [Server] Host does not answer, the injector runs the community server inside the
@@ -45,6 +67,43 @@ DataDir=acr-offline
 GameSettings=acr-offline\gamesettings_c16233.cxb
 ; Packet-level log in acr-offline\server.log (for troubleshooting).
 Verbose=false
+
+[Bots]
+; PbSkipBots: when this PC hosts, PunkBuster never kicks a bot run by the server (bot join); real players
+; are still checked. Bots cannot answer PunkBuster, so with 0 they are kicked about a minute after joining.
+PbSkipBots=1
+; Experiment: when this machine hosts a match, one standing bot joins the other team and picks a
+; character. Only use it offline or on your own server. TestTeam overrides the team pick.
+; TestCharacter: -2 = no character pick (default), -1 = the host's character + 1, or a character number.
+Test=0
+TestTeam=-1
+TestCharacter=-2
+; TestJoin: 1 = the bot arrives the way another player's character does (default), 0 = player list only.
+TestJoin=1
+TestName=EzioAuditore
+; TestFollow: 1 = the bot follows the host through team select, character select, ready and in game.
+TestFollow=1
+
+[Debug]
+; Research logging for bot development. Logs when the game creates players, characters and NPCs,
+; and team/character picks, to acr-client.log. Leave off for normal play.
+; Probe=2 also logs the match loop: spawning, kills, scores, contracts and NPC hunters.
+Probe=0
+; Research console on 127.0.0.1 (read/write game memory, call game functions, add logging
+; hooks). Offline or our own server only. tools/acr-console.ps1 connects to it.
+Console=0
+ConsolePort=27999
+; Console commands run once when the game starts (a text file, one command per line, # comments).
+; Output goes to acr-client.log. Works without Console=1.
+Autorun=
+; Log every game message this PC sends and receives (names and contents) to this file, from the
+; start. For mapping how players join and play. Offline or our own server only.
+NetLog=
+; Message names NetLog leaves out, comma separated (default O2O_SendPunkBusterData; none = all).
+NetLogSkip=
+; Log which animation every player's body plays and how the body moves, to this file. For making
+; bots move like players. Offline or our own server only.
+AnimLog=
 
 [Log]
 Enabled=true

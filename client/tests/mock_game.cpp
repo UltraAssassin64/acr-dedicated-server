@@ -48,7 +48,8 @@ static int g_fail = 0;
 struct Pending { bool busy = true; };
 struct LoginL : Pending { virtual void TC Done(unsigned, const char* a, const wchar_t* p, const char* k) { acct = a; pw = p; key = k; busy = false; } std::string acct, key; std::wstring pw; };
 struct ListL : Pending { virtual void TC Done(unsigned, void* l, unsigned n) { list = (char*)l; count = n; busy = false; } char* list = nullptr; unsigned count = 0; };
-struct ObjL : Pending { virtual void TC Done(unsigned, unsigned id, void* o) { save = id; obj = o; busy = false; } unsigned save = 0; void* obj = nullptr; };
+// Like ACRMP.exe: the reader/writer listener gets a status (0 = success) and the object.
+struct ObjL : Pending { virtual void TC Done(unsigned, unsigned st, void* o) { status = st; obj = o; busy = false; } unsigned status = 99; void* obj = nullptr; };
 struct NL : Pending { virtual void TC Done(unsigned, unsigned n) { bytes = n; busy = false; } unsigned bytes = 0; };
 struct BL : Pending { virtual void TC Done(unsigned, bool ok) { result = ok; busy = false; } bool result = false; };
 
@@ -78,7 +79,7 @@ int main() {
   }
   ObjL w;
   call<void>(i_writer, client, 2u, (void*)&w, 40u, 2u, true);
-  CHECK(!w.busy && w.save == 2 && w.obj);
+  CHECK(!w.busy && w.status == 0 && w.obj);
   wchar_t nm[] = L"AC2[-1]-tm_new";
   CHECK(call<bool>(i_setname, w.obj, nm));
   NL wr;
@@ -91,7 +92,7 @@ int main() {
   CHECK(list2.count == 2);
   ObjL rd;
   call<void>(i_reader, client, 5u, (void*)&rd, 40u, 2u);
-  CHECK(!rd.busy && rd.save == 2 && rd.obj);
+  CHECK(!rd.busy && rd.status == 0 && rd.obj);
   char buf[32] = {};
   NL rn;
   call<void>(i_read, rd.obj, 6u, (void*)&rn, 6u, (void*)buf, 32u);
@@ -155,6 +156,36 @@ int main() {
     closesocket(s);
     CHECK(reply.find("SandboxUrl") != std::string::npos);
     std::printf("online config reply: %zu bytes\n", reply.size());
+  }
+
+  // Research console ([Debug] Console=1): basic commands answer and bad addresses don't crash.
+  char con[8] = "";
+  GetEnvironmentVariableA("ACR_MOCK_CONSOLE", con, sizeof con);
+  if (con[0] == '1') {
+    std::string reply;
+    for (int attempt = 0; attempt < 50 && reply.empty(); ++attempt) {
+      SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      sockaddr_in a = {};
+      a.sin_family = AF_INET;
+      a.sin_port = htons(27999);
+      a.sin_addr.s_addr = inet_addr("127.0.0.1");
+      if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) {
+        const char cmds[] = "base\nd 0 1\nalloc 10\nwd $ 1234abcd\nd $ 1\nd [[$]] 1\nscan 1234abcd 4\nquit\n";
+        send(s, cmds, (int)sizeof cmds - 1, 0);
+        char buf[4096];
+        int n;
+        while ((n = recv(s, buf, sizeof buf, 0)) > 0) reply.append(buf, (size_t)n);
+      } else {
+        Sleep(100);
+      }
+      closesocket(s);
+    }
+    std::printf("console reply:\n%s\n", reply.c_str());
+    CHECK(reply.find("base=") != std::string::npos);
+    CHECK(reply.find("not readable") != std::string::npos);
+    CHECK(reply.find("+000 1234abcd") != std::string::npos);
+    CHECK(reply.find("error: bad address") != std::string::npos || reply.find("fault") != std::string::npos);
+    CHECK(reply.find(" found") != std::string::npos && reply.find("\n0 found") == std::string::npos);
   }
 
   // DirectInput still reaches the system dinput8.dll.

@@ -1,6 +1,7 @@
 #include "net_redirect.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include "../common/log.h"
@@ -75,13 +76,36 @@ hostent* WSAAPI hook_gethostbyname(const char* name) {
   return real_gethostbyname(name);
 }
 
-// In offline mode the game's HTTP request to 127.0.0.1:80 goes to the built-in server's port.
+// IPv4 address of [Server] Host (resolved once), for the HttpPort redirect.
+uint32_t host_ipv4() {
+  static uint32_t ip = 0;
+  static bool done = false;
+  if (done) return ip;
+  done = true;
+  addrinfo hints{}, *res = nullptr;
+  hints.ai_family = AF_INET;
+  if (getaddrinfo(g_cfg.host.c_str(), nullptr, &hints, &res) == 0 && res) {
+    ip = reinterpret_cast<const sockaddr_in*>(res->ai_addr)->sin_addr.s_addr;
+    freeaddrinfo(res);
+  }
+  return ip;
+}
+
+// The game always asks port 80 for its online config. In offline mode that request (to 127.0.0.1) goes to the
+// built-in server's port; with [Server] HttpPort set, a request to the server's address goes to that port.
 const sockaddr* offline_port(const sockaddr* addr, int len, sockaddr_in& tmp) {
-  if (!offline_active() || !addr || len < (int)sizeof(sockaddr_in) || addr->sa_family != AF_INET) return addr;
+  if (!addr || len < (int)sizeof(sockaddr_in) || addr->sa_family != AF_INET) return addr;
   auto in = reinterpret_cast<const sockaddr_in*>(addr);
-  if (in->sin_port != htons(80) || in->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return addr;
+  if (in->sin_port != htons(80)) return addr;
+  unsigned port = 0;
+  if (offline_active()) {
+    if (in->sin_addr.s_addr == htonl(INADDR_LOOPBACK)) port = kOfflineHttpPort;
+  } else if (g_cfg.http_port != 80 && in->sin_addr.s_addr == host_ipv4()) {
+    port = g_cfg.http_port;
+  }
+  if (!port) return addr;
   tmp = *in;
-  tmp.sin_port = htons(kOfflineHttpPort);
+  tmp.sin_port = htons(static_cast<u_short>(port));
   return reinterpret_cast<const sockaddr*>(&tmp);
 }
 

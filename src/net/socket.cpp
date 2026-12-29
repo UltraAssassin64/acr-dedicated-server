@@ -53,13 +53,34 @@ static sockaddr_in make_addr(uint32_t ip, uint16_t port) {
   return a;
 }
 
+bool is_lan_ipv4(uint32_t ip) {
+  uint32_t a = ip >> 24, b = (ip >> 16) & 255;
+  return a == 127 || a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) || (a == 169 && b == 254);
+}
+
+uint32_t local_ip_towards(uint32_t dst) {
+  intptr_t fd = (intptr_t)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0) return 0;
+  auto a = make_addr(dst, 9);
+  uint32_t ip = 0;
+  if (connect(fd, (sockaddr*)&a, sizeof a) == 0) {  // UDP connect only picks a route; no packet is sent
+    sockaddr_in got{};
+    socklen_t gl = sizeof got;
+    if (getsockname(fd, (sockaddr*)&got, &gl) == 0) ip = ntohl(got.sin_addr.s_addr);
+  }
+  CLOSESOCK(fd);
+  return ip;
+}
+
 UdpSocket::~UdpSocket() { if (fd_ != -1) CLOSESOCK(fd_); }
 
 bool UdpSocket::bind(const std::string& ip, uint16_t port) {
   fd_ = (intptr_t)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd_ < 0) return false;
   int one = 1;
-  setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
+  // Not for a port the system picks: it could then pick one that is in use, and only one of the two sockets
+  // would get what arrives there (a bot whose host "stopped acknowledging").
+  if (port) setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   auto a = make_addr(parse_ipv4(ip), port);
   if (::bind(fd_, (sockaddr*)&a, sizeof a) != 0) return false;
   set_nonblock(fd_);
