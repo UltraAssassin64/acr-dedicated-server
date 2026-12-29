@@ -223,9 +223,7 @@ std::vector<uint8_t> beam_off(const float* to) {
   return m.b;
 }
 
-std::vector<uint8_t> drop_off(const float* from, const float* dir, bool jump) {
-  const float over[3] = {from[0] + dir[0] * 1.08f, from[1] + dir[1] * 1.08f, from[2] - 3.16f};
-  if (!jump) return beam_off(over);
+std::vector<uint8_t> drop_off(const float* from, const float* dir) {
   Bytes m;  // the edge itself, a metre below the body
   m.raw({0x04, 0x02, 0x36, 0x2d, 0, 1}).at(from[0] + dir[0], from[1] + dir[1], from[2] - 1.03f).zeros(21).raw({1, 1, 1}).zeros(8);
   return m.b;

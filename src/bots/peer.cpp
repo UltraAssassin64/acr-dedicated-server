@@ -4553,6 +4553,7 @@ void Peer::nav_step(uint64_t now, float dt) {
         }
         hop_ = nav_map().graph()->hops[i];
         hop_said_ = 0, hop_air_ = hop_beam_ = false;
+        if (hop_->kind == NavHop::Drop) drop_further(*hop_);
       }
       leap_from_[0] = body_.x, leap_from_[1] = body_.y, leap_from_[2] = body_.z;
       std::copy(w, w + 3, leap_to_);
@@ -4615,6 +4616,26 @@ void Peer::nav_step(uint64_t now, float dt) {
   // Players' games send what the player asks for, also while an animation holds the body back.
   body_.speed = sprint ? kSprintSpeed : run ? kRunSpeed : limping ? 0.185f : kWalkSpeed;
   body_.gait = sprint ? 0x04 : run ? 0x00 : 0x08;
+}
+
+// Who steps off an edge comes down 1 to 2 m out from it. The players' games draw that arc by themselves, so a landing right
+// at the foot of the wall would look like a body that hangs in the air and then snaps down.
+void Peer::drop_further(NavHop& p) const {
+  const float dx = p.to[0] - p.from[0], dy = p.to[1] - p.from[1], across = std::hypot(dx, dy);
+  if (across < 0.05f || p.from[2] - p.to[2] <= 1) return;
+  const NavGraph* g = nav_map().graph();
+  const std::vector<NavShut> shut = shut_places();
+  const bool more = (route_i_ + 1) * 3 < route_.size() && !(route_i_ + 1 < route_jump_.size() && route_jump_[route_i_ + 1]);
+  for (float d : {1.7f, 1.5f, 1.3f, 1.1f}) {
+    if (d <= across) return;
+    float on[3] = {p.from[0] + dx / across * d, p.from[1] + dy / across * d, p.to[2]};
+    if (!nav_map().height(on[0], on[1], on[2], 0.5f, &on[2]) || !nav_walkable(g, p.to, on, 0.2f) || nav_shut(&shut, p.to, on) || nav_map().leaves(p.to, on)) continue;
+    const float over[3] = {on[0], on[1], p.from[2] + 0.8f}, chest[3] = {on[0], on[1], on[2] + 0.8f}, edge[3] = {p.from[0], p.from[1], p.from[2] + 0.8f};
+    if (nav_map().blocked(edge, over) || nav_map().blocked(over, chest)) continue;
+    if (more && !nav_walkable(g, on, &route_[(route_i_ + 1) * 3], 0.2f)) continue;
+    std::copy(on, on + 3, p.to);
+    return;
+  }
 }
 
 // ---- climbs learned from players ----
@@ -5587,13 +5608,14 @@ void Peer::hop_step(float dt) {
       body_.z = p.from[2] + high * s;
       done = t >= time;
     } else {
-      const float fall = nav_fall_time(-high), time = std::max({0.35f, fall, across / kRunPace});
-      // Whoever runs leaps off and, with more way ahead, rolls and runs on; whoever walks just goes over the edge.
-      const bool gap = high > -1, jump = running_ || gap, roll = running_ && -high > 3 && route_i_ * 3 < route_.size();
+      const float fall = nav_fall_time(-high), lead = high > -1 ? 0 : 0.15f, time = std::max({0.35f, fall + lead, across / kRunPace});
+      // Walking or running, players leap off, and fall 0.11 to 0.22 s later. Further out than 2 m it is the
+      // leap over a gap, down to where they land. With more way ahead whoever runs rolls and runs on.
+      const bool gap = high > -1, roll = running_ && -high > 3 && route_i_ * 3 < route_.size();
       const float wait = roll || -high < 3 ? 0.03f : 0.45f, dir[2] = {body_.fx, body_.fy};
       say(0, 0, [&] {
-        if (jump) let_go(false);
-        send_msgs({transition(jump ? 1 : 3, session_time(now_), gap ? gap_jump(p.to) : drop_off(p.from, dir, jump))});
+        let_go(false);
+        send_msgs({transition(1, session_time(now_), gap || across > 2.5f ? gap_jump(p.to) : drop_off(p.from, dir))});
       });
       say(1, time, [&] {
         let_go(true);

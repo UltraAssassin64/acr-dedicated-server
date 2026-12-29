@@ -639,6 +639,30 @@ def broken_copies(log):
     yield "respawn request too early", [(ms - 6000 if who == "R" and rmc(122)(m) and m[29] == 5 else ms, who, m) for ms, who, m in log]
 
 
+def check_drops(log):
+    """Over an edge with the leap players use, then down 1 to 2 m further on, where the other games let the body fall."""
+    out = {}
+    said = [(ms, m[17:]) for ms, who, m in log if who == "R" and m[0] == 10 and mm.u16(m, 15) == 21]
+    spots = [(ms, mm.position(m[6:])) for ms, who, m in log if who == "R" and m[0] == 2 and mm.u32(m, 1) >> 22 == 23 and m[5] == 1]
+    spots = [(ms, p) for ms, p in spots if p]
+    for i, (ms, a) in enumerate(said):
+        if a[12:16].hex() != "0402362d":
+            continue
+        land = next((t for t, b in said[i + 1:i + 2] if b[12:16].hex() == "060a0e08"), None)
+        before = [p for t, p in spots if t <= ms]
+        after = [p for t, p in spots if land and t >= land]
+        if not land or not before or not after:
+            continue
+        far = ((before[-1][0] - after[0][0]) ** 2 + (before[-1][1] - after[0][1]) ** 2) ** 0.5
+        DROPS.append("%.1f m out in %d ms" % (far, land - ms))
+        if not 0.9 <= far <= 2.6:
+            out["came down %.1f m out from the edge" % far] = 1
+    return out
+
+
+DROPS = []
+
+
 def check_strides(log):
     """A kill or stun takes the bot into its victim's place; and it never starts, stops or runs faster than a player."""
     out = {}
@@ -873,6 +897,8 @@ def main():
                 problems["didn't save the hiding spot"] = 1
             problems.update(check_abilities(log, env))
             problems.update(check_strides(log))
+            if "CLIMBER" not in env:  # that one repeats a player's own drop
+                problems.update(check_drops(log))
             problems.update(check_deaths(log))
             problems.update(check_new_moves(log, env))
             if "TEAM" in env:
@@ -1006,6 +1032,8 @@ def main():
             if not mm.check(log, 2, profile)[0]:
                 print("PROBLEM the check didn't notice: " + mistake)
                 failed = True
+    if DROPS:
+        print("drops: " + "; ".join(DROPS))
     print("FAILED" if failed else "bots match the recorded players")
     return failed
 
