@@ -107,6 +107,7 @@ DWORD WINAPI worker(LPVOID) {
   c.gamesettings_path = ansi(in_game_dir(g_cfg.offline_gamesettings));
   c.http_port = kOfflineHttpPort;
   c.relay_slots = 4;
+  c.matchmaking_bots = "on";  // nobody else can come in
   c.news_title = "Offline mode";
   c.news_body = "You are playing on the built-in server.";
   c.log_file = ansi(dir + L"\\server.log");

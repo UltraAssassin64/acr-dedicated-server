@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "services/matchmaker.h"
 
 namespace acr {
 
@@ -27,6 +28,7 @@ struct Invitation {
 };
 
 struct GameSessions {
+  Matchmaker matchmaker;
   std::map<std::pair<uint32_t, uint32_t>, GameSession> all;
   std::map<uint32_t, std::vector<Invitation>> invitations;  // invitee pid -> invitations
   std::map<uint32_t, std::vector<std::string>> urls;        // pid -> URLs from RegisterURLs

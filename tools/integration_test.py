@@ -143,6 +143,37 @@ def main():
         # A late MigrateSession for the already closed old key still lands in the same session
         r = R(b.call(42, 4, u32(1, gid))); assert r.u32() == 1 and r.u32() == mid
         b.call(42, 5, u32(1, mid))
+        # Bots in matchmaking: alone in a public match for two, Alice gets a bot. Bob's search still finds that match, and the
+        # bot leaves for him. In the match he left twice he isn't put again.
+        def seats():
+            r = R(a.call(42, 6, u32(1, gid))); r.u32(), r.u32(), r.u32(), r.strlist()
+            return dict((r.u32(), r.u32()) for _ in range(r.u32()))[5]
+        def soon(what, want):
+            for _ in range(40):
+                if what() == want: return
+                time.sleep(0.1)
+            raise AssertionError((what(), want))
+        def search(who):
+            r = R(who.call(42, 7, u32(1, 3, len(q)) + b"".join(u32(k, v) for k, v in q)))
+            return r.u32()
+        srv.stdin.write(b"bot matchmaking on wait=1 come_go=off\n"); srv.stdin.flush()
+        two = [(3, 2)] + attrs[1:]
+        r = R(a.call(42, 1, u32(1, len(two)) + b"".join(u32(k, v) for k, v in two))); r.u32(); gid = r.u32()
+        a.call(42, 8, u32(1, gid, 0, 1, a.pid))
+        assert seats() == 1
+        soon(seats, 2)
+        assert search(b) == 1
+        soon(seats, 1)
+        for i in range(2):
+            assert search(b) == 1
+            a.call(42, 8, u32(1, gid, 1, b.pid, 0)); time.sleep(0.5)
+            b.call(42, 5, u32(1, gid)); time.sleep(0.5)
+        assert search(b) == 0, "offered a match he left twice"
+        srv.stdin.write(b"bot matchmaking off\nbot leave all\n"); srv.stdin.flush()
+        a.call(42, 23, u32(1, gid)); time.sleep(0.5)
+        assert open(os.path.join(work, "data", "server-settings.txt")).read() == "bot matchmaking off wait=1 failed=0 free=0 come_go=off\n"
+        srv.stdin.write(b"bot matchmaking wait=25 come_go=on\n"); srv.stdin.flush()
+        a.secure.notifications(0.2); b.secure.notifications(0.2)
         # End of match: credits + stats, then read back like the game does
         assert R(a.call(7003, 4, u32(42))).u32() == 15 + 42
         def stat(i, v, method): return bytes([i]) + u32(v & 0xffffffff, 12, 43437304, 12, 16) + s_str("") + b"\x01" + bytes([method])

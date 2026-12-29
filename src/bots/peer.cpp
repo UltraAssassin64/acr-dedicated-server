@@ -1588,6 +1588,8 @@ bool fill_member(std::vector<uint8_t>& blob, const PeerConfig& c, bool profile, 
 void Peer::on_host_member(uint8_t state) {
   if (state == 0xa1 && !rematch_ && player_ && state_ == State::Live) {
     LOGI("[bot %s] on to the next match with the host", cfg_.name.c_str());
+    matches_++;
+    begun_again_ = 0;
     rematch_ = 1;
     rematch_at_ = now_;
     std::vector<std::vector<uint8_t>> out;
@@ -1740,6 +1742,27 @@ void Peer::on_teams() {
       team_in_ = now_;
       LOGI("[bot %s] in team %d", cfg_.name.c_str(), t.id + 1);
     }
+}
+
+int Peer::humans_in_team() const {
+  for (auto& t : teams_) {
+    if (!player_ || std::find(t.players.begin(), t.players.end(), player_) == t.players.end()) continue;
+    int n = 0;
+    for (uint32_t p : t.players)
+      n += std::none_of(all_peers().begin(), all_peers().end(), [&](const Peer* o) { return o->player_ == p; });
+    return n;
+  }
+  return -1;
+}
+
+size_t Peer::team_size() const {
+  for (auto& t : teams_)
+    if (player_ && std::find(t.players.begin(), t.players.end(), player_) != t.players.end()) return t.players.size();
+  return 0;
+}
+
+bool Peer::leads_team() const {
+  return player_ && std::any_of(teams_.begin(), teams_.end(), [&](const Team& t) { return t.leader == player_; });
 }
 
 bool Peer::same_team(uint32_t a, uint32_t b) const {
@@ -3587,6 +3610,7 @@ void Peer::find_other_way(uint64_t now, const char* why) {
   LOGW("[bot %s] stuck around %.1f, %.1f, %.1f for %.0f s: begins again elsewhere", cfg_.name.c_str(), double(body_.x), double(body_.y), double(body_.z),
        double(now - stuck_since_) / 1000);
   stuck_since_ = now;
+  begun_again_ = now - begun_again_at_ < 180000 ? begun_again_ + 1 : 1, begun_again_at_ = now;
   nav_place(now, 15, near_ > 0 ? std::max(near_, 25.0f) : 1000.0f);
 }
 

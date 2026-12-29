@@ -74,6 +74,13 @@ credits_bonus = 1
 
 # Bots (see docs/BOTS.md). Fill public and private matches with bots up to this many players; 0 = off.
 bots_fill_to = 0
+# Bots in public matchmaking: on or off, then if wanted
+#   wait=25        seconds a player looks for others before bots come
+#   failed=0       and how many times in a row they must have waited alone in a match of their own
+#   free=0         places kept free for players; 0 = fill the match (a bot leaves when a player wants in)
+#   come_go=on     bots also leave now and then, and others take their place
+# Server window: bot matchmaking on wait=25 ...
+matchmaking_bots = off
 # Bot roster file; default <data_dir>/bots.txt
 # bots_file = data/bots.txt
 # Bots kill their target and stun a pursuer they notice (server window: bot attack on|off).

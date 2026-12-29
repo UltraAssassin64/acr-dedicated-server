@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "services/matchmaker.h"
 #include "core/writer.h"
 #include "services/profile.h"
 #include "services/rewards.h"
@@ -1744,6 +1745,86 @@ static void test_gate_between() {
   CHECK(!nav_shut(&rail, roof, prey));
 }
 
+static void test_matchmaker() {
+  using Do = acr::Matchmaker::Do;
+  std::string wrong;
+  acr::MatchmakingSettings set;
+  CHECK(acr::set_matchmaking("on wait=25 failed=1", &set, &wrong) && set.on && set.wait_s == 25 && set.failed == 1);
+  CHECK(acr::matchmaking_text(set) == "on wait=25 failed=1 free=0 come_go=on");
+  CHECK(!acr::set_matchmaking("free=9", &set, &wrong) && set.free_spots == 0);
+  CHECK(!acr::set_matchmaking("wait=", &set, &wrong) && !acr::set_matchmaking("maybe", &set, &wrong));
+  CHECK(acr::set_matchmaking("", &set, &wrong));
+
+  // Alone, the game closes its match after 18 s and opens the next one. 25 s into the wait bots fill the second one.
+  acr::Matchmaker mm(7);
+  mm.settings.on = true;
+  acr::PublicMatch m;
+  m.host = 100, m.humans = {100};
+  uint64_t t = 1000000, start = t, first = 0;
+  int bots = 0;
+  for (; t < start + 60000; t += 200) {
+    m.id = bots || t >= start + 18400 ? 2 : 1;
+    m.bots = bots;
+    std::vector<acr::PublicMatch> all;
+    if (m.id == 2 || t < start + 18000) all.push_back(m);
+    auto o = mm.step(t, all, bots ? 2 : 0);
+    CHECK(o.what == Do::Nothing || (o.what == Do::Join && o.match == 2));
+    if (o.what == Do::Join) bots++, first = first ? first : t;
+  }
+  CHECK(first >= start + 25000 && first < start + 26000);
+  CHECK(bots == 7);  // full
+
+  // A player finds it: one bot goes at once, and nobody takes the place before they are in.
+  mm.wants_in(t, 200, 2);
+  mm.wants_in(t, 200, 2);  // asks again: still one place
+  m.bots = bots;
+  CHECK(mm.step(t, {m}, 2).what == Do::MakeRoom);
+  m.bots = --bots;
+  for (int i = 0; i < 50; i++) CHECK(mm.step(t += 200, {m}, 2).what == Do::Nothing);
+  m.humans.insert(200);
+  CHECK(mm.step(t += 200, {m}, 2).what == Do::Nothing);
+
+  // They leave twice: not offered this match again before it goes on to its next one.
+  CHECK(!mm.avoids(t, 200, 2));
+  for (int i = 0; i < 2; i++) {
+    m.humans.insert(200), m.bots = 6;
+    mm.step(t += 200, {m}, 2);
+    m.humans.erase(200), m.bots = 7;
+    mm.step(t += 200, {m}, 2);
+    CHECK(mm.avoids(t, 200, 2) == (i == 1));
+  }
+  mm.moved(2, 3);
+  CHECK(mm.avoids(t, 200, 3) && !mm.avoids(t, 300, 3));
+  m.id = 3, m.round = 1;
+  mm.step(t += 200, {m}, 3);
+  CHECK(!mm.avoids(t, 200, 3));
+
+  // Now and then a bot goes, and another one comes a while later.
+  int gone = 0, came = 0;
+  for (uint64_t end = t + 30 * 60000; t < end; t += 200) {
+    auto o = mm.step(t, {m}, 3);
+    if (o.what == Do::Leave) gone++, m.bots--;
+    if (o.what == Do::Join) came++, m.bots++;
+    CHECK(m.bots >= 6 && m.bots <= 7);
+  }
+  CHECK(gone >= 3 && gone <= 10 && gone - came <= 1);
+
+  // Two places stay free, and with `failed` the wait alone isn't enough.
+  acr::Matchmaker two(3);
+  two.settings.on = true, two.settings.free_spots = 2, two.settings.wait_s = 0, two.settings.failed = 2, two.settings.come_go = false;
+  acr::PublicMatch n;
+  n.host = 100, n.humans = {100};
+  for (int match = 1; match <= 3; match++) {
+    n.id = uint32_t(match);
+    for (int i = 0; i < 300; i++) {
+      if (two.step(t += 100, {n}, n.bots ? 3 : 0).what == Do::Join) n.bots++;
+      if (match < 3) CHECK(n.bots == 0);
+    }
+    if (match < 3) two.step(t += 100, {}, 0);
+  }
+  CHECK(n.bots == 5);
+}
+
 static void test_writer() {
   FILE* f = std::tmpfile();
   std::string all;
@@ -1777,6 +1858,7 @@ int main() {
   test_match_map();
   test_spots_and_skill();
   test_forge();
+  test_matchmaker();
   test_levels();
   test_leap();
   test_lantern();

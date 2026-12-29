@@ -80,6 +80,12 @@ struct App::Impl {
   void run_command(const std::string& line);
   // What the game's SERVER SETTINGS pages show, and GET /acr/match?name=<player>&bots=<n>&difficulty=<0-2>&... from it.
   int bots_in_match() const;
+  // Bots in public matchmaking (services/matchmaker.h).
+  uint32_t bot_match = 0;       // the session the bots are in or on their way to
+  uint64_t match_look_at = 0;
+  std::string ini_matchmaking;
+  void matchmaking_step(uint64_t now);
+  void let_bot_go(const char* why);
   std::string match_text() const;
   // The rules in the game settings this server hands out (the user's own file stays as it is). change() sets them; false =
   // they could not be put in and nothing changes.
@@ -226,6 +232,10 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     std::string wrong;
     if (!bots::set_skill(c.bot_difficulty, &skill, &wrong)) LOGW("[bot] bot_difficulty: %s", wrong.c_str());
     bots::Peer::set_skill(skill);
+    MatchmakingSettings mm;
+    if (!set_matchmaking(c.matchmaking_bots, &mm, &wrong)) LOGW("matchmaking_bots: %s", wrong.c_str());
+    d_->ctx.sessions->matchmaker.settings = mm;
+    d_->ini_matchmaking = matchmaking_text(mm);
     d_->ini_bots = {skill, bots::Peer::attack(), bots::Peer::near_host()};
     bots::Peer::set_climb_dir((std::filesystem::path(c.data_dir) / "climbs").string());
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
@@ -401,6 +411,7 @@ void App::poll(int timeout_ms) {
         }
         else {
           uint32_t pid = (*it)->config().pid;
+          if (auto s = d_->ctx.sessions->all.find({1, (*it)->config().session_id}); s != d_->ctx.sessions->all.end()) s->second.participants.erase(pid);
           if (!(*it)->was_in_match()) d_->give_back_skin((*it)->config().skin);
           d_->retries.erase(std::remove_if(d_->retries.begin(), d_->retries.end(),
                                            [&](const Impl::Retry& r) { return r.cfg.pid == pid; }),
@@ -413,6 +424,8 @@ void App::poll(int timeout_ms) {
       }
     }
   }
+  d_->matchmaking_step((uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 void App::command(const std::string& line) {
@@ -424,7 +437,14 @@ void App::command(const std::string& line) {
 // from the URLs it registered (address=...;port=...).
 bool App::Impl::find_match_host(net::Endpoint& host, uint32_t& host_pid, GameSession** session) {
   GameSession* best = nullptr;
-  for (auto& kv : ctx.sessions->all) {
+  // The bots stay together: the others go where the first one went.
+  if (bot_match) {
+    if (auto moved = ctx.sessions->migrated.find({1, bot_match}); moved != ctx.sessions->migrated.end()) bot_match = moved->second.second;
+    auto it = ctx.sessions->all.find({1, bot_match});
+    if (it != ctx.sessions->all.end() && it->second.host && ctx.is_online(it->second.host)) best = &it->second;
+    else bot_match = 0;
+  }
+  if (!best) for (auto& kv : ctx.sessions->all) {
     GameSession& s = kv.second;
     if (s.type != 1 || !s.host || !ctx.is_online(s.host)) continue;
     if (!best || s.id > best->id) best = &s;
@@ -555,6 +575,73 @@ void App::Impl::own_options(uint32_t pid) {
   }
 }
 
+void App::Impl::matchmaking_step(uint64_t now) {
+  if (now - match_look_at < 200) return;
+  match_look_at = now;
+  bool any = std::any_of(peers.begin(), peers.end(), [](auto& p) { return !p->leaving(); }) || !retries.empty();
+  if (!any) bot_match = 0;
+  Matchmaker& mm = ctx.sessions->matchmaker;
+  if (auto moved = ctx.sessions->migrated.find({1, bot_match}); bot_match && moved != ctx.sessions->migrated.end()) bot_match = moved->second.second;
+  std::vector<PublicMatch> open;
+  for (auto& [key, s] : ctx.sessions->all) {
+    // 3 = public slots; 7 and 110 = 1 in a private match.
+    if (s.type != 1 || !s.host || !ctx.is_online(s.host) || !s.attr(3, 0) || s.attr(7, 0) || s.attr(110, 0)) continue;
+    PublicMatch m;
+    m.id = s.id, m.host = s.host;
+    m.slots = std::min(8, int(s.attr(3, 8)));
+    if (int most = most_players(s.attr(117, 0))) m.slots = std::min(m.slots, most);
+    for (uint32_t p : s.participants)
+      if (const Account* a = ctx.store.by_pid(p); !a || !a->bot) m.humans.insert(p);
+    m.humans.insert(s.host);
+    if (s.id == bot_match) {
+      m.bots = bots_in_match();
+      for (auto& p : peers) m.round = std::max(m.round, p->matches());
+    }
+    open.push_back(m);
+  }
+  if (mm.settings.on)
+    for (auto& p : peers)
+      if (p->stuck_for_good() && !p->leaving()) {
+        LOGI("[matchmaking] %s is stuck again and again: it leaves, another one comes", p->config().name.c_str());
+        p->leave();
+        return;
+      }
+  auto order = mm.step(now, open, any ? (bot_match ? bot_match : 0xffffffffu) : 0);
+  if (order.what == Matchmaker::Do::Join) {
+    if (peers.size() + std::count_if(retries.begin(), retries.end(), [](auto& r) { return r.at != UINT64_MAX; }) >= 7) return;
+    if (!any) LOGI("[matchmaking] session %u: nobody has come for pid %u, so bots do", order.match, ctx.sessions->all[{1, order.match}].host);
+    bot_match = order.match;
+    bot_join({});
+  } else if (order.what == Matchmaker::Do::Leave) {
+    let_bot_go("moves on");
+  } else if (order.what == Matchmaker::Do::MakeRoom) {
+    let_bot_go("makes room for a player");
+  }
+}
+
+// One on its way in if there is one, else from the team with the fewest real players, then from the larger team; rather
+// not a team's leader, whose character the others wear, nor who carries an artifact.
+void App::Impl::let_bot_go(const char* why) {
+  for (size_t i = retries.size(); i-- > 0;)
+    if (retries[i].at != UINT64_MAX) {
+      LOGI("[matchmaking] %s, not in yet, %s", retries[i].cfg.name.c_str(), why);
+      if (auto s = ctx.sessions->all.find({1, bot_match}); s != ctx.sessions->all.end()) s->second.participants.erase(retries[i].cfg.pid);
+      give_back_skin(retries[i].cfg.skin);
+      retries.erase(retries.begin() + i);
+      return;
+    }
+  bots::Peer* best = nullptr;
+  std::array<int, 4> best_cost{};
+  for (auto& p : peers) {
+    if (p->leaving()) continue;
+    std::array<int, 4> cost{p->humans_in_team(), -int(p->team_size()), p->leads_team(), p->holds_something()};
+    if (!best || cost < best_cost) best = p.get(), best_cost = cost;
+  }
+  if (!best) return;
+  LOGI("[matchmaking] %s %s", best->config().name.c_str(), why);
+  best->leave();
+}
+
 void App::Impl::bot_join(std::vector<std::string> args) {
   net::Endpoint host;
   uint32_t host_pid = 0;
@@ -563,6 +650,7 @@ void App::Impl::bot_join(std::vector<std::string> args) {
     LOGW("[bot] no match is running: host a match first (private Wanted), then type bot join");
     return;
   }
+  if (session) bot_match = session->id;
   if (session) bots::nav_set_match_map(session->attr(101));  // the match's map (101 = map id)
 
   int count = 1;
@@ -776,7 +864,7 @@ void App::Impl::load_rules() {
     int v = 0;
     const GameRules::Rule* r = rules.find(name);
     if (name == "bot") {
-      for (const char* kind : {"difficulty", "attack", "near", "set", "options"})
+      for (const char* kind : {"difficulty", "attack", "near", "set", "options", "matchmaking"})
         if (text == kind) run_command(line);
     } else if (r && GameRules::read(*r, text, v) && rules.allows(*r, v)) {
       found.push_back({r, v});
@@ -813,6 +901,7 @@ void App::Impl::save_rules() {
     else f << "bot near off\n";
   }
   if (bot_set) f << "bot set " << bot_set->name << "\n";
+  if (auto mm = matchmaking_text(ctx.sessions->matchmaker.settings); mm != ini_matchmaking) f << "bot matchmaking " << mm << "\n";
   for (auto& [pid, o] : bot_options) {
     const Account* a = ctx.store.by_pid(pid);
     if (!a || (!o.skill && !o.attack && !o.set)) continue;
@@ -1146,6 +1235,7 @@ void App::Impl::run_command(const std::string& line) {
     LOGI("          bot difficulty [easy|normal|hard] [breakers|climbs|hide|check|notice|abilities|reaction <0-100>] ...");
     LOGI("          bot set random|<name>: the ability set of all bots without one of their own (%s)", bots::loadout_names().c_str());
     LOGI("          bot options <name> [easy|normal|hard|<dial> <0-100>] [attack on|off] [set <name>|random] | reset: one bot's own settings");
+    LOGI("          bot matchmaking on|off [wait=<seconds>] [failed=<searches>] [free=<places>] [come_go=on|off]: bots that fill public matches");
     LOGI("          bonus xp|credits <multiplier> [min <n>] [max <n>]: what a match gives (ini: xp_bonus, credits_bonus; min and max until the server closes)");
     LOGI("          rules | rules <part of a name> | rule <name> <number>|standard ... | rule reset: the game's own rules (rules cooldown, rules mode.wanted, ...)");
     LOGI("          tp <player|me> <x> <y> [height] | tp <player|me> <lantern|leap|...> <number> [roof] | tp spots: puts a player somewhere in the match");
@@ -1330,6 +1420,16 @@ void App::Impl::run_command(const std::string& line) {
   } else if (sub == "mode") {  // for a host this server has no session of
     bot_mode = !args.empty() ? (uint32_t)std::strtoul(args[0].c_str(), nullptr, 10) : 0;
     LOGI("[bot] game mode for the bots: %s", bot_mode ? std::to_string(bot_mode).c_str() : "the session's");
+  } else if (sub == "matchmaking") {
+    std::string text, wrong;
+    for (auto& x : args) text += x + " ";
+    auto& mm = ctx.sessions->matchmaker.settings;
+    if (!set_matchmaking(text, &mm, &wrong)) {
+      LOGW("[matchmaking] %s", wrong.c_str());
+      return;
+    }
+    if (!args.empty()) save_rules();
+    LOGI("[matchmaking] bots in public matches: %s", matchmaking_text(mm).c_str());
   } else if (sub == "focus") {
     if (!args.empty()) bots::Peer::set_focus(args[0] == "on");
     LOGI("[bot] bots %s", !args.empty() && args[0] == "on" ? "go after real players first, at once (for tests)" : "share out their targets");

@@ -49,6 +49,20 @@ the game's host reports every bot's and player's score.
 `bots_fill_to = N` in `acr-server.ini` fills public and private matches with bots up to N players
 (0, the default, turns it off). Offline mode fills to the mode's player count.
 
+### Bots in matchmaking
+
+`matchmaking_bots = on` (server window: `bot matchmaking on`) lets bots fill public matches; offline mode
+has it on. A player who finds nobody waits in a match of their own, which the game closes after about 18
+seconds before it searches again. After `wait` seconds in all, and `failed` such matches, bots come in one by one.
+
+- `free=0` fills the match, `free=2` always leaves two places.
+- A search counts only real players and offers the match with most of them first. If bots fill it, one leaves at once:
+  from the team with the fewest real players.
+- With `come_go=on` a bot leaves every few minutes and another one takes its place. A bot that is stuck again and again
+  leaves too.
+- A player who left a match twice isn't offered it again until it goes on to its next match.
+- Every match needs a real player as host. For now bots play in one match at a time.
+
 ## Community protocol (250)
 
 Our client code calls these; the stock game never does.

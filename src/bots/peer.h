@@ -158,6 +158,12 @@ class Peer {
   bool finished() const { return state_ == State::Gone; }
   bool leaving() const { return state_ >= State::Leaving; }
   bool was_in_match() const { return spawned_; }
+  int humans_in_team() const;      // real players on our side; -1 = no teams (yet)
+  size_t team_size() const;
+  bool leads_team() const;
+  bool holds_something() const { return carrying() || (prize_.holder && prize_.holder == player_); }
+  uint32_t matches() const { return matches_; }  // how many it has gone on to with its host
+  bool stuck_for_good() const { return begun_again_ >= 3; }  // has begun again elsewhere so often within a few minutes
   void set_pose(int p) { cfg_.pose = p; }
   void set_own(const std::optional<Skill>& skill, const std::optional<bool>& attack) { cfg_.skill = skill, cfg_.attack = attack; }
   // Another ability set, from the next moment on in which it uses none.
@@ -327,6 +333,9 @@ class Peer {
   uint32_t stalked_ = 0;            // taken for a player, not locked yet
   void lock_tick(uint64_t now);
   Sighting sight(uint32_t player, const float* at) const;
+  uint32_t matches_ = 0;
+  int begun_again_ = 0;
+  uint64_t begun_again_at_ = 0;
   uint32_t match_mode_ = 0;         // as the host's messages tell
   uint32_t mode() const;
   void read_mode(const std::vector<uint8_t>& ds2);

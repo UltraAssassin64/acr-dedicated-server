@@ -1,6 +1,7 @@
 // GameSession (42), NATTraversal (3) and the notifications they trigger.
 // Method numbers and layouts come from captures; semantics follow the Quazal SDK names.
 #include "services/game_session.h"
+#include <chrono>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -163,6 +164,7 @@ static bool migrate(ServerContext& ctx, uint32_t type, uint32_t id, uint32_t pid
   n.participants.insert(pid);
   ss.all[{n.type, n.id}] = n;
   ss.migrated[{type, id}] = {n.type, n.id};
+  if (type == 1) ss.matchmaker.moved(id, n.id);
   LOGI("session %u/%u migrated to %u/%u, new host pid %u (%zu players)", type, id, n.type, n.id, pid,
        n.participants.size());
   new_id = n.id;
@@ -178,7 +180,11 @@ void session_player_left(ServerContext& ctx, uint32_t pid) {
   ctx.sessions->urls.erase(pid);
 }
 
-static bool matches(const GameSession& s, const std::vector<std::pair<uint32_t, uint32_t>>& query) {
+static uint64_t steady_ms() {
+  return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static bool matches(const GameSession& s, const std::vector<std::pair<uint32_t, uint32_t>>& query, size_t players) {
   for (auto& q : query) {
     uint32_t v = s.attr(q.first, 0xffffffffu);
     if (q.first == kAttrUpperBound1 || q.first == kAttrUpperBound2) {
@@ -188,7 +194,7 @@ static bool matches(const GameSession& s, const std::vector<std::pair<uint32_t, 
     }
   }
   // A full match can't be joined, and a private one (no public slots) only by invitation.
-  return s.participants.size() < s.attr(kAttrPublicSlots, 0xffffffffu);
+  return players < s.attr(kAttrPublicSlots, 0xffffffffu);
 }
 
 void register_game_session(Dispatcher& d) {
@@ -251,10 +257,29 @@ void register_game_session(Dispatcher& d) {
     c.in.u32();  // query id (server-side query in the original service)
     auto q = read_attrs(c.in);
     LOGD("pid %u searches type %u [%s]", c.conn->pid, type, attrs_text(q).c_str());
+    // With bots in matchmaking only real players take a place, and the match with most of them comes first.
+    Matchmaker& mm = c.ctx.sessions->matchmaker;
+    const uint64_t now = steady_ms();
+    auto players = [&](const GameSession& s) {
+      if (!mm.settings.on || type != 1) return s.participants.size();
+      return size_t(std::count_if(s.participants.begin(), s.participants.end(), [&](uint32_t p) {
+        const Account* a = c.ctx.store.by_pid(p);
+        return !a || !a->bot;
+      }));
+    };
     std::vector<const GameSession*> found;
     for (auto& kv : c.ctx.sessions->all) {
       auto& s = kv.second;
-      if (s.type == type && s.host != c.conn->pid && c.ctx.is_online(s.host) && matches(s, q)) found.push_back(&s);
+      if (s.type != type || s.host == c.conn->pid || !c.ctx.is_online(s.host) || !matches(s, q, players(s))) continue;
+      if (mm.settings.on && type == 1 && mm.avoids(now, c.conn->pid, s.id)) {
+        LOGI("session %u/%u: not offered to pid %u, who left it twice", s.type, s.id, c.conn->pid);
+        continue;
+      }
+      found.push_back(&s);
+    }
+    if (mm.settings.on && type == 1) {
+      std::stable_sort(found.begin(), found.end(), [&](auto* a, auto* b) { return players(*a) > players(*b); });
+      if (!found.empty() && found[0]->participants.size() >= found[0]->attr(kAttrPublicSlots, 0xffffffffu)) mm.wants_in(now, c.conn->pid, found[0]->id);
     }
     c.out.u32((uint32_t)found.size());
     for (auto* s : found) write_session(c.ctx, c.out, *s, c.conn->endpoint.ip);

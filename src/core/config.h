@@ -24,6 +24,7 @@ struct Config {
   std::string bot_near = "off";          // metres bots stay within of the host, off = the whole map (console: bot near)
   std::string bot_difficulty = "normal";  // easy, normal or hard, then dials: hard hide=20 (bots/skill.h)
   std::string bot_navmesh;               // navmesh dump for network bots (client console: nav dump <file>)
+  std::string matchmaking_bots;          // bots that fill public matches: off, on, then wait=25 failed=0 free=0 come_go=on (services/matchmaker.h)
   uint32_t bots_fill_to = 0;             // fill matches with bots up to this many players (0 = off)
   std::string gamesettings_path = "data/gamesettings_c16233.cxb";  // supplied by the user, never shipped
   std::string gamesettings_name = "gamesettings_c16233.cxb";
