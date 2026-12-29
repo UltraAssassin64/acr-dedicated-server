@@ -7,7 +7,7 @@ namespace acr {
 namespace {
 constexpr uint64_t kSameSearchMs = 40000;   // a new match this soon after the last one: still the same wait
 constexpr uint64_t kTooLateMs = 11000;      // an empty match this old may be closed before a bot is in ...
-constexpr uint64_t kStaysOpenMs = 24000;    // ... one this old is not of that kind
+constexpr uint64_t kStaysOpenMs = 30000;    // ... one this old is not of that kind
 constexpr uint64_t kRoomMs = 20000;         // how long a place is kept for a player
 constexpr uint64_t kQuitMs = 20 * 60000;    // a match that never says it goes on is forgotten after that
 }  // namespace

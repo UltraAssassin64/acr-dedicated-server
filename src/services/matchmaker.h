@@ -1,5 +1,5 @@
 #pragma once
-// Bots in public matchmaking. A player whose search finds nobody opens a match of their own, waits in it for about 18 s
+// Bots in public matchmaking. A player whose search finds nobody opens a match of their own, waits in it for about 20 s
 // and searches again. Once they have waited long enough bots come in one after another, as players would. They come and
 // go now and then, and one leaves as soon as a real player looking for a match can have its place.
 // This only decides; the server's main loop (app.cpp) shows it the matches and lets bots join and leave.
