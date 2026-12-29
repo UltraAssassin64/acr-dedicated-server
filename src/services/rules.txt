@@ -6,7 +6,7 @@
 #          t = seconds shown as minutes, M = minutes, x2 = a factor shown in percent, on = off or on,
 #          % = percent of what the game has (least = never below this), o = 0 for the game's own number, else this one
 #   where: global/<tag>, params/<mode>/<tag>, mode/<mode>/<brick>.<attribute>, item/<object>/<tag>, class/<class>/<tag>,
-#          bonus/<id>/<tag>, xp/XP, unlock/Level, challenge/<tag>; * = all, @ = the page's own mode or ability,
+#          bonus/<id>/<tag>, xp/XP, unlock/Level, challenge/<tag>, server = the server itself follows it, server=<n> with that standard; * = all, @ = the page's own mode or ability,
 #          #1 = only the first of several (crafting levels). A rule whose place doesn't exist is not offered.
 #   [mode.*], [ability] and [level] are for each one: mode.wanted.length, ability.poison.delay, level.50. The bonuses
 #   come from the bundle itself: bonus.<Index>.
@@ -308,6 +308,13 @@ trail_every | s1 | 0.1 30 | FOOTPRINT EVERY | item/@/TicSpawnPeriod
 arrow_far | m0 | 1 200 | ARROW SMALLEST FROM | item/@/ArrowFarDistance
 arrow_near | m0 | 0 200 | ARROW BIGGEST WITHIN | item/@/ArrowCloseDistance
 price | n0 | 0 60000 | PRICE | item/@/Price
+
+[matchmaking]
+fill | on | 0 1 | BOTS JOIN PUBLIC MATCHES | server=0
+fill.wait | s0 | 0 600 | BOTS JOIN AFTER | server=25
+fill.failed | n0 | 0 10 | FAILED SEARCHES BEFORE THAT | server=0
+fill.free | n0 | 0 6 | PLACES KEPT FREE FOR PLAYERS | server=0
+fill.come_go | on | 0 1 | BOTS COME AND GO | server=1
 
 [progression.rewards]
 xp | % | 0 10000 | XP FROM MATCHES | server

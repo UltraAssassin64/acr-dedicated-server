@@ -1431,7 +1431,7 @@ static void test_rules() {
   CHECK(name.size() == 33 && name.find("gamesettings_c16233_r") == 0 && name.substr(29) == ".cxb" && name != rules_name("gamesettings_c16233.cxb", gs));
   // Without readable settings only the server's own rules are left
   gs.resize(gs.size() / 2);
-  CHECK(!r.load(gs, &wrong) && !wrong.empty() && r.all().size() == 2 && r.find("xp") && r.bundle(&wrong).empty());
+  CHECK(!r.load(gs, &wrong) && !wrong.empty() && r.all().size() == 7 && r.find("xp") && r.value("fill.wait") == 25 && r.bundle(&wrong).empty());
 }
 
 static void test_ability_rules() {

@@ -21,6 +21,7 @@ Tree.PagesTree.prototype.LoadTree = function(xml) {
   this.GetPageNode("AcrBot").__set__State("HIDDEN");
   this.acrAddMenu("GameOptions", "AcrServer", "SERVER SETTINGS");
   this.acrAddPage("AcrServer", "AcrBots", "BOTS", "feAcrBots");
+  this.acrAddRules("AcrServer", "AcrMatchmaking", "MATCHMAKING", "matchmaking");
   this.acrAddRules("AcrServer", "AcrMatch", "MATCH", "match");
   this.acrAddMenu("AcrServer", "AcrGlobal", "GLOBAL");
   this.acrAddRules("AcrGlobal", "AcrKills", "KILLS AND STUNS", "global.kills");

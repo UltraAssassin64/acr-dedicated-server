@@ -45,6 +45,7 @@ class GameRules {
   bool allows(const Rule& r, int v) const { return v == r.standard || (v >= r.min && v <= r.max); }
   static bool read(const Rule& r, const std::string& text, int& v);  // "22.5" -> 225
 
+  void own_standard(const std::string& key, int v);  // of a rule the server itself follows: what the ini says
   void set(const Rule& r, int v);
   void set(const std::string& key, int v);
   void clear(const Rule& r);  // back to what it is without this rule

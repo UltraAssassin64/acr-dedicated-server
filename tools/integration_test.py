@@ -171,7 +171,7 @@ def main():
         assert search(b) == 0, "offered a match he left twice"
         srv.stdin.write(b"bot matchmaking off\nbot leave all\n"); srv.stdin.flush()
         a.call(42, 23, u32(1, gid)); time.sleep(0.5)
-        assert open(os.path.join(work, "data", "server-settings.txt")).read() == "bot matchmaking off wait=1 failed=0 free=0 come_go=off\n"
+        assert open(os.path.join(work, "data", "server-settings.txt")).read() == "fill.wait 1\nfill.come_go 0\n"
         srv.stdin.write(b"bot matchmaking wait=25 come_go=on\n"); srv.stdin.flush()
         a.secure.notifications(0.2); b.secure.notifications(0.2)
         # End of match: credits + stats, then read back like the game does

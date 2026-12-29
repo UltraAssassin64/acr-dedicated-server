@@ -263,17 +263,22 @@ void GameRules::add_rule(const std::string& line, const std::string& prefix, con
   std::istringstream(f[2]) >> low >> high;
   r.min = (int)std::lround(low * scale(r.decimals)), r.max = (int)std::lround(high * scale(r.decimals));
   if (f.size() > 5) r.least = std::strtod(f[5].c_str() + f[5].find('=') + 1, nullptr);
+  bool own = false;  // the server's
   std::istringstream where(f[4]);
   for (std::string path; where >> path;) {
-    if (path == "server") continue;
+    if (path.compare(0, 6, "server") == 0) {
+      own = true;
+      if (path.size() > 7) r.standard = std::atoi(path.c_str() + 7);
+      continue;
+    }
     for (size_t at; (at = path.find('@')) != std::string::npos;) path.replace(at, 1, object);
     auto more = places(path);
     r.places.insert(r.places.end(), more.begin(), more.end());
   }
-  if (r.places.empty() && f[4] != "server") return;
+  if (r.places.empty() && !own) return;
   if (r.unit == "%") r.standard = 100;
   else if (r.unit == "o") r.standard = 0;
-  else r.standard = (int)std::lround(values_[r.places[0]].standard * scale(r.decimals) / (r.unit == "M" ? 60 : 1));
+  else if (!own) r.standard = (int)std::lround(values_[r.places[0]].standard * scale(r.decimals) / (r.unit == "M" ? 60 : 1));
   by_key_[r.key] = by_id_[r.id] = rules_.size();
   rules_.push_back(r);
 }
@@ -325,7 +330,7 @@ const GameRules::Rule* GameRules::find(uint32_t id) const {
 }
 
 int GameRules::value(const Rule& r) const {
-  if (r.unit == "%" || r.unit == "o") {
+  if (r.places.empty() || r.unit == "%" || r.unit == "o") {
     auto c = changed_.find(r.key);
     return c == changed_.end() ? r.standard : c->second;
   }
@@ -348,6 +353,11 @@ bool GameRules::read(const Rule& r, const std::string& text, int& v) {
   if (rest == text.c_str() || *rest || !(d >= 0) || d > 1e8) return false;
   v = (int)std::lround(d * scale(r.decimals));
   return true;
+}
+
+void GameRules::own_standard(const std::string& key, int v) {
+  for (auto& r : rules_)
+    if (r.key == key && r.places.empty()) r.standard = v;
 }
 
 void GameRules::clear(const Rule& r) {

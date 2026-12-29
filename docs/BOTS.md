@@ -51,7 +51,7 @@ the game's host reports every bot's and player's score.
 
 ### Bots in matchmaking
 
-`matchmaking_bots = on` (server window: `bot matchmaking on`) lets bots fill public matches; offline mode
+`matchmaking_bots = on` (server window: `bot matchmaking on`, in the game: SERVER SETTINGS > MATCHMAKING) lets bots fill public matches; offline mode
 has it on. A player who finds nobody waits in a match of their own, which the game closes after about 20
 seconds before it searches again. After `wait` seconds in all, and `failed` such matches, bots come in one by one.
 

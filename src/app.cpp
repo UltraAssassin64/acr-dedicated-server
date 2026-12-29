@@ -83,7 +83,6 @@ struct App::Impl {
   // Bots in public matchmaking (services/matchmaker.h).
   uint32_t bot_match = 0;       // the session the bots are in or on their way to
   uint64_t match_look_at = 0;
-  std::string ini_matchmaking;
   void matchmaking_step(uint64_t now);
   void let_bot_go(const char* why);
   std::string match_text() const;
@@ -235,7 +234,6 @@ App::App(const Config& cfg) : d_(std::make_unique<Impl>()) {
     MatchmakingSettings mm;
     if (!set_matchmaking(c.matchmaking_bots, &mm, &wrong)) LOGW("matchmaking_bots: %s", wrong.c_str());
     d_->ctx.sessions->matchmaker.settings = mm;
-    d_->ini_matchmaking = matchmaking_text(mm);
     d_->ini_bots = {skill, bots::Peer::attack(), bots::Peer::near_host()};
     bots::Peer::set_climb_dir((std::filesystem::path(c.data_dir) / "climbs").string());
     // Navmeshes for the bots: bot_navmesh (a dump or a folder of them), else <data_dir>/nav if it exists.
@@ -772,6 +770,10 @@ int App::Impl::bots_in_match() const {
   return n;
 }
 
+static std::vector<std::pair<std::string, int>> fill_rules(const MatchmakingSettings& mm) {
+  return {{"fill", mm.on}, {"fill.wait", mm.wait_s}, {"fill.failed", mm.failed}, {"fill.free", mm.free_spots}, {"fill.come_go", mm.come_go}};
+}
+
 static int times100(const RewardRule& r) { return int(r.times * 100 + 0.5); }
 
 bool App::Impl::change_rules(const std::function<void(GameRules&)>& change) {
@@ -805,6 +807,9 @@ bool App::Impl::change_rules(const std::function<void(GameRules&)>& change) {
 void App::Impl::follow_rules() {
   ctx.xp_bonus.times = rules.value("xp") / 100.0;
   ctx.credits_bonus.times = rules.value("credits") / 100.0;
+  MatchmakingSettings& mm = ctx.sessions->matchmaker.settings;
+  mm.on = rules.value("fill") > 0, mm.come_go = rules.value("fill.come_go") > 0;
+  mm.wait_s = rules.value("fill.wait"), mm.failed = rules.value("fill.failed"), mm.free_spots = rules.value("fill.free");
   profiles.load_levels();
   // The bots' abilities: what the rule for the duration and the one for the strength are called, "2" and "3" after them for
   // the crafting levels where the game has them.
@@ -853,6 +858,8 @@ void App::Impl::update_rule_values() {
 void App::Impl::load_rules() {
   std::string wrong;
   if (!rules.load(ctx.gamesettings, &wrong) && !ctx.gamesettings.empty()) LOGW("[rules] the game's rules can't be changed: %s", wrong.c_str());
+  const MatchmakingSettings& mm = ctx.sessions->matchmaker.settings;
+  for (auto& [key, v] : fill_rules(mm)) rules.own_standard(key, v);
   loading_rules = true;
   std::ifstream f(rules_file());
   std::vector<std::pair<const GameRules::Rule*, int>> found;
@@ -864,7 +871,7 @@ void App::Impl::load_rules() {
     int v = 0;
     const GameRules::Rule* r = rules.find(name);
     if (name == "bot") {
-      for (const char* kind : {"difficulty", "attack", "near", "set", "options", "matchmaking"})
+      for (const char* kind : {"difficulty", "attack", "near", "set", "options"})
         if (text == kind) run_command(line);
     } else if (r && GameRules::read(*r, text, v) && rules.allows(*r, v)) {
       found.push_back({r, v});
@@ -888,7 +895,7 @@ void App::Impl::save_rules() {
   set_reward(ctx.cfg.credits_bonus, &credits, &wrong);
   for (auto& r : rules.all()) {
     int v = rules.value(r);
-    bool ini = r.places.empty();
+    bool ini = r.key == "xp" || r.key == "credits";
     if (ini ? v == times100(r.key == "xp" ? xp : credits) : !rules.changed().count(r.key)) continue;
     r.text(ini ? v : rules.changed().at(r.key), text);
     f << r.key << " " << text << "\n";
@@ -901,7 +908,6 @@ void App::Impl::save_rules() {
     else f << "bot near off\n";
   }
   if (bot_set) f << "bot set " << bot_set->name << "\n";
-  if (auto mm = matchmaking_text(ctx.sessions->matchmaker.settings); mm != ini_matchmaking) f << "bot matchmaking " << mm << "\n";
   for (auto& [pid, o] : bot_options) {
     const Account* a = ctx.store.by_pid(pid);
     if (!a || (!o.skill && !o.attack && !o.set)) continue;
@@ -1423,12 +1429,15 @@ void App::Impl::run_command(const std::string& line) {
   } else if (sub == "matchmaking") {
     std::string text, wrong;
     for (auto& x : args) text += x + " ";
-    auto& mm = ctx.sessions->matchmaker.settings;
+    MatchmakingSettings mm = ctx.sessions->matchmaker.settings;
     if (!set_matchmaking(text, &mm, &wrong)) {
       LOGW("[matchmaking] %s", wrong.c_str());
       return;
     }
-    if (!args.empty()) save_rules();
+    if (!args.empty() && change_rules([&](GameRules& r) {
+          for (auto& [key, v] : fill_rules(mm)) r.set(key, v);
+        }))
+      save_rules();
     LOGI("[matchmaking] bots in public matches: %s", matchmaking_text(mm).c_str());
   } else if (sub == "focus") {
     if (!args.empty()) bots::Peer::set_focus(args[0] == "on");
